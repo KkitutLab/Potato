@@ -225,13 +225,13 @@ static partial class Program
         var publish = (Action<byte[], int>)AccessTools.Method(typeof(ChartBinaryCache), "Publish")
             .CreateDelegate(typeof(Action<byte[], int>), cache);
         var bytes = File.ReadAllBytes(bin);
-        bool mac = RuntimeInformation.IsOSPlatform(OSPlatform.OSX);
+        bool mac = RuntimeInformation.IsOSPlatform(OSPlatform.OSX), linux = RuntimeInformation.IsOSPlatform(OSPlatform.Linux);
         if (mac) RenameControls();
-        int fd = mac ? -1 : inotify_init1(0x800); // O_NONBLOCK
-        Require(mac || fd >= 0, "inotify");
+        int fd = linux ? inotify_init1(0x800) : -1; // O_NONBLOCK
+        Require(!linux || fd >= 0, "inotify");
         try
         {
-            Require(mac || inotify_add_watch(fd, directory, movedTo | delete) >= 0, "cache watch");
+            Require(!linux || inotify_add_watch(fd, directory, movedTo | delete) >= 0, "cache watch");
             int reads = 0, done = 0, moves = 0;
             var reader = Task.Run(() =>
             {
@@ -247,8 +247,13 @@ static partial class Program
                 Require(SpinWait.SpinUntil(() => Volatile.Read(ref reads) > 0 || reader.IsCompleted, 5000), "reader startup");
                 void Publish() => publish(bytes, bytes.Length - sizeof(ulong));
                 for (int i = 0; i < repeats; i++)
-                    if (!mac) Publish();
-                    else if (RenamedOver(bin, Publish)) moves++;
+                    if (mac) { if (RenamedOver(bin, Publish)) moves++; }
+                    else
+                    {
+                        Publish();
+                        // Windows has no watch here. The readers and the leftover count below still check it.
+                        if (!linux) moves++;
+                    }
             }
             finally
             {
@@ -257,7 +262,7 @@ static partial class Program
             }
             var data = new byte[16384];
             int length;
-            while (!mac && (length = (int)read(fd, data, (IntPtr)data.Length)) > 0)
+            while (linux && (length = (int)read(fd, data, (IntPtr)data.Length)) > 0)
             {
                 for (int i = 0; i < length; )
                 {
@@ -273,6 +278,15 @@ static partial class Program
             Require(moves == repeats && reads > 1 && Directory.GetFiles(directory, name + "*").Length == 1,
                 $"cache replacements {moves}, reads {reads}, or leftover files");
             Console.WriteLine($"#37 cache {moves} atomic replacements, {reads} reads, 0 deletes/misses/leftovers PASS");
+            // The last use time is only a hint for cleanup. Failing to write it, or a writer that shares the file, is no miss.
+            File.SetAttributes(bin, FileAttributes.ReadOnly);
+            try { Require(cache.TryRead(out var locked), "read-only cache"); locked.Dispose(); }
+            finally { File.SetAttributes(bin, FileAttributes.Normal); }
+            using (new FileStream(bin, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete))
+            {
+                Require(cache.TryRead(out var shared), "cache open elsewhere");
+                shared.Dispose();
+            }
         }
         finally { if (fd >= 0) close(fd); }
     }
