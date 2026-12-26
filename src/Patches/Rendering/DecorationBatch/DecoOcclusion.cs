@@ -235,6 +235,7 @@ internal static partial class DecoBatch
             occluding = on;
             occluders.enabled = on;
             for (int i = 3; i < variants.Length; i++) if (variants[i] is { } m) m.SetFloat("_Depth", on ? 1 : 0);
+            foreach (var pair in layered) pair.Value.SetFloat("_Depth", on ? 1 : 0);
         }
 
         // Runs after every update of the rows. A frame without one keeps all quads, so the last occluders stay right.

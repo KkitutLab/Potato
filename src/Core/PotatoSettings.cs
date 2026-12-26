@@ -68,6 +68,8 @@ public sealed class PotatoSettings : UnityModManager.ModSettings
     public bool DecorationMeshChunks = true;
     public bool SharedRenderMaterials = true;
     public bool RenderCulling = true;
+    // Off ties a depth to its text, particles, masks and native V15 images, so none of its images is batched.
+    public bool InterleaveNativeImages = true;
 
     // Audio & GC
     public bool AudioAndHitsoundOpt = true;

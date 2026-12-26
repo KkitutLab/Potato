@@ -143,7 +143,7 @@ internal sealed partial class DecoStore
     private static void Unbind()
     {
         Camera.onPreCull -= Draw;
-        Current?.OrderParticles(3000);
+        Current?.ResetNatives();
         DecoBatch.Clear();
     }
 
@@ -152,7 +152,7 @@ internal sealed partial class DecoStore
         CheckOrder();
         CreateMasks();
         CreateObjects();
-        if (ADOBase.controller.disableV15Features) OrderParticles(2998);
+        OrderNatives();
         DecoBatch.Bind(this);
         Camera.onPreCull += Draw;
     }

@@ -12,6 +12,8 @@ internal static partial class DecoBatch
 {
     private static int[][] pages;
     private static int[] runCapacity;
+    // The layers of the members of a page that shares its depth with native images.
+    private static int[][] pageLayers;
     private static Dictionary<long, (int Page, int Offset)> offsets;
 
     private static void CompileSlots(DecoStore store)
@@ -43,6 +45,8 @@ internal static partial class DecoBatch
         pages = result.ToArray();
         pageSlots = kept.ToArray();
         runCapacity = new int[pages.Length];
+        pageLayers = new int[pages.Length][];
+        for (int page = 0; page < pages.Length; page++) pageLayers[page] = store.Layers(pageSlots[page], pages[page]);
         for (int page = 0; page < pages.Length; page++)
         {
             // Hiding arbitrary members cannot add runs to a fixed sequence. Count
@@ -123,17 +127,17 @@ internal static partial class DecoBatch
         internal Color Tint;
         internal float Opacity;
         internal Vector2 Tile;
-        internal int Start, End;
+        internal int Start, End, Layer;
         // A record draw binds several keys. An entry with End 0 is empty.
         internal const int Textures = 8;
         internal Run[] Keys;
 
-        // A draw has one shader and one stencil test.
-        internal bool SameProgram(in Run r) => Legacy == r.Legacy && Mask == r.Mask && Blend == r.Blend;
+        // A draw has one shader, one stencil test and one render queue.
+        internal bool SameProgram(in Run r) => Legacy == r.Legacy && Mask == r.Mask && Blend == r.Blend && Layer == r.Layer;
 
         internal bool Matches(in Run r)
         {
-            if (Mask != r.Mask) return false;
+            if (Mask != r.Mask || Layer != r.Layer) return false;
             if (Keys != null)
             {
                 for (int i = 0; i < Keys.Length; i++) if (Keys[i].End != 0 && Keys[i].Matches(r)) return true;
@@ -194,7 +198,10 @@ internal static partial class DecoBatch
         private readonly Page[] chunks = new Page[pages.Length];
         private readonly (int Page, int Offset)[] location = new (int, int)[rows.Length];
         private readonly int[] dirtyChunks = new int[pages.Length];
-        private readonly Material[] variants = new Material[5 + 7 * 3];
+        private const int Programs = 5 + 7 * 3;
+        private readonly Material[] variants = new Material[Programs];
+        // The same programs for the runs between native images.
+        private readonly Dictionary<int, Material> layered = new();
         private readonly MaterialPropertyBlock block = new();
         // The buffers take turns. Writing one that a queued frame still draws from makes the OpenGL
         // driver copy all of it, which takes over 6 ms, so there are more buffers than queued frames.
@@ -316,12 +323,15 @@ internal static partial class DecoBatch
                 ref var s = ref owner.At(i);
                 Variant(new Run { Legacy = s.Legacy, Smooth = s.Smooth, Blend = s.Blend, Mask = s.Mask }, buffer != null);
             }
+            foreach (var layers in pageLayers)
+                if (layers != null)
+                    foreach (int layer in layers) Variant(new Run { Layer = layer }, buffer != null);
             int first = 0;
             for (int i = 0; i < pages.Length; i++)
             {
                 if (buffer != null && Fixed(pages[i]))
                 {
-                    var page = new Slots(pages[i], runCapacity[i], first, ranks == null ? 0 : RankDepth(ranks[i]));
+                    var page = new Slots(pages[i], pageLayers[i], runCapacity[i], first, ranks == null ? 0 : RankDepth(ranks[i]));
                     try
                     {
                         page.Create(this);
@@ -335,7 +345,7 @@ internal static partial class DecoBatch
                     }
                     first += pages[i].Length;
                 }
-                chunks[i] ??= new Chunk(pages[i], runCapacity[i]);
+                chunks[i] ??= new Chunk(pages[i], pageLayers[i], runCapacity[i]);
             }
             CreateOccluders();
         }
@@ -374,6 +384,16 @@ internal static partial class DecoBatch
             int slot = !records ? !run.Legacy ? 2 : run.Smooth ? 1 : 0 : !run.Legacy ? 4 :
                 !blend && run.Mask == MaskingType.None ? 3 : 5 + (int)run.Blend * 3 +
                 (run.Mask == MaskingType.VisibleInsideMask ? 1 : run.Mask == MaskingType.VisibleOutsideMask ? 2 : 0);
+            if (run.Layer != 0)
+            {
+                if (!layered.TryGetValue(run.Layer * Programs + slot, out var known))
+                {
+                    known = new Material(Variant(run with { Layer = 0 }, records)) { hideFlags = HideFlags.HideAndDontSave, renderQueue = DecoStore.FirstLayer + run.Layer };
+                    if (records) known.SetBuffer("_PotatoData", buffer);
+                    layered.Add(run.Layer * Programs + slot, known);
+                }
+                return known;
+            }
             if (variants[slot] is null)
             {
                 var m = new Material(records ? blend ? blendPrograms[(int)run.Blend] : run.Legacy ? legacyProgram : modernProgram : run.Legacy ? legacy : modern)
@@ -481,6 +501,7 @@ internal static partial class DecoBatch
             opacityEdits.Clear(turn);
             indexEdits.Clear(turn);
             for (int i = 3; i < variants.Length; i++) if (variants[i] is { } m) m.SetBuffer("_PotatoData", buffer);
+            foreach (var pair in layered) pair.Value.SetBuffer("_PotatoData", buffer);
             DecoGpuStats.End(DecoGpuStats.Stage.Upload);
         }
 
@@ -512,6 +533,7 @@ internal static partial class DecoBatch
             foreach (var chunk in chunks) chunk.Dispose();
             DisposeOccluders();
             foreach (var material in variants) if (material) Object.Destroy(material);
+            foreach (var material in layered.Values) if (material) Object.Destroy(material);
             foreach (var item in ring) item?.Dispose();
         }
 
@@ -604,12 +626,14 @@ internal static partial class DecoBatch
             private readonly int first;
             private readonly float depth;
             private readonly MaskingType[] masks;
+            private readonly int[] layers;
             private int layer = -1, submitted;
             private bool grabs;
             private Bounds extent;
 
-            internal Slots(int[] members, int maxRuns, int first, float depth) : base(members)
+            internal Slots(int[] members, int[] layers, int maxRuns, int first, float depth) : base(members)
             {
+                this.layers = layers;
                 this.first = first;
                 this.depth = depth;
                 int size = members.Length;
@@ -644,7 +668,7 @@ internal static partial class DecoBatch
             {
                 ref var s = ref owner.At(members[offset]);
                 return new Run { Texture = images[offset]?.Texture, Legacy = s.Legacy, Smooth = s.Smooth, Tile = s.Tile,
-                    Blend = s.Blend, Mask = s.Mask };
+                    Blend = s.Blend, Mask = s.Mask, Layer = layers == null ? 0 : layers[offset] };
             }
 
             private void Compile()
@@ -850,7 +874,7 @@ internal static partial class DecoBatch
                 new(VertexAttribute.Color, VertexAttributeFormat.Float32, 4, 1),
                 new(VertexAttribute.TexCoord0, VertexAttributeFormat.Float32, 2, 2)
             };
-            private readonly int[] dense;
+            private readonly int[] dense, layers;
             private readonly uint[] active, changed;
             private readonly Vector3[] minima, maxima;
             private readonly bool[] moved;
@@ -861,8 +885,9 @@ internal static partial class DecoBatch
             private Run[] runs;
             private int length, runCount, layer = -1, sortingLayer, order;
 
-            internal Chunk(int[] members, int maxRuns) : base(members)
+            internal Chunk(int[] members, int[] layers, int maxRuns) : base(members)
             {
+                this.layers = layers;
                 dense = new int[members.Length];
                 active = new uint[(members.Length + 31) >> 5];
                 changed = new uint[active.Length];
@@ -952,7 +977,8 @@ internal static partial class DecoBatch
                                 if (order != s.Order) Renderer.sortingOrder = order = s.Order;
                             }
                             var r = new Run { Texture = rows[id].Image.Texture, Legacy = s.Legacy, Smooth = s.Smooth,
-                                Blend = s.Blend, Tint = s.Color, Opacity = s.Opacity, Tile = s.Tile, Start = i };
+                                Blend = s.Blend, Tint = s.Color, Opacity = s.Opacity, Tile = s.Tile, Start = i,
+                                Layer = layers == null ? 0 : layers[offset] };
                             // Every destination reader needs its own grab, even beside the same variant.
                             if (i == 0 || s.Blend != DecorationBlendMode.None || !runs[total - 1].Matches(r))
                             {

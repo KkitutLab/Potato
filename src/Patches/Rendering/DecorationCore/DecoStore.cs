@@ -222,6 +222,7 @@ internal sealed partial class DecoStore
         DecoBatch.Remove(id);
         initial[id] = default;
         s = new DecoState { Source = s.Source, Native = d };
+        Place(id, Queue(id));
         return d;
     }
 

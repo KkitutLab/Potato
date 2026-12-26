@@ -34,6 +34,7 @@ internal sealed partial class VirtualFixture
             LoadPause44(dir);
             CacheWrites(dir);
             EditDecorations46(Path.Combine(dir, "decorations.adofai"));
+            LayeredImages(Path.Combine(dir, "layers.adofai"));
             SharedPlay(Path.Combine(dir, "shared.adofai"));
             string path = Path.Combine(dir, "small.adofai");
             var ids = Enumerable.Range(1, 600);
@@ -119,24 +120,105 @@ internal sealed partial class VirtualFixture
     }
 
     // Edit has no event program. Its native rows must stay a subset of the Play rows.
+    static string Row(string tag, int depth, string extra = "") =>
+        $"{{\"floor\":1,\"eventType\":\"AddDecoration\",\"decorationImage\":\"a.png\",\"relativeTo\":\"Global\",\"tag\":\"{tag}\",\"depth\":{depth}{extra}}}";
+
+    static (bool[] Rows, DecoStore Store) Classify(IEditorDocument d, bool edit, bool legacy = false, bool interleave = true)
+    {
+        var store = new DecoStore(d.Facade.decorations.Count);
+        for (int i = 0; i < store.Count; i++)
+        {
+            store.At(i).Source = d.Facade.decorations[i];
+            store.Index(i, store.At(i).Source.GetString("tag"));
+        }
+        return (store.Classify(d.Store, legacy, edit, interleave), store);
+    }
+
+    // Stock orders the images of one depth by their material IDs. Batch runs and native V15 images keep that order through render queues.
+    static void LayeredImages(string path)
+    {
+        const string inside = ",\"maskingType\":\"VisibleInsideMask\"", source = ",\"maskingType\":\"Mask\"";
+        void Write(IEnumerable<string> actions, IEnumerable<string> rows) => File.WriteAllText(path,
+            "{\"settings\":{\"version\":15,\"bpm\":120},\"angleData\":[0,0,0],\"actions\":[" + string.Join(",", actions) +
+            "],\"decorations\":[" + string.Join(",", rows) + "]}");
+        string Move(int floor, string tag, string change) =>
+            $"{{\"floor\":{floor},\"eventType\":\"MoveDecorations\",\"duration\":0,\"tag\":\"{tag}\",{change}}}";
+        // Pairs of one group that hold a native image and a virtual row, in the order of their queues.
+        int Ordered(DecoStore store, bool[] rows)
+        {
+            var groups = (Array)AccessTools.Field(typeof(DecoStore), "groups").GetValue(store);
+            int pairs = 0;
+            foreach (var slot in store.Slots)
+            {
+                var ids = slot.Value.OrderByDescending(store.TopKey).ToArray();
+                var members = ids.Where(id => rows[id]).ToArray();
+                var layers = store.Layers(slot.Key, members);
+                int Queue(int id) => !rows[id] ? store.Queue(id) : layers == null ? 3000 : DecoStore.FirstLayer + layers[Array.IndexOf(members, id)];
+                for (int i = 0; i < ids.Length; i++)
+                    for (int j = i + 1; j < ids.Length; j++)
+                    {
+                        if (groups.GetValue(ids[i]) == null || !ReferenceEquals(groups.GetValue(ids[i]), groups.GetValue(ids[j]))) continue;
+                        bool mixed = rows[ids[i]] != rows[ids[j]];
+                        if (mixed) pairs++;
+                        Check(Queue(ids[i]) < Queue(ids[j]) || !mixed && Queue(ids[i]) == Queue(ids[j]),
+                            $"queue of {ids[i]} {Queue(ids[i])} and {ids[j]} {Queue(ids[j])} at {slot.Key}");
+                    }
+            }
+            return pairs;
+        }
+        Write(new[] { Move(1, "turn", "\"maskingType\":\"None\"") }, new[] {
+            Row("x", 5), Row("x", 5, source), Row("x", 5, inside), Row("x", 5),
+            "{\"floor\":1,\"eventType\":\"AddText\",\"decText\":\"a\",\"relativeTo\":\"Global\",\"tag\":\"x\",\"depth\":5}", Row("x", 5),
+            Row("x", 6), Row("x", 6, ",\"components\":\"x\""),
+            Row("x", 7), "{\"floor\":1,\"eventType\":\"AddObject\",\"objectType\":\"Floor\",\"relativeTo\":\"Global\",\"tag\":\"y\",\"depth\":7}",
+            Row("turn", 8, source), Row("x", 8), Row("x", 9, inside), Row("x", 10, source), Row("x", 10) });
+        using (var d = Open(path))
+        {
+            Project(d, true);
+            var (rows, store) = Classify(d, false);
+            Check(rows.SequenceEqual(new[] { true, false, false, true, false, true, false, false, false, false, false, true, false, false, true }),
+                "Layered rows " + string.Join(",", store.Reasons));
+            Check(Ordered(store, rows) == 4, "Layered pairs");
+            Check(Classify(d, false, false, false).Rows.All(row => !row), "Tied rows");
+            Check(store.Queue(2) < 3000 && store.Queue(10) < 3000 && new[] { 1, 4, 7, 9, 12, 13 }.All(id => store.Queue(id) == 3000), "Native queues");
+        }
+        var random = new System.Random(5);
+        int total = 0;
+        for (int trial = 0; trial < 40; trial++)
+        {
+            Write(Enumerable.Range(0, 20).Select(_ => Move(random.Next(1, 3), "t" + random.Next(9), "\"depth\":" + random.Next(1, 6))),
+                Enumerable.Range(0, 90).Select(_ => Row("t" + random.Next(9), random.Next(1, 6), random.Next(10) is var kind && kind < 6 ? "" : kind < 9 ? inside : source)));
+            using var d = Open(path);
+            Project(d, true);
+            var (rows, store) = Classify(d, false);
+            Check(store.Reasons.All(r => r is DecoStore.Reject.None or DecoStore.Reject.Mask), "Layered reasons");
+            total += Ordered(store, rows);
+        }
+        Check(total > 1000, "Layered pairs " + total);
+        // Text and particles need their own queues, so the images of a depth have fewer layers than there are queues.
+        Write(Array.Empty<string>(), Enumerable.Range(0, 3000).Select(_ => Row("x", 5, random.Next(2) == 0 ? "" : inside)));
+        using (var d = Open(path))
+        {
+            Project(d, true);
+            var (rows, store) = Classify(d, false);
+            Check(!rows.Any(row => row) && Enumerable.Range(0, store.Count).All(id => store.Queue(id) == 3000), "Too many layers");
+        }
+        var page = new DecoBatch.DecoPage(4, 4, true);
+        foreach (bool layered in new[] { false, true })
+        {
+            for (int i = 0; i < 4; i++) page.Compile(i, new DecoBatch.Run { Layer = layered ? i / 2 : 0 }, false);
+            for (int i = 0; i < 4; i++) page.Set(i, true);
+            page.Layout();
+            Check(page.RunCount == (layered ? 2 : 1), "Runs of one layer");
+        }
+    }
+
     static void EditDecorations46(string path)
     {
-        string Row(string tag, int depth, string extra = "") =>
-            $"{{\"floor\":1,\"eventType\":\"AddDecoration\",\"decorationImage\":\"a.png\",\"relativeTo\":\"Global\",\"tag\":\"{tag}\",\"depth\":{depth}{extra}}}";
         void Write(string actions) => File.WriteAllText(path,
             "{\"settings\":{\"version\":15,\"bpm\":120},\"angleData\":[0,0,0],\"actions\":[" + actions + "],\"decorations\":[" +
             string.Join(",", Row("plain", 1), Row("tied", 2), Row("clear", 2, ",\"opacity\":0"), Row("mask", 2, ",\"maskingType\":\"Mask\""),
                 Row("moved", 3), Row("hit", 4, ",\"hitbox\":\"Kill\"")) + "]}");
-        (bool[] Rows, DecoStore Store) Classify(IEditorDocument d, bool edit, bool legacy = false)
-        {
-            var store = new DecoStore(d.Facade.decorations.Count);
-            for (int i = 0; i < store.Count; i++)
-            {
-                store.At(i).Source = d.Facade.decorations[i];
-                store.Index(i, store.At(i).Source.GetString("tag"));
-            }
-            return (store.Classify(d.Store, legacy, edit), store);
-        }
         Write("{\"floor\":1,\"eventType\":\"MoveDecorations\",\"duration\":1,\"tag\":\"moved\",\"maskingType\":\"Mask\"}," +
             "{\"floor\":2,\"eventType\":\"SetInputEvent\",\"targetEventTag\":\"x\"}");
         using (var d = Open(path))
@@ -144,7 +226,7 @@ internal sealed partial class VirtualFixture
             Project(d);
             Check(d.Store.Commands.Count == 0, "Edit has no program");
             var edit = Classify(d, true);
-            Check(edit.Rows.SequenceEqual(new[] { true, false, true, false, true, false }), "Edit rows " + string.Join(",", edit.Rows));
+            Check(edit.Rows.SequenceEqual(new[] { true, true, true, false, true, false }), "Edit rows " + string.Join(",", edit.Rows));
             Check(edit.Store.EditCount == 0, "Edit leases");
             Project(d, true);
             var play = Classify(d, false);
@@ -191,7 +273,7 @@ internal sealed partial class VirtualFixture
         Run(new EditorLoader().Open(path, default, _ => throw new Exception("unknown speed type accepted"),
             (status, reason, floors) => unread = (status, reason, floors)));
         Check(unread.Status == LoadResult.Error && unread.Floors == 4, "refused chart " + unread);
-        // Depth 5 holds a particle, which ties with nothing on an old chart, and depth 7 an image with a hitbox. A blended image ties with neither, but it ties with the planet at depth 8. SetParticle names the tag of all rows.
+        // Depth 5 holds a particle, which ties with nothing, and depth 7 an image with a hitbox. A blended image of an old chart ties with neither, but it ties with the planet at depth 8. SetParticle names the tag of all rows.
         File.WriteAllText(path, "{\"settings\":{\"version\":15,\"bpm\":120},\"angleData\":[0,0,0],\"actions\":[" +
             "{\"floor\":1,\"eventType\":\"SetParticle\",\"duration\":1,\"tag\":\"x\"}],\"decorations\":[" + string.Join(",",
             "{\"floor\":1,\"eventType\":\"AddParticle\",\"decorationImage\":\"a.png\",\"relativeTo\":\"Global\",\"tag\":\"x\",\"depth\":5}",
@@ -202,7 +284,7 @@ internal sealed partial class VirtualFixture
             Project(d, true);
             bool[] Rows(bool legacy) => Classify(d, false, legacy).Rows;
             Check(Rows(true).SequenceEqual(new[] { false, true, true, false, false, true, false, false, true }), "Legacy blended rows");
-            Check(Rows(false).SequenceEqual(new[] { false, false, true, false, false, false, false, false, false }), "Modern blended rows");
+            Check(Rows(false).SequenceEqual(new[] { false, true, true, false, true, true, false, false, true }), "Modern blended rows");
         }
         // A legacy mask source is virtual at a depth with a native row, unless a move edits its mask settings.
         string mask = ",\"maskingType\":\"Mask\"";

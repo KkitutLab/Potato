@@ -10,9 +10,17 @@ internal sealed partial class DecoStore
     // Only explicit native requests and invalidated assets can retire a component.
     private sealed class Group
     {
-        internal bool Required;
+        internal bool Required, Images, Rows;
         internal int Barrier = -1;
     }
+
+    // Native V15 images and the batch runs around them take turns in these queues. The text of a depth stays above them at
+    // 3000. Its particles go into the first queue, because at 3000 they would cover the images.
+    internal const int FirstLayer = 2502, LastLayer = 2999;
+    private bool[] layered;
+    private int[] layers;
+
+    internal int Queue(int id) => layers == null || layers[id] == 0 ? 3000 : FirstLayer + layers[id];
 
     private Group[] groups;
     internal Dictionary<int, HashSet<int>> Slots { get; private set; }
@@ -146,7 +154,7 @@ internal sealed partial class DecoStore
 
     // Unity copies the screen before the images and objects of a depth and draws the blended rows after them,
     // so blended rows do not tie with those. A planet brings its own particles, so they tie at its depth.
-    // The particle rows of old charts are inert here: ParticleOrder draws them before all of these.
+    // The particle and text rows are inert here: NativeOrder draws them before and after all of these.
     private HashSet<int> Crowded(bool[] inert, bool[] blended)
     {
         var crowded = new HashSet<int>();
@@ -213,7 +221,8 @@ internal sealed partial class DecoStore
     {
         var eligible = new bool[Count];
         for (int id = 0; id < Count; id++)
-            if (Reasons[id] != Reject.None && groups[id] is { Barrier: -1 } group) group.Barrier = id;
+            if (Reasons[id] != Reject.None && layered?[id] != true && groups[id] is { Barrier: -1 } group) group.Barrier = id;
+        Arrange();
         for (int id = 0; id < Count; id++)
         {
             if (Reasons[id] != Reject.None) continue;
@@ -221,6 +230,64 @@ internal sealed partial class DecoStore
             else eligible[id] = true;
         }
         return eligible;
+    }
+
+    // Gives each image of a group with native and virtual images the lowest layer above everything that lies under it at any of
+    // its depths. Images of the same kind share a layer.
+    private void Arrange()
+    {
+        layers = null;
+        if (layered == null) return;
+        foreach (var group in groups) if (group != null) group.Images = group.Rows = false;
+        for (int id = 0; id < Count; id++)
+        {
+            if (groups[id] is not { Barrier: -1 } group) continue;
+            if (Reasons[id] == Reject.None) group.Rows = true;
+            else group.Images = true;
+        }
+        var ids = new List<int>();
+        for (int id = 0; id < Count; id++) if (groups[id] is { Barrier: -1, Images: true, Rows: true }) ids.Add(id);
+        if (ids.Count == 0) return;
+        ids.Sort((a, b) => TopKey(b).CompareTo(TopKey(a)));
+        layers = new int[Count];
+        foreach (int id in ids) layers[id] = -1;
+        var places = new Dictionary<int, List<int>>();
+        foreach (var slot in Slots)
+            foreach (int id in slot.Value)
+            {
+                if (layers[id] == 0) continue;
+                if (!places.TryGetValue(id, out var list)) places.Add(id, list = new());
+                list.Add(slot.Key);
+            }
+        var tops = new Dictionary<int, (int Layer, bool Native)>();
+        foreach (int id in ids)
+        {
+            bool native = Reasons[id] != Reject.None;
+            int layer = 1;
+            foreach (int slot in places[id])
+                if (tops.TryGetValue(slot, out var top)) layer = System.Math.Max(layer, top.Native == native ? top.Layer : top.Layer + 1);
+            foreach (int slot in places[id]) tops[slot] = (layer, native);
+            layers[id] = layer;
+            if (layer > LastLayer - FirstLayer && groups[id].Barrier < 0) groups[id].Barrier = id;
+        }
+        foreach (int id in ids) if (groups[id].Barrier >= 0) layers[id] = 0;
+    }
+
+    // The layers of a page's members, given from the bottom to the top. Null when no native image needs a place among them.
+    internal int[] Layers(int slot, int[] members)
+    {
+        if (layers == null) return null;
+        var images = new List<int>();
+        foreach (int id in Slots[slot]) if (layers[id] != 0 && Reasons[id] != Reject.None) images.Add(id);
+        if (images.Count == 0) return null;
+        images.Sort((a, b) => TopKey(b).CompareTo(TopKey(a)));
+        var result = new int[members.Length];
+        for (int i = 0, next = 0, layer = 1; i < members.Length; i++)
+        {
+            while (next < images.Count && TopKey(images[next]) > TopKey(members[i])) layer = layers[images[next++]] + 1;
+            result[i] = layer;
+        }
+        return result;
     }
 
     private void PublishGroups(bool replay = true)
