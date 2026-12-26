@@ -205,10 +205,9 @@ internal static partial class DecoBatch
         // The same programs for the runs between native images.
         private readonly Dictionary<int, Material> layered = new();
         private readonly MaterialPropertyBlock block = new();
-        // The buffers take turns. Writing one that a queued frame still draws from makes the OpenGL
-        // driver copy all of it, which takes over 6 ms, so there are more buffers than queued frames.
-        private const int Buffers = 4;
-        private readonly GraphicsBuffer[] ring = new GraphicsBuffer[Buffers];
+        // Direct3D 11 queues the edits of a buffer behind the frames that draw from it, so one buffer gets each edit once.
+        // The OpenGL driver copies all of such a buffer, which takes over 6 ms. There more buffers than queued frames take turns.
+        private readonly GraphicsBuffer[] ring = Array.Empty<GraphicsBuffer>();
         private GraphicsBuffer buffer;
         private int turn;
         private readonly Edits recordEdits, opacityEdits, indexEdits;
@@ -216,15 +215,17 @@ internal static partial class DecoBatch
         // One bit per edited slot and turn. Each buffer misses all edits since its own last turn.
         private sealed class Edits
         {
-            private readonly uint[][] turns = new uint[Buffers][];
-            private readonly int[] low = new int[Buffers], high = new int[Buffers];
+            private readonly uint[][] turns;
+            private readonly int[] low, high;
             private readonly int gap;
             internal DecoPage.Ranges Stale = new() { Items = new DecoPage.Range[64] };
 
-            internal Edits(int slots, int gap)
+            // Edits closer than the gap share one upload call.
+            internal Edits(int slots, int gap, int buffers)
             {
                 this.gap = gap;
-                for (int i = 0; i < Buffers; i++)
+                (turns, low, high) = (new uint[buffers][], new int[buffers], new int[buffers]);
+                for (int i = 0; i < buffers; i++)
                 {
                     turns[i] = new uint[(slots + 31) >> 5];
                     (low[i], high[i]) = (int.MaxValue, -1);
@@ -253,15 +254,15 @@ internal static partial class DecoBatch
             {
                 Stale.Count = 0;
                 int first = int.MaxValue, last = -1;
-                for (int i = 0; i < Buffers; i++)
+                for (int i = 0; i < turns.Length; i++)
                 {
                     first = Math.Min(first, low[i]);
                     last = Math.Max(last, high[i]);
                 }
-                uint[] a = turns[0], b = turns[1], c = turns[2], d = turns[3];
                 for (int word = first; word <= last; word++)
                 {
-                    uint bits = a[word] | b[word] | c[word] | d[word];
+                    uint bits = turns[0][word];
+                    for (int i = 1; i < turns.Length; i++) bits |= turns[i][word];
                     if (bits == 0) continue;
                     int start = 0, end = 32;
                     while ((bits & 1u << start) == 0) start++;
@@ -271,8 +272,6 @@ internal static partial class DecoBatch
             }
         }
 
-        // Edits closer than this share one upload call.
-        private const int RecordGap = 256, TailGap = 2048;
         // Copies of all pages, so one upload can span pages and the gaps between edits.
         // The tail holds one opacity per slot, then one texture index per slot.
         private readonly DecoInstance[] records;
@@ -295,9 +294,12 @@ internal static partial class DecoBatch
                 if (ranks == null) CompileRanks();
                 foreach (var ids in pages) if (Fixed(ids)) slots += ids.Length;
                 places = Places(slots);
-                recordEdits = new(slots, RecordGap);
-                opacityEdits = new(slots, TailGap);
-                indexEdits = new(slots, TailGap);
+                // A call costs the main thread as much as 1 KB more.
+                bool queued = SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D11;
+                ring = new GraphicsBuffer[queued ? 1 : 4];
+                recordEdits = new(slots, queued ? 32 : 256, ring.Length);
+                opacityEdits = new(slots, queued ? 512 : 2048, ring.Length);
+                indexEdits = new(slots, queued ? 512 : 2048, ring.Length);
                 try
                 {
                     // Unity requires uploads in whole strides. One float also fits the tail,
@@ -307,14 +309,14 @@ internal static partial class DecoBatch
                     {
                         records = new DecoInstance[slots];
                         tail = new float[indices * 2];
-                        for (int i = 0; i < Buffers; i++)
+                        for (int i = 0; i < ring.Length; i++)
                         {
                             ring[i] = new GraphicsBuffer(GraphicsBuffer.Target.Structured, slots * 16 + tail.Length, 4);
                             // New GPU memory is undefined. Zero records cover no pixels.
                             ring[i].SetData(records);
                             ring[i].SetData(tail, 0, slots * 16, tail.Length);
                         }
-                        buffer = ring[Buffers - 1];
+                        buffer = ring[ring.Length - 1];
                     }
                 }
                 catch (Exception ex) { Main.Warn($"Using decoration vertex streams: {ex.Message}"); }
@@ -502,12 +504,15 @@ internal static partial class DecoBatch
             Upload(recordEdits, records, 0, 0, DecoInstance.Size);
             Upload(opacityEdits, tail, 0, slots * 16, 4);
             Upload(indexEdits, tail, indices, slots * 16 + indices, 4);
-            turn = (turn + 1) % Buffers;
+            turn = (turn + 1) % ring.Length;
             recordEdits.Clear(turn);
             opacityEdits.Clear(turn);
             indexEdits.Clear(turn);
-            for (int i = 3; i < variants.Length; i++) if (variants[i] is { } m) m.SetBuffer("_PotatoData", buffer);
-            foreach (var pair in layered) pair.Value.SetBuffer("_PotatoData", buffer);
+            if (ring.Length > 1)
+            {
+                for (int i = 3; i < variants.Length; i++) if (variants[i] is { } m) m.SetBuffer("_PotatoData", buffer);
+                foreach (var pair in layered) pair.Value.SetBuffer("_PotatoData", buffer);
+            }
             DecoGpuStats.End(DecoGpuStats.Stage.Upload);
         }
 

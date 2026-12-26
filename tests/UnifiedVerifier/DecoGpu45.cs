@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.Serialization;
 using HarmonyLib;
@@ -19,6 +20,8 @@ internal sealed partial class VirtualFixture
             Corners45();
             Cull45();
             Tint45();
+            Uploads45(1, 32);
+            Uploads45(4, 256);
             Records45();
             Guard45();
             Uniforms45();
@@ -144,6 +147,47 @@ internal sealed partial class VirtualFixture
             for (int c = 0; c < 4; c++)
                 Check(tint[c] == (byte)(Math.Min(Math.Max(stock[c], 0), 1) * 255f + .5f) / 255f, "sprite tint " + i + " " + c);
         }
+    }
+
+    // Each buffer of a view must hold every record after its turn, whether one buffer takes all turns or several share them.
+    private static void Uploads45(int buffers, int gap)
+    {
+        const int slots = 3001;
+        var type = AccessTools.Inner(AccessTools.Inner(typeof(DecoBatch), "View"), "Edits");
+        object edits = Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null, new object[] { slots, gap, buffers }, null);
+        var add = AccessTools.Method(type, "Add");
+        var clear = AccessTools.Method(type, "Clear");
+        var collect = AccessTools.Method(type, "Collect");
+        var stale = AccessTools.Field(type, "Stale");
+        var r = new System.Random(buffers);
+        var data = new int[slots];
+        var ring = Enumerable.Range(0, buffers).Select(_ => new int[slots]).ToArray();
+        long sent = 0, edited = 0;
+        for (int frame = 1, turn = 0; frame <= 400; frame++)
+        {
+            for (int n = r.Next(12); n > 0; n--)
+            {
+                int at = r.Next(slots), end = Math.Min(slots, at + r.Next(1, 40));
+                for (; at < end; at++, edited++)
+                {
+                    data[at] = frame;
+                    add.Invoke(edits, new object[] { turn, at });
+                }
+            }
+            collect.Invoke(edits, null);
+            var ranges = (DecoBatch.DecoPage.Ranges)stale.GetValue(edits);
+            for (int i = 0; i < ranges.Count; i++)
+            {
+                var range = ranges.Items[i];
+                Check(i == 0 || range.Start - ranges.Items[i - 1].End > gap, "upload gap " + frame);
+                Array.Copy(data, range.Start, ring[turn], range.Start, range.End - range.Start);
+                sent += range.End - range.Start;
+            }
+            Check(ring[turn].SequenceEqual(data), "upload " + buffers + " " + frame);
+            turn = (turn + 1) % buffers;
+            clear.Invoke(edits, new object[] { turn });
+        }
+        if (buffers == 1) Check(sent < edited * 2, "upload size " + sent + " " + edited);
     }
 
     private struct Model45
