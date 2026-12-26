@@ -70,7 +70,7 @@ internal sealed partial class VirtualFixture : IVirtualSink
     {
         IEditorDocument doc = null;
         Run(new EditorLoader().Open(path, default, d => doc = d,
-            (result, message) => throw new Exception($"{result}: {message}")));
+            (result, message, _) => throw new Exception($"{result}: {message}")));
         return doc ?? throw new Exception("No document");
     }
 

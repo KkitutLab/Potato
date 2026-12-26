@@ -36,6 +36,9 @@ internal sealed partial class VirtualFixture
                 "\"actions\":[{\"floor\":1,\"eventType\":\"MoveDecorations\",\"visible\":true,\"visible\":false}] \"decorations\":[]}");
             using (var d = StreamingChartLoader.Scan(path, default))
                 Check(!d.UseStock && Equals(d.Decode(d.Actions[0])["visible"], false), "legacy separators and last key");
+            // Refused charts go to the stock loader unless they are too large for one object per tile.
+            Check(VirtualTileModule.StockCanLoad(path, 0) && VirtualTileModule.StockCanLoad(path, 100000) &&
+                !VirtualTileModule.StockCanLoad(path, 100001) && !VirtualTileModule.StockCanLoad(path + ".missing", 1), "stock loader limits");
             // The stock editor writes control characters raw inside strings and its reader keeps them.
             string raw = "{\"settings\":{\"version\":13,\"levelDesc\":\"one\r\n\ttwo\",\"levelTags\":\"a\\\"b\r\n\tc\\n\x01\"},\"angleData\":[0],\"actions\":[]}";
             bool Raw(object settings) => settings is Dictionary<string, object> { Count: 3 } read &&

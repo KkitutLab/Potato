@@ -272,16 +272,31 @@ internal sealed partial class EditorSession
             if (route == OpenRoute.Virtual)
             {
                 Exception error = null;
+                int floors = 0;
                 if (!candidate.maker || !candidate.maker.meshFloor || !candidate.maker.lm2 || candidate.game.forceOldLevelStyle)
                     throw new InvalidOperationException("Virtual editing requires a mesh floor maker");
                 DeferCollections();
                 if (!create)
-                    yield return loader.Open(path, token, d => candidate.Document = d,
-                        (status, text) => error = new InvalidDataException($"{status}: {text}"));
-                if (error != null) throw error;
-                var doc = candidate.Document ?? throw new InvalidDataException("No editor document");
-                yield return doc.Project(false, candidate.Clock(false), token, _ => { }, ex => error = ex);
-                if (error != null) throw error;
+                    yield return loader.Open(path, token, d => candidate.Document = d, (status, text, count) =>
+                    {
+                        error = new InvalidDataException($"{status}: {text}");
+                        floors = count;
+                    });
+                if (error == null)
+                {
+                    var doc = candidate.Document ?? throw new InvalidDataException("No editor document");
+                    floors = doc.Count;
+                    yield return doc.Project(false, candidate.Clock(false), token, _ => { }, ex => error = ex);
+                }
+                if (error != null)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (create || !VirtualTileModule.StockCanLoad(path, floors)) throw error;
+                    Main.Warn($"Virtual Tiles: {error.GetBaseException().Message}. Opening in the stock editor.");
+                    candidate.Document?.Dispose();
+                    candidate.Document = null;
+                    route = OpenRoute.Stock;
+                }
             }
             token.ThrowIfCancellationRequested();
             if (opening != candidate || Current != old || old != null && old.Stage != EditorStage.Opening ||

@@ -159,6 +159,19 @@ internal sealed partial class VirtualFixture
             if (d.Facade.levelEvents.Any(e => e.eventType == E.CallMethod))
                 Check(!Classify(d, true).Rows.Any(row => row), "Script rows");
         }
+        // A refused chart fails through a callback and keeps its size, which decides whether the stock loader may open it.
+        Write("{\"floor\":1,\"eventType\":\"SetSpeed\",\"speedType\":\"Multiplier\",\"beatsPerMinute\":100,\"bpmMultiplier\":0}");
+        using (var d = Open(path))
+        {
+            Exception refused = null;
+            Run(d.Project(false, Clock(d), default, _ => { }, ex => refused = ex));
+            Check(refused?.Message == "Invalid speed at 1" && d.Count == 4, "zero speed: " + refused?.Message);
+        }
+        Write("{\"floor\":1,\"eventType\":\"SetSpeed\",\"speedType\":\"Nothing\"}");
+        (LoadResult Status, string Reason, int Floors) unread = default;
+        Run(new EditorLoader().Open(path, default, _ => throw new Exception("unknown speed type accepted"),
+            (status, reason, floors) => unread = (status, reason, floors)));
+        Check(unread.Status == LoadResult.Error && unread.Floors == 4, "refused chart " + unread);
         // Depth 5 holds a particle, which ties with nothing on an old chart, and depth 7 an image with a hitbox. A blended image ties with neither, but it ties with the planet at depth 8. SetParticle names the tag of all rows.
         File.WriteAllText(path, "{\"settings\":{\"version\":15,\"bpm\":120},\"angleData\":[0,0,0],\"actions\":[" +
             "{\"floor\":1,\"eventType\":\"SetParticle\",\"duration\":1,\"tag\":\"x\"}],\"decorations\":[" + string.Join(",",

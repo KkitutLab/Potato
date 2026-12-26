@@ -186,7 +186,7 @@ static partial class Program
             __result = new EditorLoader().Open(__1, default, d =>
             {
                 using (d) { VirtualFixture.Project(d); virtualCount = d.Count; }
-            }, (_, reason) => throw new Exception(reason));
+            }, (_, reason, floors) => throw new Exception(reason));
             return false;
         }
 
