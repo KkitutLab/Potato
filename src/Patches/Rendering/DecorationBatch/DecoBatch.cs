@@ -53,7 +53,6 @@ internal static partial class DecoBatch
                 !original.IsKeywordEnabled(BlendModes.ShaderUtilities.ToShaderKeyword(effect.BlendMode))) return false;
             // Copy the initialized stock variant, including stencil, keywords and pass state.
             blends[key] = new Material(original) { hideFlags = HideFlags.HideAndDontSave };
-            // The queue puts the one screen copy of a depth in front of all its rows.
             if (!grab) grab = new Material(original) { hideFlags = HideFlags.HideAndDontSave, renderQueue = 2999 };
             return true;
         }
@@ -374,6 +373,12 @@ internal static partial class DecoBatch
         }
         Flush(view);
         view.Draw(mask);
+    }
+
+    // The queue puts the one screen copy of a depth in front of all its rows.
+    internal static void OrderCopies(int queue)
+    {
+        if (grab) grab.renderQueue = queue;
     }
 
     internal static void Clear()

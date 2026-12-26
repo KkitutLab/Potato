@@ -215,7 +215,7 @@ public static class Main
         if (Toggle("Virtual Tiles", out on, s.VirtualTileMode == VirtualTileMode.On))
             s.VirtualTileMode = on ? VirtualTileMode.On : VirtualTileMode.Off;
         GUI.enabled = enabled && s.VirtualTileMode == VirtualTileMode.On;
-        s.InterleaveNativeImages = GUILayout.Toggle(s.InterleaveNativeImages, "    Batch images beside masks, particles and text — Faster V15 charts. Applies when a level is opened.");
+        s.InterleaveNativeImages = GUILayout.Toggle(s.InterleaveNativeImages, "    Batch images beside native images, masks and text — More images in one draw. Applies when a level is opened.");
         GUI.enabled = enabled;
         if (VirtualTileRuntime.Status is string status) GUILayout.Label(status);
 

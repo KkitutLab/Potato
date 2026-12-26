@@ -44,12 +44,30 @@ internal sealed partial class DecoStore
         RelativeToField.Get<DecPlacementType>(e) is DecPlacementType.Tile or DecPlacementType.Global or
             DecPlacementType.Camera or DecPlacementType.CameraAspect or DecPlacementType.RedPlanet or DecPlacementType.BluePlanet or DecPlacementType.GreenPlanet;
 
-    // A V15 image has a material of its own, so a render queue can place it between two runs of the batch. A blended one copies the
-    // screen before its depth is drawn, and its queue would move that copy.
+    // The game gives every image a material of its own, so a render queue can place it between two runs of the batch. A blended one
+    // copies the screen before its depth is drawn, and its queue would move that copy.
     private static bool Layered(LevelEvent e) =>
         e.eventType == E.AddDecoration && BlendModeField.Get<DecorationBlendMode>(e) == DecorationBlendMode.None &&
-        !SyncFloorDepthField.Get<bool>(e) && string.IsNullOrWhiteSpace(ComponentsField.Get<string>(e)) &&
+        !SyncFloorDepthField.Get<bool>(e) && LeavesMaterial(ComponentsField.Get<string>(e)) &&
         DecorationImageField.Get<string>(e)?.StartsWith("prefab:", StringComparison.OrdinalIgnoreCase) != true;
+
+    // The components that a chart adds can be anything. These two only move an image or switch it off.
+    private static bool LeavesMaterial(string components)
+    {
+        if (string.IsNullOrWhiteSpace(components)) return true;
+        if (GDMiniJSON.Json.Deserialize("{" + components.Trim() + "}") is not Dictionary<string, object> root) return false;
+        foreach (string name in root.Keys) if (name is not ("scrLockToCamera" or "scrDisableIfMinimumVFX")) return false;
+        return true;
+    }
+
+    // scrObjectDecoration.SetDepth sorts a planet only in a chart without old tweens, and a player bubble never. Both then stay in
+    // the sorting layer of the players' planets, where no image is.
+    private static bool Unsorted(LevelEvent e) => e.eventType == E.AddObject && ObjectTypeField.Get<ObjectDecorationType>(e) switch
+    {
+        ObjectDecorationType.Planet => scnGame.instance?.levelData?.legacyTween == true,
+        ObjectDecorationType.PlayerBubble => true,
+        _ => false
+    };
 
     // Mask depths only matter to mask sources. EditsMask keeps those native.
     private static bool NativeMove(LevelEvent e, bool legacy) =>
@@ -263,14 +281,14 @@ internal sealed partial class DecoStore
         var masked = new bool[Count];
         var hidden = new bool[Count];
         idle = new bool[Count];
-        var blended = new bool[Count];
+        var blended = blending = new bool[Count];
         var independentScale = new bool[Count];
         var drawable = new HashSet<long>();
         var manifest = Restrictions(floors, edit);
         if (legacy && !edit && manager is not null) kit ??= FloorObjectKit.Create(manager);
         var text = manager?.prefab_textDecoration?.GetComponent<scrTextDecoration>()?.text;
         bool stockText = manager is null || text && text.material.renderQueue == 3000;
-        layered = interleave && !legacy ? new bool[Count] : null;
+        layered = interleave && legacy ? new bool[Count] : null;
         void Reserve(int id, int depth, bool canDraw)
         {
             int slot = Slot(depth);
@@ -300,7 +318,7 @@ internal sealed partial class DecoStore
             // objects and images of an old chart by material IDs that start anew in each session, so a floor object blocks no image either.
             source[id] = legacy && IsObject(e) ||
                 (legacy || interleave) && e.eventType == E.AddDecoration && MaskingTypeField.Get<MaskingType>(e) == MaskingType.Mask;
-            inert[id] = source[id] || (legacy || interleave) && own == Reject.Particle ||
+            inert[id] = source[id] || (legacy || interleave) && own == Reject.Particle || Unsorted(e) ||
                 interleave && own == Reject.Text && stockText && string.IsNullOrWhiteSpace(ComponentsField.Get<string>(e));
             if (layered != null) layered[id] = Layered(e);
             var size = own == Reject.None ? ScaleField.Get<Vector2>(e) : Vector2.one;

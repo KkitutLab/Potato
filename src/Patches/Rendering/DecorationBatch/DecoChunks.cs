@@ -52,8 +52,9 @@ internal static partial class DecoBatch
             // Hiding arbitrary members cannot add runs to a fixed sequence. Count
             // swaps, destination readers and animated material uniforms separately.
             int previous = -1;
-            foreach (int id in pages[page])
+            for (int i = 0; i < pages[page].Length; i++)
             {
+                int id = pages[page][i];
                 ref var s = ref store.At(id);
                 if (s.CanSwap || !s.Legacy || s.Blend != DecorationBlendMode.None || s.Mask != MaskingType.None)
                 {
@@ -61,7 +62,8 @@ internal static partial class DecoBatch
                     previous = -1;
                     continue;
                 }
-                if (previous < 0 || store.At(previous).Smooth != s.Smooth || !store.At(previous).Tile.Equals(s.Tile) ||
+                if (previous < 0 || pageLayers[page] is { } layers && layers[i] != layers[i - 1] ||
+                    store.At(previous).Smooth != s.Smooth || !store.At(previous).Tile.Equals(s.Tile) ||
                     !ReferenceEquals(rows[previous].Image?.Texture, rows[id].Image?.Texture) ||
                     store.At(previous).Source?.GetString("decorationImage") != s.Source?.GetString("decorationImage"))
                     runCapacity[page]++;
@@ -323,9 +325,13 @@ internal static partial class DecoBatch
                 ref var s = ref owner.At(i);
                 Variant(new Run { Legacy = s.Legacy, Smooth = s.Smooth, Blend = s.Blend, Mask = s.Mask }, buffer != null);
             }
-            foreach (var layers in pageLayers)
-                if (layers != null)
-                    foreach (int layer in layers) Variant(new Run { Layer = layer }, buffer != null);
+            for (int page = 0; page < pages.Length; page++)
+                if (pageLayers[page] is { } layers)
+                    for (int i = 0; i < layers.Length; i++)
+                    {
+                        ref var s = ref owner.At(pages[page][i]);
+                        Variant(new Run { Legacy = s.Legacy, Smooth = s.Smooth, Blend = s.Blend, Mask = s.Mask, Layer = layers[i] }, buffer != null);
+                    }
             int first = 0;
             for (int i = 0; i < pages.Length; i++)
             {

@@ -134,15 +134,18 @@ internal sealed partial class VirtualFixture
         return (store.Classify(d.Store, legacy, edit, interleave), store);
     }
 
-    // Stock orders the images of one depth by their material IDs. Batch runs and native V15 images keep that order through render queues.
+    // Stock orders the images of one depth by their material IDs. Batch runs and native images keep that order through render queues.
     static void LayeredImages(string path)
     {
-        const string inside = ",\"maskingType\":\"VisibleInsideMask\"", source = ",\"maskingType\":\"Mask\"";
+        const string native = ",\"hitbox\":\"Kill\"", source = ",\"maskingType\":\"Mask\"", blend = ",\"blendMode\":\"Overlay\"";
         void Write(IEnumerable<string> actions, IEnumerable<string> rows) => File.WriteAllText(path,
             "{\"settings\":{\"version\":15,\"bpm\":120},\"angleData\":[0,0,0],\"actions\":[" + string.Join(",", actions) +
             "],\"decorations\":[" + string.Join(",", rows) + "]}");
         string Move(int floor, string tag, string change) =>
             $"{{\"floor\":{floor},\"eventType\":\"MoveDecorations\",\"duration\":0,\"tag\":\"{tag}\",{change}}}";
+        string Object(string type, int depth) =>
+            $"{{\"floor\":1,\"eventType\":\"AddObject\",\"objectType\":\"{type}\",\"relativeTo\":\"Global\",\"tag\":\"y\",\"depth\":{depth}}}";
+        bool Blended(DecoStore store, int id) => store.At(id).Source.eventType == E.AddDecoration && store.At(id).Source.Get<DecorationBlendMode>("blendMode") != DecorationBlendMode.None;
         // Pairs of one group that hold a native image and a virtual row, in the order of their queues.
         int Ordered(DecoStore store, bool[] rows)
         {
@@ -157,6 +160,8 @@ internal sealed partial class VirtualFixture
                 for (int i = 0; i < ids.Length; i++)
                     for (int j = i + 1; j < ids.Length; j++)
                     {
+                        // Blended rows are drawn after the others.
+                        if (Blended(store, ids[i]) || Blended(store, ids[j])) continue;
                         if (groups.GetValue(ids[i]) == null || !ReferenceEquals(groups.GetValue(ids[i]), groups.GetValue(ids[j]))) continue;
                         bool mixed = rows[ids[i]] != rows[ids[j]];
                         if (mixed) pairs++;
@@ -166,41 +171,70 @@ internal sealed partial class VirtualFixture
             }
             return pairs;
         }
-        Write(new[] { Move(1, "turn", "\"maskingType\":\"None\"") }, new[] {
-            Row("x", 5), Row("x", 5, source), Row("x", 5, inside), Row("x", 5),
-            "{\"floor\":1,\"eventType\":\"AddText\",\"decText\":\"a\",\"relativeTo\":\"Global\",\"tag\":\"x\",\"depth\":5}", Row("x", 5),
-            Row("x", 6), Row("x", 6, ",\"components\":\"x\""),
-            Row("x", 7), "{\"floor\":1,\"eventType\":\"AddObject\",\"objectType\":\"Floor\",\"relativeTo\":\"Global\",\"tag\":\"y\",\"depth\":7}",
-            Row("turn", 8, source), Row("x", 8), Row("x", 9, inside), Row("x", 10, source), Row("x", 10) });
+        Write(new[] { Move(1, "turn", "\"maskingType\":\"Mask\"") }, new[] {
+            Row("x", 5), Row("x", 5, native), Row("x", 5), "{\"floor\":1,\"eventType\":\"AddText\",\"decText\":\"a\",\"relativeTo\":\"Global\",\"tag\":\"x\",\"depth\":5}", Row("x", 5, blend), // 0
+            Row("x", 6), Row("x", 6, ",\"components\":\"x\""), Row("x", 6, native), // 5
+            Row("x", 7), Row("x", 7, native + ",\"components\":\"\\\"scrDisableIfMinimumVFX\\\": {}\""), Object("Floor", 7), // 8
+            Row("turn", 8), Row("x", 8), Row("x", 8, source), // 11
+            Row("x", 9), Row("x", 9, native), Row("x", 9, blend + native), // 14
+            Row("x", 10), Row("x", 10, native), Object("Planet", 10), // 17
+            Row("x", 11, native), Row("x", 12), Row("x", 13), Row("x", 13, native + ",\"syncFloorDepth\":true"), // 20
+            Row("up", 14), Row("x", 14, native), Row("x", 15, blend + native) }); // 24
         using (var d = Open(path))
         {
             Project(d, true);
-            var (rows, store) = Classify(d, false);
-            Check(rows.SequenceEqual(new[] { true, false, false, true, false, true, false, false, false, false, false, true, false, false, true }),
-                "Layered rows " + string.Join(",", store.Reasons));
-            Check(Ordered(store, rows) == 4, "Layered pairs");
-            Check(Classify(d, false, false, false).Rows.All(row => !row), "Tied rows");
-            Check(store.Queue(2) < 3000 && store.Queue(10) < 3000 && new[] { 1, 4, 7, 9, 12, 13 }.All(id => store.Queue(id) == 3000), "Native queues");
+            var (rows, store) = Classify(d, false, true);
+            int[] Virtual(bool[] all) => Enumerable.Range(0, all.Length).Where(id => all[id]).ToArray();
+            Check(Virtual(rows).SequenceEqual(new[] { 0, 2, 4, 8, 12, 13, 21, 24 }), "Layered rows " + string.Join(",", Virtual(rows)) + " of " + string.Join(",", store.Reasons));
+            Check(Ordered(store, rows) == 5, "Layered pairs " + Ordered(store, rows));
+            Check(Enumerable.Range(0, store.Count).Where(id => store.Queue(id) != 3000).SequenceEqual(new[] { 1, 9, 11, 25 }), "Native queues");
+            Check(Virtual(Classify(d, false, true, false).Rows).SequenceEqual(new[] { 4, 13, 21 }), "Tied rows");
+            // A chart with old tweens leaves its planets in the sorting layers of the players.
+            var previous = scnGame.instance;
+            scnGame.instance = (scnGame)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(scnGame));
+            scnGame.instance.levelData = d.Facade;
+            bool tween = d.Facade.legacyTween;
+            d.Facade.legacyTween = true;
+            try { Check(Virtual(Classify(d, false, true).Rows).SequenceEqual(new[] { 0, 2, 4, 8, 12, 13, 17, 21, 24 }), "Planet of an old chart"); }
+            finally { scnGame.instance = previous; d.Facade.legacyTween = tween; }
+            // A blended row that has to become native copies the screen at queue 3000, so its depth returns there.
+            var groups = (Array)AccessTools.Field(typeof(DecoStore), "groups").GetValue(store);
+            var required = AccessTools.Field(groups.GetType().GetElementType(), "Required");
+            required.SetValue(groups.GetValue(4), true);
+            AccessTools.Method(typeof(DecoStore), "Flatten").Invoke(store, null);
+            Check(new[] { 0, 1, 2 }.All(id => (bool)required.GetValue(groups.GetValue(id))) && store.Queue(1) == 3000, "Depth of a native blended row");
+            Check(!(bool)required.GetValue(groups.GetValue(8)) && store.Queue(9) < 3000, "Other depth of a native blended row");
+        }
+        Write(new[] { Move(1, "up", "\"depth\":15") }, new[] { Row("up", 14), Row("x", 14, native), Row("x", 15, blend + native), Row("x", 14) });
+        using (var d = Open(path))
+        {
+            Project(d, true);
+            Check(Classify(d, false, true).Rows.All(row => !row), "Move beside a native blended row");
         }
         var random = new System.Random(5);
         int total = 0;
         for (int trial = 0; trial < 40; trial++)
         {
             Write(Enumerable.Range(0, 20).Select(_ => Move(random.Next(1, 3), "t" + random.Next(9), "\"depth\":" + random.Next(1, 6))),
-                Enumerable.Range(0, 90).Select(_ => Row("t" + random.Next(9), random.Next(1, 6), random.Next(10) is var kind && kind < 6 ? "" : kind < 9 ? inside : source)));
+                Enumerable.Range(0, 90).Select(_ => Row("t" + random.Next(9), random.Next(1, 6), random.Next(30) is var kind && kind < 15 ? "" : kind < 23 ? native : kind < 26 ? blend : kind < 29 || trial % 4 != 0 ? source : blend + native)));
             using var d = Open(path);
             Project(d, true);
-            var (rows, store) = Classify(d, false);
-            Check(store.Reasons.All(r => r is DecoStore.Reject.None or DecoStore.Reject.Mask), "Layered reasons");
+            var (rows, store) = Classify(d, false, true);
+            Check(trial % 4 == 0 || store.Reasons.All(r => r is DecoStore.Reject.None or DecoStore.Reject.Source), "Layered reasons");
             total += Ordered(store, rows);
+            foreach (var slot in store.Slots)
+                if (slot.Value.Any(id => !rows[id] && Blended(store, id)))
+                    Check(slot.Value.All(id => rows[id] ? Blended(store, id) || store.At(id).Source.Get<MaskingType>("maskingType") == MaskingType.Mask : store.Queue(id) == 3000), "Native copy at " + slot.Key);
+            Project(d);
+            var edit = Classify(d, true, true).Rows;
+            Check(!edit.Where((row, i) => !row && rows[i]).Any(), "Layered Edit natives are Play natives");
         }
         Check(total > 1000, "Layered pairs " + total);
-        // Text and particles need their own queues, so the images of a depth have fewer layers than there are queues.
-        Write(Array.Empty<string>(), Enumerable.Range(0, 3000).Select(_ => Row("x", 5, random.Next(2) == 0 ? "" : inside)));
+        Write(Array.Empty<string>(), Enumerable.Range(0, 3000).Select(_ => Row("x", 5, random.Next(2) == 0 ? "" : native)));
         using (var d = Open(path))
         {
             Project(d, true);
-            var (rows, store) = Classify(d, false);
+            var (rows, store) = Classify(d, false, true);
             Check(!rows.Any(row => row) && Enumerable.Range(0, store.Count).All(id => store.Queue(id) == 3000), "Too many layers");
         }
         var page = new DecoBatch.DecoPage(4, 4, true);
@@ -273,7 +307,7 @@ internal sealed partial class VirtualFixture
         Run(new EditorLoader().Open(path, default, _ => throw new Exception("unknown speed type accepted"),
             (status, reason, floors) => unread = (status, reason, floors)));
         Check(unread.Status == LoadResult.Error && unread.Floors == 4, "refused chart " + unread);
-        // Depth 5 holds a particle, which ties with nothing, and depth 7 an image with a hitbox. A blended image of an old chart ties with neither, but it ties with the planet at depth 8. SetParticle names the tag of all rows.
+        // Depth 5 holds a particle, which ties with nothing, and depth 7 an image with a hitbox, which gets a queue of its own in an old chart. A blended image of an old chart ties with neither, but it ties with the planet at depth 8. SetParticle names the tag of all rows.
         File.WriteAllText(path, "{\"settings\":{\"version\":15,\"bpm\":120},\"angleData\":[0,0,0],\"actions\":[" +
             "{\"floor\":1,\"eventType\":\"SetParticle\",\"duration\":1,\"tag\":\"x\"}],\"decorations\":[" + string.Join(",",
             "{\"floor\":1,\"eventType\":\"AddParticle\",\"decorationImage\":\"a.png\",\"relativeTo\":\"Global\",\"tag\":\"x\",\"depth\":5}",
@@ -283,8 +317,8 @@ internal sealed partial class VirtualFixture
         {
             Project(d, true);
             bool[] Rows(bool legacy) => Classify(d, false, legacy).Rows;
-            Check(Rows(true).SequenceEqual(new[] { false, true, true, false, false, true, false, false, true }), "Legacy blended rows");
-            Check(Rows(false).SequenceEqual(new[] { false, true, true, false, true, true, false, false, true }), "Modern blended rows");
+            Check(Rows(true).SequenceEqual(new[] { false, true, true, false, true, true, false, false, true }), "Legacy blended rows");
+            Check(Rows(false).SequenceEqual(new[] { false, true, true, false, false, false, false, false, true }), "Modern blended rows");
         }
         // A legacy mask source is virtual at a depth with a native row, unless a move edits its mask settings.
         string mask = ",\"maskingType\":\"Mask\"";
@@ -297,7 +331,7 @@ internal sealed partial class VirtualFixture
         {
             Project(d, true);
             var legacy = Classify(d, false, true);
-            Check(legacy.Rows.SequenceEqual(new[] { true, false, false, false, false, true, true, false }), "Legacy mask rows " + string.Join(",", legacy.Store.Reasons));
+            Check(legacy.Rows.SequenceEqual(new[] { true, false, false, true, false, true, true, false }), "Legacy mask rows " + string.Join(",", legacy.Store.Reasons));
             Check(legacy.Store.Reasons[1] == DecoStore.Reject.Move, "Edited mask row");
             Check(!Classify(d, false).Rows[0], "Modern mask row");
         }

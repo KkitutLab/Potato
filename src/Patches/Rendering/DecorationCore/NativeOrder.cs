@@ -1,4 +1,3 @@
-using HarmonyLib;
 using UnityEngine;
 
 namespace Potato;
@@ -7,36 +6,52 @@ namespace Potato;
 // images of their depth, so other rows of the depth can join the batch.
 internal sealed partial class DecoStore
 {
-    private static readonly AccessTools.FieldRef<scrVisualDecoration, Material> imageMaterial =
-        AccessTools.FieldRefAccess<scrVisualDecoration, Material>("meshRendererMat");
     private Material textMaterial;
 
     private void OrderNatives()
     {
-        bool legacy = ADOBase.controller.disableV15Features, blended = false;
+        bool blended = false;
         for (int id = 0; id < Count; id++) blended |= states[id].Native is null && states[id].Blend != DecorationBlendMode.None;
-        // Of all rows with the same depth stock draws the particles first, before it copies the screen for blended images. The batch
-        // copies at queue 2999 for an old chart.
-        if (legacy || layered != null) OrderParticles(legacy ? 2998 : FirstLayer);
+        // Of all rows with the same depth stock draws the particles first, before it copies the screen for blended images.
+        if (ADOBase.controller.disableV15Features) OrderParticles(layers == null ? 2998 : ParticleQueue);
+        DecoBatch.OrderCopies(layers == null ? 2999 : CopyQueue);
+        if (objects != null) foreach (var row in objects) row?.SetQueue(ObjectQueue);
+        if (layers != null) for (int id = 0; id < Count; id++) PlaceObject(id, ObjectQueue);
         // Stock draws text last. The batch draws blended images at 3001.
         if (blended) OrderText(textMaterial = new Material(Canvas.GetDefaultCanvasMaterial()) { hideFlags = HideFlags.HideAndDontSave, renderQueue = 3002 });
-        for (int id = 0; id < Count; id++) Place(id, Queue(id));
+        if (layers != null) for (int id = 0; id < Count; id++) if (layers[id] != 0) Place(id, Queue(id));
     }
+
+    // Images cover the floor objects of their depth.
+    private int ObjectQueue => layers == null ? 3000 : FirstLayer;
 
     private void ResetNatives()
     {
         OrderParticles(3000);
-        for (int id = 0; id < Count; id++) Place(id, 3000);
+        if (layers != null)
+            for (int id = 0; id < Count; id++)
+            {
+                if (layers[id] != 0) Place(id, 3000);
+                PlaceObject(id, 3000);
+            }
         if (textMaterial is null) return;
         OrderText(null);
         Object.Destroy(textMaterial);
         textMaterial = null;
     }
 
+    // A row that became native during play.
+    private void PlaceNative(int id) => PlaceObject(id, ObjectQueue);
+
+    private void PlaceObject(int id, int queue)
+    {
+        if (states[id].Native is scrObjectDecoration { floor: { floorRenderer: { } renderer } } && renderer && renderer.material) renderer.material.renderQueue = queue;
+    }
+
+    // The game reads the material of every image renderer, so each one already draws with its own copy.
     private void Place(int id, int queue)
     {
-        if (layers == null || layers[id] == 0 || states[id].Native is not scrVisualDecoration image) return;
-        if (imageMaterial(image) is { } material && material) material.renderQueue = queue;
+        if (states[id].Native is scrVisualDecoration { spriteRenderer: { } renderer } && renderer) renderer.material.renderQueue = queue;
     }
 
     private void OrderParticles(int queue)
