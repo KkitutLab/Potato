@@ -63,7 +63,7 @@ internal sealed class VirtualEventHost : IVirtualSink, IDisposable
     private double now;
     private float pitch;
     private scrController controller;
-    private bool full, settingsReady;
+    private bool full, settingsReady, landing;
     private ffxPlusBase timedEffect;
     private ffxFlashPlus front, back;
     private ffxCameraPlus camera, finishing;
@@ -295,7 +295,13 @@ internal sealed class VirtualEventHost : IVirtualSink, IDisposable
         StartId = id;
         foreach (var f in Pool.Residents) ClearBuckets(f);
         foreach (int host in hosts) Store.Dispatch(host, VirtualPhase.Prepare, this);
-        if (id == 0) scrVfxPlus.instance.ScrubToTime(0);
+        if (id == 0)
+        {
+            // Start_Rewind follows at once. In the editor it completes every running tween.
+            landing = ADOBase.isLevelEditor;
+            try { scrVfxPlus.instance.ScrubToTime(0); }
+            finally { landing = false; }
+        }
         else if (checkpoint >= 0)
             foreach (var fx in Pool.Slots[checkpoint].onCheckpointEffects) fx.triggered = false;
     }
@@ -375,7 +381,7 @@ internal sealed class VirtualEventHost : IVirtualSink, IDisposable
             // ffxPlusBase tests the unscaled end first, then seeks in calibrated tween seconds.
             float t = scrub.Value;
             double end = start + item.Duration;
-            if (t >= end || Mathf.Approximately(t, (float)end)) duration = 0;
+            if (landing || t >= end || Mathf.Approximately(t, (float)end)) duration = 0;
             else start = t - (double)(Math.Max(0, (t - (float)start) / rate - scrConductor.calibration_i) * rate);
         }
         if (item.Type == E.MoveDecorations) decorations.Start(index[item.Key], start, duration);
@@ -502,7 +508,7 @@ internal sealed class VirtualEventHost : IVirtualSink, IDisposable
         decorations?.Reset(true);
         filters?.Reset();
         // Direct scrubs can precede the first Update, when no frame has supplied calibration yet.
-        Store.Seek(StartId, t, this, scrConductor.calibration_i, Time.time);
+        Store.Seek(StartId, t, this, scrConductor.calibration_i, Time.time, landing);
         decorations?.Tick(t);
         filters?.Tick(t);
         Pool.UpdatePoses(t);

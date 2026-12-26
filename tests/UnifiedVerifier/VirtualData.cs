@@ -493,6 +493,49 @@ internal sealed partial class VirtualFixture
                 Check(s.TryPoseChanges(stamp, song, 0, s.Count, dirty), $"every tile is new after a step to {raw}");
             }
         }
+
+        // 9. The editor completes every tween right after it has sought the first tile. The game scene lets them run.
+        foreach (TrackAnimationType type in Enum.GetValues(typeof(TrackAnimationType)))
+            foreach (bool editor in new[] { true, false })
+            {
+                if (type == TrackAnimationType.None) continue;
+                using var s = Tiny(new float[12]);
+                s.Add(Event(0, E.AnimateTrack, new() { ["trackAnimation"] = type, ["trackDisappearAnimation"] = TrackAnimationType2.None,
+                    ["beatsAhead"] = 100f, ["beatsBehind"] = 0f }), 0);
+                s.Seal();
+                s.BuildPath(1);
+                s.Apply(120, pitch, pitch, 1, .5);
+                s.Seek(0, 0, sink, cal, null, editor);
+                double song = Show(s, 0, 10, pitch, cal);
+                s.Eval(8, song, out p);
+                bool rests = p.Position == new Vector3(8, 0, 0) && p.Scale == Vector3.one && p.Opacity == 1 && p.Euler.z == 0;
+                // Without the engine, the places that an assembling tile comes from are all zero.
+                Check(rests == (editor || type is TrackAnimationType.Assemble or TrackAnimationType.Assemble_Far),
+                    $"{type} {(editor ? "still runs in the editor" : "does not run in the game")}: {p.Position} {p.Scale} {p.Opacity} {p.Euler.z}");
+                if (!editor) continue;
+                Check(s.StaticAlpha(8, song, s.ClockAt(song), double.NegativeInfinity) == 1, type + " is not static");
+                Span<uint> dirty = stackalloc uint[1];
+                var stamp = s.StampPose(song);
+                song = Show(s, .1, 10 + .1 / pitch, pitch, cal);
+                Check(s.TryPoseChanges(stamp, song, 0, s.Count, dirty) && dirty[0] == 0, type + " keeps tiles busy");
+            }
+        foreach (bool editor in new[] { true, false })
+        {
+            using var s = Track(TrackAnimationType.None, TrackAnimationType2.None, pitch,
+                Range(E.MoveTrack, 0, 4, new() { ["positionOffset"] = new Vector2(0, 3), ["rotationOffset"] = 30f,
+                    ["scale"] = new Vector2(50, 200), ["opacity"] = 50f }),
+                Range(E.RecolorTrack, 0, 4, new() { ["trackColor"] = "00ff00ff", ["trackColorType"] = TrackColorType.Single }),
+                Range(E.MoveTrack, 4, 4, new() { ["positionOffset"] = new Vector2(0, 7) }));
+            s.Seek(0, 0, sink, cal, null, editor);
+            s.Eval(8, Show(s, 0, 10, pitch, cal), out p);
+            bool ended = Near(p.Position.y, 3) && p.Euler.z == 30 && p.Scale.x == .5f && p.Scale.y == 2 && p.Opacity == .5f && p.Color == new Color(0, 1, 0, 1);
+            Check(ended == editor, $"moves at the start {(editor ? "still run in the editor" : "do not run in the game")}: {p.Position} {p.Euler.z} {p.Scale} {p.Opacity} {p.Color}");
+            s.Read(4, out var f);
+            double at = f.EntryTime + 1;
+            Show(s, f.EntryTime, 10 + f.EntryTime / pitch, pitch, cal);
+            s.Eval(8, Show(s, at, 10 + at / pitch, pitch, cal), out p);
+            Check(Near(p.Position.y, 5, .02f), $"a later move does not run: {p.Position.y}");
+        }
     }
 
     // 6. Compare with a tween DOTween itself evaluates.

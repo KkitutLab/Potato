@@ -261,9 +261,10 @@ internal sealed partial class VirtualFloorStore
 
     internal void Seek(int id, double time, IVirtualSink sink) => Seek(id, time, sink, calibration);
 
-    internal void Seek(int id, double time, IVirtualSink sink, float inputCalibration, float? unity = null)
+    internal void Seek(int id, double time, IVirtualSink sink, float inputCalibration, float? unity = null, bool land = false)
     {
         if ((uint)id >= Count) throw new ArgumentOutOfRangeException(nameof(id));
+        landed = land;
         calibration = inputCalibration;
         unityTime = unity ?? unityTime;
         frameSong = time;

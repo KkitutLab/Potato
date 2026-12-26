@@ -129,6 +129,8 @@ internal sealed partial class VirtualFloorStore
     private int currentId;
     private float chartMinX, chartMaxX, chartMinY, chartMaxY;
     private double scrubTime = double.NegativeInfinity;
+    // Every tween that the seek started is complete.
+    private bool landed;
     internal IReadOnlyList<VirtualRangeDescriptor> Ranges => descriptors;
     internal int RangeActivationCount => serial;
     internal int Revision { get; private set; }
@@ -332,7 +334,7 @@ internal sealed partial class VirtualFloorStore
         if (scrub)
         {
             float elapsed = ((float)time - (float)item.StartTime) / songPitch - calibration;
-            complete = time >= item.StartTime + item.Duration || Approximately((float)time, (float)(item.StartTime + item.Duration));
+            complete = landed || time >= item.StartTime + item.Duration || Approximately((float)time, (float)(item.StartTime + item.Duration));
             // Completed tweens tie at the seek time, so their order decides which one shows.
             if (!complete) clock -= Math.Max(0, elapsed);
         }
@@ -598,7 +600,7 @@ internal sealed partial class VirtualFloorStore
     private double AnimationStart(float threshold, ref float duration)
     {
         if (threshold > scrubTime) return FirstClock(threshold);
-        if (scrubTime >= (double)threshold + duration || Approximately((float)scrubTime, threshold + duration)) duration = 0;
+        if (landed || scrubTime >= (double)threshold + duration || Approximately((float)scrubTime, threshold + duration)) duration = 0;
         return scrubTime / songPitch - (duration == 0 ? 0 : Math.Max(0, ((float)scrubTime - threshold) / songPitch - calibration));
     }
 
