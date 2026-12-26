@@ -111,6 +111,7 @@ internal sealed partial class VirtualFixture
                 json.Contains("\"extension\":{\"x\":1}") && json.Contains("\"x\":{\"n\":1.0e5}"), "stock decode parity");
             Console.WriteLine("3.1 small stock/editor parity, mixed Twirls, RepeatEvents, editorOnly and decorations PASS");
             Versions(path, Path.Combine(dir, "legacy.adofai"), Decode);
+            SpriteTiles(path);
             Boundary(path);
             AuditEdits(path, save);
             if (!Without("SeedbeanChart", "Seedbean document, save, first pick, edits and undo")) SeedbeanDocument(dir);

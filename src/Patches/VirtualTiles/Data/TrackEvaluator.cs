@@ -1383,7 +1383,7 @@ internal sealed partial class VirtualFloorStore
             Scale = new Vector3(Combined(s.SX, s.VectorSX, clock), Combined(s.SY, s.VectorSY, clock), 1),
             Euler = new Vector3(0, 0, s.Rotation.At(clock)), Order = s.Order, Opacity = alpha, HoldOpacity = alpha,
             Extend = s.Extend, Glow = s.Glow.At(clock), Color = color, Shadow = s.Paint.Shadow, IconColor = Color.white,
-            TopGlow = color, BottomGlow = color, TextureId = s.Paint.Texture, TextureScale = s.Paint.TextureScale,
+            TopGlow = color, BottomGlow = color, TextureId = Skin(s.Paint), TextureScale = s.Paint.TextureScale,
             Style = s.Paint.Style, Outline = s.Paint.Outline, Body = true, Top = true, Bottom = true,
             Icon = icon, IconScale = (bits & HideIcon) != 0 ? 0 : 1, CustomIcon = (bits & Custom) != 0,
             FlipIcon = swirl && ccw, RedSwirl = swirl && (arc > 1e-6f || (bits & Mid) != 0) && arc < 3.1415918f,

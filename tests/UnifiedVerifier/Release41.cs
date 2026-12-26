@@ -117,4 +117,35 @@ internal sealed partial class VirtualFixture
         File.Delete(save);
         Console.WriteLine("4.1 v1–19 stock flags, timing, FreeRoam, animated speed icons, play projection and save/reopen PASS");
     }
+
+    // The game draws old charts with sprite tiles, and those ignore every track texture.
+    static void SpriteTiles(string path)
+    {
+        foreach (bool sprites in new[] { false, true })
+        {
+            File.WriteAllText(path, """
+                {"settings":{"version":15,"bpm":130,"trackTexture":"all.png","legacySpriteTiles":SPRITES},"pathData":"RRRRRRRR","actions":[
+                {"floor":2,"eventType":"ColorTrack","trackColorType":"Single","trackColor":"debb7b","secondaryTrackColor":"ffffff",
+                "trackColorAnimDuration":2,"trackColorPulse":"None","trackPulseLength":10,"trackStyle":"Standard","trackTexture":"own.png",
+                "trackTextureScale":1,"trackGlowIntensity":100,"floorIconOutlines":true,"justThisTile":false}],"decorations":[]}
+                """.Replace("SPRITES", sprites ? "true" : "false"));
+            using var d = Open(path);
+            string Name(int id) => id < 0 ? "none" : d.Store.Textures[id];
+            void Same(string found, string mesh, string what) =>
+                Check(found == (sprites ? "none" : mesh), $"{what} texture, sprite tiles {sprites}: {found}");
+            Project(d);
+            d.ReadEditor(1, E.None, out var first);
+            d.ReadEditor(2, E.None, out var own);
+            Same(Name(first.Pose.TextureId), "all.png", "chart");
+            Same(Name(own.Pose.TextureId), "own.png", "ColorTrack");
+            Project(d, true);
+            d.Store.Eval(1, 0, out var pose);
+            Same(Name(pose.TextureId), "all.png", "play chart");
+            d.Store.Eval(3, 0, out pose);
+            Same(Name(pose.TextureId), "own.png", "play ColorTrack");
+            d.Store.FillStatic(2, 1, ref pose);
+            Same(Name(pose.TextureId), "own.png", "static ColorTrack");
+        }
+        Console.WriteLine("Sprite tile charts ignore the track texture PASS");
+    }
 }

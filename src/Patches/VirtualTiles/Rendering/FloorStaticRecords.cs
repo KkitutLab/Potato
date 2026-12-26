@@ -199,7 +199,7 @@ internal sealed partial class VirtualFloorStore
         pose.Color = pose.TopGlow = pose.BottomGlow = color;
         pose.Shadow = paint.Shadow;
         pose.IconColor = Color.white;
-        pose.TextureId = paint.Texture;
+        pose.TextureId = Skin(paint);
         pose.TextureScale = paint.TextureScale;
         pose.Style = paint.Style;
         pose.Outline = paint.Outline;

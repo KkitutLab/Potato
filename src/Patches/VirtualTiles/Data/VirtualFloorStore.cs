@@ -56,6 +56,8 @@ internal sealed partial class VirtualFloorStore : IDisposable
     internal int Count { get; private set; }
     internal float[] Angles => angles;
     internal string LegacyPath;
+    // The sprite tiles of old charts ignore the track texture.
+    private int Skin(in Paint p) => LegacyPath == null ? p.Texture : -1;
     internal float HighestBPM { get; private set; }
     internal float HighestEffectBPM { get; private set; }
     internal int MaxPlanets { get; private set; }
