@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -159,6 +160,24 @@ internal sealed partial class VirtualFixture
             if (d.Facade.levelEvents.Any(e => e.eventType == E.CallMethod))
                 Check(!Classify(d, true).Rows.Any(row => row), "Script rows");
         }
+        // Cloud placeholders carry a reparse point as well, but only a link leads to another file.
+        Check(EditorSession.NameSurrogate(0xA000000C) && EditorSession.NameSurrogate(0xA0000003) && !EditorSession.NameSurrogate(0x9000001A) &&
+            !EditorSession.NameSurrogate(0x9000601A) && !EditorSession.NameSurrogate(0x80000017), "link tags");
+        string backups = Path.Combine(Path.GetDirectoryName(path), "backups"), saved = Path.Combine(backups, "level.adofai");
+        Directory.CreateDirectory(backups);
+        var kept = new List<string>();
+        void Copy(string name, int age, bool keep)
+        {
+            File.WriteAllText(Path.Combine(backups, name), "");
+            File.SetLastWriteTimeUtc(Path.Combine(backups, name), DateTime.UtcNow.AddHours(-age));
+            if (keep) kept.Add(name);
+        }
+        for (int i = 1; i <= 5; i++) Copy("level.adofai." + new string("abcde"[i - 1], 32) + ".bak", i, i <= 3);
+        foreach (string name in new[] { "level.adofai", "level.adofai.bak", "level.adofai.old.bak", "level.adofai." + new string('g', 32) + ".bak",
+            "my level.adofai." + new string('a', 32) + ".bak" }) Copy(name, 99, true);
+        EditorSession.PruneBackups(saved, 3);
+        Check(Directory.GetFiles(backups).Select(Path.GetFileName).OrderBy(x => x).SequenceEqual(kept.OrderBy(x => x)), "backup limit: " +
+            string.Join(" ", Directory.GetFiles(backups).Select(Path.GetFileName)));
         // A refused chart fails through a callback and keeps its size, which decides whether the stock loader may open it.
         Write("{\"floor\":1,\"eventType\":\"SetSpeed\",\"speedType\":\"Multiplier\",\"beatsPerMinute\":100,\"bpmMultiplier\":0}");
         using (var d = Open(path))

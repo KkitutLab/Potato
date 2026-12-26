@@ -2,8 +2,10 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
 using ADOFAI;
@@ -111,8 +113,42 @@ internal sealed partial class EditorSession
     {
         var file = new FileInfo(path);
         if (!file.Exists) return (-1, default);
-        if ((file.Attributes & FileAttributes.ReparsePoint) != 0) throw new IOException("Refusing a linked chart path");
+        if (Linked(file)) throw new IOException("Refusing a linked chart path");
         return (file.Length, file.LastWriteTimeUtc);
+    }
+
+    [StructLayout(LayoutKind.Explicit, Size = 592)]
+    private struct FindData { [FieldOffset(36)] internal uint Tag; }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr FindFirstFileW(string path, out FindData data);
+
+    [DllImport("kernel32.dll")]
+    private static extern bool FindClose(IntPtr handle);
+
+    // OneDrive and similar folders mark ordinary files as reparse points. Only a name surrogate leads to another file.
+    private static bool Linked(FileInfo file)
+    {
+        if ((file.Attributes & FileAttributes.ReparsePoint) == 0) return false;
+        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) return true;
+        var handle = FindFirstFileW(file.FullName, out var data);
+        if (handle == new IntPtr(-1)) return true;
+        FindClose(handle);
+        return NameSurrogate(data.Tag);
+    }
+
+    internal static bool NameSurrogate(uint tag) => (tag & 0x20000000) != 0;
+
+    // Each save keeps the chart it replaced. Leave every file that does not carry our own generated name.
+    internal static void PruneBackups(string chart, int keep)
+    {
+        string prefix = Path.GetFileName(chart) + ".";
+        var old = new DirectoryInfo(Path.GetDirectoryName(chart)).GetFiles("*.bak").Where(f =>
+            f.Name.Length == prefix.Length + 36 && f.Name.StartsWith(prefix, StringComparison.Ordinal) &&
+            Guid.TryParseExact(f.Name.Substring(prefix.Length, 32), "N", out _)).OrderByDescending(f => f.LastWriteTimeUtc).Skip(keep);
+        foreach (var file in old)
+            try { file.Delete(); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Main.Warn("Old backup kept: " + ex.Message); }
     }
 
     private void FinishWrite()
@@ -246,6 +282,7 @@ internal sealed partial class EditorSession
             if (expected.Item1 < 0) File.Move(temp, path);
             else File.Replace(temp, path, kind == SaveKind.Backup ? null : path + "." + Guid.NewGuid().ToString("N") + ".bak");
             pendingFile = null;
+            if (kind != SaveKind.Backup) PruneBackups(path, 3);
         }
         finally { FinishWrite(); }
         if (kind == SaveKind.Backup) { lastBackup = (state, path); yield break; }
