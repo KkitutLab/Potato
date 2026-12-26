@@ -188,6 +188,8 @@ public static partial class PlayerCheck
             bool mirrored = !s.Legacy && Vector3.Cross(q.B - q.A, q.C - q.A).z > 0;
             var tint = s.Color;
             tint.a *= s.Opacity;
+            // SpriteRenderer rounds halves up and Color32 rounds them to even.
+            for (int c = 0; s.Legacy && c < 4; c++) tint[c] = Mathf.Floor(Mathf.Clamp01(tint[c]) * 255 + .5f) / 255;
             mesh.vertices = new[] { q.A, q.B, q.C, q.D };
             mesh.colors = Enumerable.Repeat(tint, 4).ToArray();
             mesh.uv = s.Legacy ? new[] { image.A, image.B, image.C, image.D } : new[] { Vector2.zero, Vector2.up, Vector2.one, Vector2.right };

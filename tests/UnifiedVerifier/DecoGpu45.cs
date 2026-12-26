@@ -120,7 +120,7 @@ internal sealed partial class VirtualFixture
 
     private delegate Color Tint(in DecoState s);
 
-    // SpriteRenderer clamps its colour when it packs the bytes. TUF 2247 sets a vignette to 4000% opacity.
+    // SpriteRenderer clamps its colour and draws it from whole bytes, halves rounded up. TUF 2247 sets a vignette to 4000% opacity.
     private static void Tint45()
     {
         var convert = AccessTools.MethodDelegate<Tint>(AccessTools.DeclaredMethod(AccessTools.Inner(typeof(DecoBatch), "View"), "Tint"));
@@ -134,15 +134,15 @@ internal sealed partial class VirtualFixture
             s.Color = wide ? new Color(Next45(r, -1, 2), Next45(r, -1, 2), Next45(r, -1, 2), Next45(r, 0, 2)) :
                 new Color(Next45(r, 0, 1), Next45(r, 0, 1), Next45(r, 0, 1), Next45(r, 0, 1));
             s.Opacity = wide ? Next45(r, 0, 40) : Next45(r, 0, 1);
+            // 30% and 70% fall on a half, where Color32 rounds to the even byte.
+            if (i % 10 == 2) (s.Color.a, s.Opacity) = (1, i % 20 == 2 ? .3f : .7f);
             var tint = convert(s);
             // Stock hands the colour and opacity of a modern row to its material as they are.
             if (!s.Legacy) { Check(tint.Equals(s.Color), "modern tint " + i); continue; }
             var stock = s.Color;
             stock.a *= s.Opacity;
-            Check(((Color32)tint).Equals((Color32)stock) && tint.r is >= 0 and <= 1 && tint.g is >= 0 and <= 1 &&
-                tint.b is >= 0 and <= 1 && tint.a is >= 0 and <= 1, "sprite tint range " + i);
-            if (!wide && s.Blend == DecorationBlendMode.None && s.Mask == MaskingType.None)
-                Check(tint.Equals(stock), "ordinary tint " + i);
+            for (int c = 0; c < 4; c++)
+                Check(tint[c] == (byte)(Math.Min(Math.Max(stock[c], 0), 1) * 255f + .5f) / 255f, "sprite tint " + i + " " + c);
         }
     }
 

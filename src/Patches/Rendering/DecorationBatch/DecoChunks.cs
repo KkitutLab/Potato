@@ -849,18 +849,13 @@ internal static partial class DecoBatch
             }
         }
 
-        // Also runs on worker threads. SpriteRenderer stores its colour in bytes.
-        private static Color Tint(in DecoState s)
-        {
-            var tint = s.Color;
-            if (!s.Legacy) return tint;
-            tint.a *= s.Opacity;
-            // shortcut: ordinary rows keep the float colour that the decogpu45 reference meshes use, up to 3/255 off
-            // SpriteRenderer at fractional opacity. Round every row once that reference uses colors32.
-            if (s.Blend != DecorationBlendMode.None || s.Mask != MaskingType.None) return (Color32)tint;
-            // The bytes also clamp. An opacity of 4000% would otherwise turn a soft edge solid.
-            return new Color(Mathf.Clamp01(tint.r), Mathf.Clamp01(tint.g), Mathf.Clamp01(tint.b), Mathf.Clamp01(tint.a));
-        }
+        // Also runs on worker threads. SpriteRenderer draws its colour from bytes.
+        private static Color Tint(in DecoState s) => s.Legacy
+            ? new Color(Whole(s.Color.r), Whole(s.Color.g), Whole(s.Color.b), Whole(s.Color.a * s.Opacity))
+            : s.Color;
+
+        // The engine clamps and rounds halves up, unlike Color32. Without the clamp an opacity of 4000% turns a soft edge solid.
+        private static float Whole(float v) => !(v > 0f) ? 0f : v >= 1f ? 1f : (int)((float)(v * 255f) + .5f) / 255f;
 
         private static void Corners(bool legacy, Shape shape, out Vector2 a, out Vector2 b, out Vector2 c, out Vector2 d)
         {
