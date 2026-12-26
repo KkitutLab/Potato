@@ -216,6 +216,10 @@ public static class Main
             s.VirtualTileMode = on ? VirtualTileMode.On : VirtualTileMode.Off;
         GUI.enabled = enabled && s.VirtualTileMode == VirtualTileMode.On;
         s.InterleaveNativeImages = GUILayout.Toggle(s.InterleaveNativeImages, "    Batch images beside masks, particles and text — Faster V15 charts. Applies when a level is opened.");
+        GUI.enabled &= s.InterleaveNativeImages;
+        s.SkipImageCopies = GUILayout.Toggle(s.SkipImageCopies, "    Draw images without screen copies — Faster V15 charts on Direct3D 11. Applies when a level is opened.");
+        GUI.enabled &= s.SkipImageCopies;
+        s.BatchModernBlends = GUILayout.Toggle(s.BatchModernBlends, "    Batch images with a blend mode — Faster V15 charts on Direct3D 11. Applies when a level is opened.");
         GUI.enabled = enabled;
         if (VirtualTileRuntime.Status is string status) GUILayout.Label(status);
 

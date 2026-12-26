@@ -73,6 +73,34 @@ internal static class GpuPrograms
             DecoDraws(shader, 0, CompareFunction.LessEqual, _ => default) && DecoDraws(shader, 1, CompareFunction.Greater, _ => default);
     }
 
+    // The blended programs of a V15 chart have no mask test.
+    internal static bool ModernBlendDraws(Shader shader)
+    {
+        int mode = shader.name[^1] - '0';
+        return DecoDraws(shader, 0, CompareFunction.Always, mode is >= 1 and <= 6 ? i => Blended(mode, Behind(i)) : _ => paint);
+    }
+
+    // The quad covers two of four columns, so every pixel shows one texel.
+    internal static bool ImageDraws(Shader shader)
+    {
+        var mesh = Quad();
+        mesh.uv = new[] { Vector2.zero, Vector2.up, Vector2.one, Vector2.right };
+        var image = new Texture2D(2, 4, TextureFormat.RGBA32, false) { filterMode = FilterMode.Point };
+        image.SetPixels32(Enumerable.Range(0, 8).Select(Behind).ToArray());
+        image.Apply(false);
+        try
+        {
+            return Draws(shader, mesh, material =>
+            {
+                material.SetTexture("_MainTex", image);
+                material.SetColor("_Color", new Color(1, 0, 1));
+                material.SetFloat("_Opacity", 1);
+                material.SetVector("_Tile", new Vector4(1, 1));
+            }, i => { var c = Behind(i / 4 * 2 + i % 4); c.g = 0; return c; }, 0);
+        }
+        finally { UnityEngine.Object.DestroyImmediate(image); }
+    }
+
     // Every texel differs, so a flipped or shifted copy fails.
     private static Color32 Behind(int i) => new((byte)(20 + i * 14), (byte)(240 - i * 13), (byte)(60 + i * 5), 255);
 

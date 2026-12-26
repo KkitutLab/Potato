@@ -808,7 +808,7 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
         d.parallaxOffset.Equals(Vector2.zero) && d.pivotOffsetVec.Equals(Vector2.zero) && d.croppedPivotOffset.Equals(Vector2.zero) &&
         d.cfpCache is { Length: 0 } && masking(d) == MaskingType.None && blend(d) == DecorationBlendMode.None &&
         d.GetVisible() && d.spriteRenderer.sprite != null && d.meshRenderer.enabled &&
-        d.meshRenderer.sharedMaterial != null && d.meshRenderer.sharedMaterial.shader == scrDecorationManager.visualDecoShader;
+        d.meshRenderer.sharedMaterial != null && DecoBatch.DrawsImage(d.meshRenderer.sharedMaterial.shader);
 
     internal static bool Clean(scrVisualDecoration image)
     {

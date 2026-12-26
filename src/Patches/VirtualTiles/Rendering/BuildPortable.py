@@ -1,17 +1,19 @@
 """Build the embedded Direct3D 11, Vulkan and Metal programs with Unity's own shader compiler.
 
-Usage: python3 BuildPortable.py /path/to/6000.3.25f1/Editor/Unity
-Needs that exact editor, activated, with Windows and Mac Mono build support. It works on every editor host.
-Only a temporary project is written, apart from PortablePrograms.cs beside this file.
+Usage: python3 BuildPortable.py /path/to/6000.3.x/Editor/Unity [d3d11] [vulkan] [metal]
+Without names it builds all three. With names it keeps the other programs as they are.
+Needs an activated 6000.3 editor with Windows Mono build support, and with Mac Mono build support for Metal. The game runs
+6000.3.25f1. It works on every editor host. Only a temporary project is written, apart from PortablePrograms.cs beside this file.
 """
 import base64
+import os
 import re
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
-VERSION = "6000.3.25f1"
+FIELDS = {"d3d11": "Direct3D11", "vulkan": "Vulkan", "metal": "Metal"}
 BUILD = """
 using System.IO;
 using UnityEditor;
@@ -24,14 +26,18 @@ public static class Build
     public static void Run()
     {
         var names = new[] { "FloorInstance", "FloorChunk", "DecoLegacy", "DecoModern", "DecoBlend1", "DecoBlend2",
-            "DecoBlend3", "DecoBlend4", "DecoBlend5", "DecoBlend6", "DecoOpaque", "FilterFuse0", "FilterFuse1", "FilterFuse2", "FilterFuse3" };
+            "DecoBlend3", "DecoBlend4", "DecoBlend5", "DecoBlend6", "DecoOpaque", "FilterFuse0", "FilterFuse1", "FilterFuse2", "FilterFuse3",
+            "DecoImage", "DecoModernBlend1", "DecoModernBlend2", "DecoModernBlend3", "DecoModernBlend4", "DecoModernBlend5", "DecoModernBlend6",
+            "FilterJoin0", "FilterJoin1", "FilterJoin2", "FilterJoin3" };
         PlayerSettings.colorSpace = ColorSpace.Gamma;
+        var wanted = System.Environment.GetEnvironmentVariable("POTATO_APIS").Split(' ');
         foreach (var (target, api, name) in new[] {
             (BuildTarget.StandaloneWindows64, GraphicsDeviceType.Direct3D11, "d3d11"),
             (BuildTarget.StandaloneOSX, GraphicsDeviceType.Metal, "metal"),
             // Players accept a bundle of any desktop system, so this one also serves Linux.
             (BuildTarget.StandaloneWindows64, GraphicsDeviceType.Vulkan, "vulkan") })
         {
+            if (System.Array.IndexOf(wanted, name) < 0) continue;
             PlayerSettings.SetUseDefaultGraphicsAPIs(target, false);
             PlayerSettings.SetGraphicsAPIs(target, new[] { api });
             Directory.CreateDirectory("Out");
@@ -70,8 +76,10 @@ Shader "Hidden/Potato/FilterFuse0" {
 #pragma only_renderers d3d11 metal
 #pragma disable_fastmath
 #define HEAD 0
+// 1 lets a Direct3D 11 driver join multiplications wherever it does so in the game's programs. FilterFusion picks the program that passes its test.
+#define JOIN 0
 #include "UnityCG.cginc"
-#ifdef SHADER_API_VULKAN
+#if defined(SHADER_API_VULKAN) || JOIN
 // Here `precise` also forbids the driver to join multiplications, in every step before it. The game's programs allow that.
 #define precise
 // Always 1. The compiler cannot know that, so it keeps the roundings that `precise` protects elsewhere.
@@ -174,14 +182,14 @@ float4 Head(float2 uv) {
 // The colour a later pass samples after v was written to an 8-bit target: the float nearest to r / 255.
 // Both subtractions of e are exact with or without a joined multiplication.
 float4 Store(float4 v) {
-    // GPUs convert to 8 bits differently. NVIDIA keeps only 12 bits first. FilterFusion picks the one that passes its test.
-    precise float4 r = _Round != 0.0 ? ceil(floor(saturate(v) * 4096.0) * (255.0 / 4096.0) - 0.5) : floor(saturate(v) * 255.0 + 0.5);
+    // GPUs convert to 8 bits differently. NVIDIA keeps only 12 bits first, AMD 11 bits of the fraction. FilterFusion picks the one that passes its test.
+    precise float4 r = _Round > 1.5 ? floor(asfloat(asuint(saturate(v)) & 0xFFFFE000u) * 255.0 + 0.5) : _Round != 0.0 ? ceil(floor(saturate(v) * 4096.0) * (255.0 / 4096.0) - 0.5) : floor(saturate(v) * 255.0 + 0.5);
 #ifdef SHADER_API_METAL
     // Apple GPUs round exactly, but the sum above can reach the next integer from just below the half.
     if (_Round == 0.0) r -= mad(saturate(v), 255.0, 0.5 - r) < 0.0 ? 1.0 : 0.0;
 #endif
     precise float4 z = r * 0.00392156862745098;
-#ifdef SHADER_API_VULKAN
+#if defined(SHADER_API_VULKAN) || JOIN
     z = max(z, _Round - 1.0);
 #endif
     precise float4 e = (r - z * (256.0 * ONE)) + z;
@@ -206,13 +214,13 @@ float4 Step(float4 a, float4 s, float2 uv) {
 #else
         float3 x = ((k.y * k.x) * s.z) * float3(10.0, 0.769230783, 0.08130081);
 #endif
-#ifdef SHADER_API_VULKAN
+#if defined(SHADER_API_VULKAN) || JOIN
         x = max(x, _Round - 1.0);
 #endif
         float2 z = MAD(-floor(x.yz), float2(13.0, 123.0), x.xx);
         z = z + 1.0;
         float g = z.y * z.x;
-#ifdef SHADER_API_VULKAN
+#if defined(SHADER_API_VULKAN) || JOIN
         g = max(g, -1e30 * ONE);
 #endif
         g = MAD(-floor(g * 100.0), 0.00999999978, g);
@@ -263,33 +271,38 @@ def variant(source, name, define, value):
     return source.replace(f"Hidden/Potato/{old}", f"Hidden/Potato/{name}").replace(f"#define {define} 0\n", f"#define {define} {value}\n")
 
 
-unity = Path(sys.argv[1])
+unity, wanted = Path(sys.argv[1]), sys.argv[2:] or list(FIELDS)
+assert set(wanted) <= set(FIELDS), wanted
 root = Path(__file__).parent
 deco = root.parents[1] / "Rendering/DecorationBatch"
 with tempfile.TemporaryDirectory() as folder:
     project = Path(folder)
-    for name in ("Assets/Editor", "Packages", "ProjectSettings"):
+    for name in ("Assets/Editor", "Packages"):
         (project / name).mkdir(parents=True)
-    (project / "ProjectSettings/ProjectVersion.txt").write_text(f"m_EditorVersion: {VERSION}\n")
     (project / "Packages/manifest.json").write_text('{"dependencies":{"com.unity.modules.assetbundle":"1.0.0"}}')
     (project / "Assets/Editor/Build.cs").write_text(BUILD)
     for source in (root / "FloorInstance.shader", root / "FloorChunk.shader", deco / "DecoLegacy.shader",
-                   deco / "DecoModern.shader", deco / "DecoOpaque.shader", deco / "DecoQuad.hlsl"):
+                   deco / "DecoModern.shader", deco / "DecoOpaque.shader", deco / "DecoImage.shader", deco / "DecoQuad.hlsl"):
         (project / "Assets" / source.name).write_text(portable(source.read_text()))
-    legacy = (deco / "DecoLegacy.shader").read_text()
+    legacy, modern = (deco / "DecoLegacy.shader").read_text(), (deco / "DecoModern.shader").read_text()
     variants = {f"DecoBlend{i}": (legacy, "BLEND", i) for i in range(1, 7)}
+    variants.update({f"DecoModernBlend{i}": (modern, "BLEND", i) for i in range(1, 7)})
     variants.update({f"FilterFuse{i}": (FILTER, "HEAD", i) for i in range(4)})
+    joined = variant(FILTER, "FilterJoin", "JOIN", 1)
+    variants.update({f"FilterJoin{i}": (joined, "HEAD", i) for i in range(4)})
     for name, (source, define, value) in variants.items():
         (project / f"Assets/{name}.shader").write_text(portable(variant(source, name, define, value)))
     log = project / "build.log"
     done = subprocess.run([unity, "-batchmode", "-nographics", "-quit", "-projectPath", project,
-                           "-executeMethod", "Build.Run", "-logFile", log])
+                           "-executeMethod", "Build.Run", "-logFile", log], env={**os.environ, "POTATO_APIS": " ".join(wanted)})
     if done.returncode:
         raise SystemExit(log.read_text(errors="replace")[-20000:])
-    bundles = {name: (project / "Out" / f"potato.{name}").read_bytes() for name in ("d3d11", "vulkan", "metal")}
-assert all(VERSION.encode() in data[:64] for data in bundles.values())
-(root / "PortablePrograms.cs").write_text(
-    f"// Generated from the .shader files by BuildPortable.py. Unity {VERSION}.\n"
-    "namespace Potato;\n\ninternal static class PortablePrograms\n{\n"
-    + "".join(f'    internal const string {field} = "{base64.b64encode(bundles[name]).decode()}";\n'
-              for field, name in (("Direct3D11", "d3d11"), ("Vulkan", "vulkan"), ("Metal", "metal"))) + "}\n")
+    bundles = {name: (project / "Out" / f"potato.{name}").read_bytes() for name in wanted}
+target = root / "PortablePrograms.cs"
+old = dict(re.findall(r'string (\w+) = "([^"]+)"', target.read_text())) if len(wanted) < len(FIELDS) else {}
+lines = ["// Generated from the .shader files by BuildPortable.py.", "namespace Potato;", "", "internal static class PortablePrograms", "{"]
+for name, field in FIELDS.items():
+    text = base64.b64encode(bundles[name]).decode() if name in bundles else old[field]
+    version = re.search(rb"6000\.3\.\w+", base64.b64decode(text[:88]))[0].decode()
+    lines += [f"    // Unity {version}.", f'    internal const string {field} = "{text}";']
+target.write_text("\n".join(lines + ["}", ""]))

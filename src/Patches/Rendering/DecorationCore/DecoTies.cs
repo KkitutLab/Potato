@@ -15,12 +15,17 @@ internal sealed partial class DecoStore
     }
 
     // Native V15 images and the batch runs around them take turns in these queues. The text of a depth stays above them at
-    // 3000. Its particles go into the first queue, because at 3000 they would cover the images.
+    // 3000. Its particles go below the first queue, because at 3000 they would cover the images.
+    // The first queue is for the one screen copy that the blended rows of a V15 depth share.
     internal const int FirstLayer = 2502, LastLayer = 2999;
     private bool[] layered;
     private int[] layers;
 
     internal int Queue(int id) => layers == null || layers[id] == 0 ? 3000 : FirstLayer + layers[id];
+
+    // Stock's copy pass also makes Unity draw a V15 image after everything else of its depth and queue. Without a hard native row
+    // the depth holds nothing else than particles and text, which NativeOrder puts below and above.
+    private bool Copies(int id) => layered?[id] != true || groups?[id] is not { Barrier: -1, Required: false };
 
     private Group[] groups;
     internal Dictionary<int, HashSet<int>> Slots { get; private set; }
@@ -58,12 +63,12 @@ internal sealed partial class DecoStore
         return keys;
     }
 
-    // The lowest key is on top. Unity draws the blended rows of a depth after all normal ones, whatever their IDs are.
+    // The lowest key is on top. Unity draws the blended rows of an old chart after all normal ones of their depth, whatever their IDs are.
     // shortcut: on equal 12 bits the later row wins in stock, until it is re-enabled. Only blended rows follow that,
     // because Release43 pins the earlier row for normal ones. Use ~id for every row once that test changes.
     internal long TopKey(int id)
     {
-        bool blend = states[id].Blend != DecorationBlendMode.None;
+        bool blend = states[id].Legacy && states[id].Blend != DecorationBlendMode.None;
         return (blend ? 0 : 1L << 44) | (4095L - Ties[id]) << 32 | (uint)(blend ? ~id : id);
     }
 
