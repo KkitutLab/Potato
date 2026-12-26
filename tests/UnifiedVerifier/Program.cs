@@ -102,8 +102,7 @@ static partial class Program
         CheckEditorRelease();
         settings.TraceCameraPasses = settings.SuppressDuplicateCameraPasses =
             settings.BulkEditorPicking = settings.PrewarmRecolorMeshes =
-            settings.EnableTelemetryOverlay = settings.ExperimentalDeferGcInPlay = settings.DisableRewired =
-            settings.SkipImageCopies = settings.BatchModernBlends = true;
+            settings.EnableTelemetryOverlay = settings.ExperimentalDeferGcInPlay = settings.DisableRewired = true;
         settings.FilterResolutionScale = 0.5f;
         settings.VirtualTileMode = VirtualTileMode.On;
         Require(typeof(PotatoSettings).GetFields().Where(f => f.FieldType == typeof(bool) && !f.IsStatic)

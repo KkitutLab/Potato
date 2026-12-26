@@ -70,9 +70,6 @@ public sealed class PotatoSettings : UnityModManager.ModSettings
     public bool RenderCulling = true;
     // Off ties a depth to its text, particles, masks and native V15 images, so none of its images is batched.
     public bool InterleaveNativeImages = true;
-    // Off until both were compared with stock inside the game.
-    public bool SkipImageCopies = false;
-    public bool BatchModernBlends = false;
 
     // Audio & GC
     public bool AudioAndHitsoundOpt = true;

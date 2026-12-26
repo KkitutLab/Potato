@@ -117,7 +117,7 @@ public sealed class DecorationGpuPassModule : IPotatoModule
             d.blendModeEffect.enabled || d.meshBlendModeEffect.enabled || d.spriteRenderer == null ||
             d.spriteRenderer.sprite == null || d.meshRenderer == null || !d.meshRenderer.enabled || !d.meshRenderer.isVisible ||
             d.meshRendererObj == null || !d.meshRendererObj.activeInHierarchy || d.meshRenderer.HasPropertyBlock() || mat == null ||
-            d.meshRenderer.sharedMaterial != mat || !DecoBatch.DrawsImage(mat.shader) ||
+            d.meshRenderer.sharedMaterial != mat || mat.shader != scrDecorationManager.visualDecoShader ||
             mat.mainTexture is not RenderTexture output || output == null || output == RenderTexture.active ||
             !output.IsCreated() || output.antiAliasing != 1 || output.useMipMap || output.useDynamicScale ||
             output.memorylessMode != RenderTextureMemoryless.None ||

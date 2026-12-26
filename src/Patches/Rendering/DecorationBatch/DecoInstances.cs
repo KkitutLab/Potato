@@ -14,9 +14,9 @@ internal struct DecoInstance
 
 internal static partial class DecoBatch
 {
-    private static Shader legacyProgram, modernProgram, imageProgram;
+    private static Shader legacyProgram, modernProgram;
     // By DecorationBlendMode. Null where blended and masked rows must stay native.
-    private static Shader[] blendPrograms, modernBlends;
+    private static Shader[] blendPrograms;
     private static bool programChecked;
 
     private static bool ProgramReady()
@@ -29,25 +29,9 @@ internal static partial class DecoBatch
         modernProgram = shaders[1];
         blendPrograms = GpuPrograms.Load(DecoQuadProgram.Bundle, GpuPrograms.BlendDraws,
             "decolegacy", "decoblend1", "decoblend2", "decoblend3", "decoblend4", "decoblend5", "decoblend6");
-        // Only the Direct3D 11 bundle has these.
-        if (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Direct3D11 &&
-            GpuPrograms.Load(null, GpuPrograms.ImageDraws, "decoimage") is { } image)
-        {
-            imageProgram = image[0];
-            modernBlends = GpuPrograms.Load(null, GpuPrograms.ModernBlendDraws, "decomodern", "decomodernblend1", "decomodernblend2",
-                "decomodernblend3", "decomodernblend4", "decomodernblend5", "decomodernblend6");
-        }
         PrepareOcclusion();
         return modernProgram;
     }
-
-    // Draws a V15 image without the screen copy that stock makes for each one. Null where stock's shader must stay.
-    internal static Shader ImageShader => ProgramReady() && Main.Settings.SkipImageCopies ? imageProgram : null;
-
-    // A native image that copies the screen would replace the one copy of its depth.
-    private static bool ModernBlends => modernBlends != null && ImageShader is not null && Main.Settings.InterleaveNativeImages && Main.Settings.BatchModernBlends;
-
-    internal static bool DrawsImage(Shader shader) => shader == scrDecorationManager.visualDecoShader || imageProgram is not null && shader == imageProgram;
 
     // One depth page with a permanent record per member. Only managed state lives
     // here, so upload ranges and submeshes can be checked without a graphics device.

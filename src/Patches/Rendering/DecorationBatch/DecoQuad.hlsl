@@ -14,7 +14,7 @@ struct Varyings {
     float4 color : COLOR0;
 #endif
 #if BLEND
-    float4 screen : TEXCOORD6;
+    float4 screen : TEXCOORD3;
 #else
     nointerpolation int cells : TEXCOORD5;
 #endif
@@ -64,12 +64,13 @@ Varyings vert(Attributes v) {
     o.uv = uv;
 #else
     o.color = color;
-    // Blended rows of an old chart never tile.
-    o.uv = BLEND ? uv : uv * o.params.xy;
-#endif
 #if BLEND
-    // Also handles the upside-down screens of Direct3D and Metal.
+    // Blended rows never tile. ComputeGrabScreenPos also handles the upside-down screens of Direct3D and Metal.
+    o.uv = uv;
     o.screen = ComputeGrabScreenPos(o.position);
+#else
+    o.uv = uv * o.params.xy;
+#endif
 #endif
     return o;
 }
@@ -131,20 +132,13 @@ bool Empty(int cells, float2 uv, float2 tile) {
 float4 frag(Varyings i) : SV_Target0 {
 #if MODERN
     float2 uv = frac(i.uv * i.params.xy);
-#if !BLEND
     [branch] if (Empty(i.cells, uv, 1.0)) {
         discard;
         return 0.0;
     }
-#endif
     float4 color = Pick(i.image, uv);
     float alpha = color.w * i.tint.w;
-#if BLEND
-    float4 behind = _GrabTexture.Sample(sampler_GrabTexture, i.screen.xy / i.screen.ww);
-    return float4(Blend(color.xyz, i.tint.xyz, behind.xyz), alpha * i.opacity);
-#else
     return float4(color.xyz * i.tint.xyz, alpha * i.opacity);
-#endif
 #else
     float2 uv = i.uv;
 #if !BLEND

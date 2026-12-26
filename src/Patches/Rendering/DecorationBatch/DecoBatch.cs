@@ -24,10 +24,10 @@ internal static partial class DecoBatch
     internal static bool PrepareBlend(scrDecorationManager manager, in DecoState state)
     {
         if (!Draws(state)) return true;
-        if ((state.Blend != DecorationBlendMode.None || state.Mask != MaskingType.None) && (!ProgramReady() ||
-            (state.Legacy ? blendPrograms == null : state.Mask != MaskingType.None || !ModernBlends))) return false;
+        if ((state.Blend != DecorationBlendMode.None || state.Mask != MaskingType.None) &&
+            (!state.Legacy || !ProgramReady() || blendPrograms == null)) return false;
         if (state.Blend == DecorationBlendMode.None) return true;
-        if (state.Legacy && !state.Tile.Equals(Vector2.one)) return false;
+        if (!state.Tile.Equals(Vector2.one)) return false;
         var key = (state.Blend, state.Smooth);
         if (blends.TryGetValue(key, out var existing)) return existing;
         blends[key] = null;
@@ -38,24 +38,23 @@ internal static partial class DecoBatch
             image.smoothing = state.Smooth;
             image.spriteRenderer.sprite = state.Sprite;
             image.SetBlendMode(state.Blend);
-            var effect = state.Legacy ? image.blendModeEffect : image.meshBlendModeEffect;
+            var effect = image.blendModeEffect;
             effect.InitializeComponentExtension();
             if (!effect.IsComponentExtensionValid || effect.MaskMode != BlendModes.MaskMode.Disabled ||
                 effect.RenderMode != BlendModes.RenderMode.SelfWithScreen ||
-                effect.ShaderFamily != (state.Legacy ? "SpritesDefault" : "VisualDeco") || state.Legacy &&
-                (effect.UsePointSampling == state.Smooth || !PlainBlock(image.spriteRenderer))) return false;
+                effect.ShaderFamily != "SpritesDefault" || effect.UsePointSampling == state.Smooth ||
+                !PlainBlock(image.spriteRenderer)) return false;
             var name = BlendModes.ShaderUtilities.BuildShaderName(effect.ShaderFamily, effect.RenderMode, false,
                 effect.FramebufferEnabled, effect.UnifiedGrabEnabled);
-            var original = state.Legacy ? image.spriteRenderer.sharedMaterial : image.meshRenderer.sharedMaterial;
+            var original = image.spriteRenderer.sharedMaterial;
             if (!original || !original.shader.isSupported || original.shader.name != name ||
                 original.renderQueue != 3000 || original.passCount < 1 || !original.HasProperty("_MainTex") ||
-                original.GetColor("_Color") != Color.white ||
-                (state.Legacy ? original.GetColor("_RendererColor") != Color.white : original.shader != scrDecorationManager.visualDecoShader) ||
+                original.GetColor("_Color") != Color.white || original.GetColor("_RendererColor") != Color.white ||
                 !original.IsKeywordEnabled(BlendModes.ShaderUtilities.ToShaderKeyword(effect.BlendMode))) return false;
             // Copy the initialized stock variant, including stencil, keywords and pass state.
             blends[key] = new Material(original) { hideFlags = HideFlags.HideAndDontSave };
             // The queue puts the one screen copy of a depth in front of all its rows.
-            if (!grab) grab = new Material(original) { hideFlags = HideFlags.HideAndDontSave, renderQueue = state.Legacy ? 2999 : DecoStore.FirstLayer };
+            if (!grab) grab = new Material(original) { hideFlags = HideFlags.HideAndDontSave, renderQueue = 2999 };
             return true;
         }
         finally

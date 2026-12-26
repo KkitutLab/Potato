@@ -198,7 +198,7 @@ internal static partial class DecoBatch
         private readonly Page[] chunks = new Page[pages.Length];
         private readonly (int Page, int Offset)[] location = new (int, int)[rows.Length];
         private readonly int[] dirtyChunks = new int[pages.Length];
-        private const int Programs = 5 + 7 * 3 + 7 * 2;
+        private const int Programs = 5 + 7 * 3;
         private readonly Material[] variants = new Material[Programs];
         // The same programs for the runs between native images.
         private readonly Dictionary<int, Material> layered = new();
@@ -353,8 +353,8 @@ internal static partial class DecoBatch
         // The stock blend shaders cannot read records.
         private static bool Fixed(int[] ids)
         {
-            foreach (int id in ids)
-                if (owner.At(id).Blend != DecorationBlendMode.None && (owner.At(id).Legacy ? blendPrograms : modernBlends) == null) return false;
+            if (blendPrograms != null) return true;
+            foreach (int id in ids) if (owner.At(id).Blend != DecorationBlendMode.None) return false;
             return true;
         }
 
@@ -379,8 +379,9 @@ internal static partial class DecoBatch
         private Material Variant(in Run run, bool records = false)
         {
             bool blend = run.Blend != DecorationBlendMode.None;
+            if (blend && !records) return blends[(run.Blend, run.Smooth)];
             // Records carry the sampling mode, so one program covers both.
-            int slot = !run.Legacy && blend ? (records ? 26 : 33) + (int)run.Blend : !records ? !run.Legacy ? 2 : run.Smooth ? 1 : 0 : !run.Legacy ? 4 :
+            int slot = !records ? !run.Legacy ? 2 : run.Smooth ? 1 : 0 : !run.Legacy ? 4 :
                 !blend && run.Mask == MaskingType.None ? 3 : 5 + (int)run.Blend * 3 +
                 (run.Mask == MaskingType.VisibleInsideMask ? 1 : run.Mask == MaskingType.VisibleOutsideMask ? 2 : 0);
             if (run.Layer != 0)
@@ -393,13 +394,12 @@ internal static partial class DecoBatch
                 }
                 return known;
             }
-            if (blend && !records) return blends[(run.Blend, run.Smooth)];
             if (variants[slot] is null)
             {
-                var m = new Material(records ? blend ? (run.Legacy ? blendPrograms : modernBlends)[(int)run.Blend] : run.Legacy ? legacyProgram : modernProgram : run.Legacy ? legacy : modern)
+                var m = new Material(records ? blend ? blendPrograms[(int)run.Blend] : run.Legacy ? legacyProgram : modernProgram : run.Legacy ? legacy : modern)
                     { hideFlags = HideFlags.HideAndDontSave };
-                // Stock draws the blended rows of a depth after all its normal rows, except in a V15 chart.
-                if (blend && run.Legacy) m.renderQueue = 3001;
+                // Stock draws the blended rows of a depth after all its normal rows.
+                if (blend) m.renderQueue = 3001;
                 if (run.Mask != MaskingType.None) m.SetFloat("_StencilComp", (float)(run.Mask == MaskingType.VisibleInsideMask
                     ? CompareFunction.LessEqual : CompareFunction.Greater));
                 if (records)
@@ -789,9 +789,8 @@ internal static partial class DecoBatch
             {
                 bool layout = page.Layout();
                 int count = page.RunCount;
-                // One more submesh copies the screen for all blended members.
-                bool grabbing = !layout && grabs;
-                if (layout) for (int i = count - 1; i >= 0 && !grabbing; i--) grabbing = page.Runs[i].Blend != DecorationBlendMode.None;
+                // CompileSlots puts the blended members last. One more submesh copies the screen for all of them.
+                bool grabbing = count != 0 && page.Runs[count - 1].Blend != DecorationBlendMode.None;
                 int total = grabbing ? count + 1 : count;
                 // Growing the submesh list makes Unity recompute bounds from slot numbers.
                 bool resized = total > mesh.subMeshCount;
