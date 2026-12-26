@@ -176,6 +176,7 @@ static partial class Program
         }
         Console.WriteLine("4.0 premixer enabled / disabled / restored PASS");
         CheckSites(ctx.Settings);
+        VirtualFixture.FocusPatched();
         Check23Owners(false);
         LandingRetry.Check();
         CheckRendering(ctx.Settings);
@@ -353,6 +354,7 @@ static partial class Program
             "scrPlanet.ScrubToFloorNumber" => "Seek,PlanetSeek",
             "ffxCameraPlus.StartEffect" => "CameraIL,CameraReads",
             "scrObjectDecoration.SetDepth" => "ObjectDepth,ParentReads",
+            "CameraFilterPackLegacy_Blur_Focus.OnRenderImage" => "Focus,Rewrite",
             _ => null
         };
         return string.Join(",", ordered.Select(m => m.Name)) == expected;

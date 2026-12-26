@@ -22,6 +22,7 @@ internal sealed partial class VirtualFixture
             Records45();
             Guard45();
             Uniforms45();
+            FocusSize();
         }
         finally
         {
@@ -342,6 +343,40 @@ internal sealed partial class VirtualFixture
                     uniforms45[0].All(p => uniforms45[1][p.Key].Equals(p.Value)), "gated uniform values");
             }
         }
+    }
+
+    // The focus shaders add samples in steps of 0.2 until they reach their size, which the game rounds to such a step.
+    // One compiled form of the shader adds the steps up, another multiplies: both must take the samples of the first one.
+    internal static void FocusPatched()
+    {
+        foreach (var type in new[] { typeof(CameraFilterPack_Blur_Focus), typeof(CameraFilterPackLegacy_Blur_Focus) })
+            Check(PatchProcessor.GetCurrentInstructions(AccessTools.DeclaredMethod(type, "OnRenderImage"))
+                .Count(c => c.operand is System.Reflection.MethodInfo { Name: "SteadySize" }) == 1, type.Name + " size");
+        // The uniform cache still covers its four plain numbers: both centres, size and circle.
+        Check(PatchProcessor.GetCurrentInstructions(AccessTools.DeclaredMethod(typeof(CameraFilterPackLegacy_Blur_Focus), "OnRenderImage"))
+            .Count(c => c.Calls(AccessTools.DeclaredMethod(typeof(FilterRenderOptModule), "SetFloat"))) == 4, "focus uniform cache");
+    }
+
+    private static void FocusSize()
+    {
+        int Added(float size)
+        {
+            int n = 0;
+            for (float sum = 0; !(sum >= size); n++) sum = (float)(sum + .2f);
+            return n;
+        }
+        int Multiplied(float size) => (int)Math.Ceiling((double)size / (double).2f);
+        int unsure = 0;
+        for (int step = 1; step <= 60; step++)
+        {
+            float size = Mathf.Round(step) * .2f, steady = FilterReflectionAndBlitFixModule.SteadySize(size);
+            if (Multiplied(size) != Added(size)) unsure++;
+            Check(Added(steady) == Added(size) && Multiplied(steady) == Added(size), $"focus samples {size}: {Added(steady)} and {Multiplied(steady)} of {Added(size)}");
+            Check(Math.Abs(steady / size - 1) < 3e-5f, $"focus size {size} became {steady}");
+        }
+        Check(unsure == 27, $"focus sizes with two sample counts: {unsure}");
+        foreach (float kept in new[] { 0f, -1f, .3f, 1.1f, 1e9f, float.NaN, float.PositiveInfinity })
+            Check(FilterReflectionAndBlitFixModule.SteadySize(kept).Equals(kept), "focus size changed: " + kept);
     }
 
     [DllImport("__Internal")]

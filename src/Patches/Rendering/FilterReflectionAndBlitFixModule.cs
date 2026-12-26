@@ -140,6 +140,8 @@ public sealed class FilterReflectionAndBlitFixModule : IPotatoModule
         harmony.Patch(AccessTools.DeclaredMethod(typeof(VideoBloom), "BloomBlit"), prefix: Patch(nameof(Bloom)));
         harmony.Patch(AccessTools.DeclaredMethod(typeof(CameraFilterPack_Glow_Glow), "OnRenderImage"), prefix: Patch(nameof(Glow)));
         harmony.Patch(AccessTools.DeclaredMethod(typeof(CameraFilterPack_Blur_Tilt_Shift), "OnRenderImage"), prefix: Patch(nameof(Tilt)));
+        foreach (var focus in new[] { typeof(CameraFilterPack_Blur_Focus), typeof(CameraFilterPackLegacy_Blur_Focus) })
+            harmony.Patch(AccessTools.DeclaredMethod(focus, "OnRenderImage"), transpiler: Patch(nameof(Focus)));
     }
 
     public ref struct Membership<T>
@@ -303,6 +305,43 @@ public sealed class FilterReflectionAndBlitFixModule : IPotatoModule
             }
         }
         method.Invoke(target, new object[] { source, destination });
+    }
+
+    private static float seenSize, steadySize;
+
+    // The focus shaders add samples in steps of 0.2 until they reach the size, which the game rounds to such a step.
+    // A driver may hold a second compiled form that multiplies instead of adding and counts one sample more or less:
+    // the picture then jumps between two brightnesses (4/3 at size 0.6). Move the size off the step, within 0.003 %.
+    internal static float SteadySize(float size)
+    {
+        if (size == seenSize || !(size > 0f && size < 100f)) return size == seenSize ? steadySize : size;
+        float sum = 0f, last = 0f;
+        int samples = 0;
+        for (; !(sum >= size); samples++)
+        {
+            last = sum;
+            sum = (float)(sum + 0.2f);
+        }
+        float margin = size * 1e-5f;
+        float high = Math.Min(sum, (float)(samples * (double)0.2f)) - margin;
+        float low = Math.Max(last, (float)((samples - 1) * (double)0.2f)) + margin;
+        seenSize = size;
+        return steadySize = size > high ? high : size < low ? low : size;
+    }
+
+    private static IEnumerable<CodeInstruction> Focus(IEnumerable<CodeInstruction> instructions)
+    {
+        var code = instructions.ToList();
+        var round = AccessTools.DeclaredMethod(typeof(Mathf), nameof(Mathf.Round));
+        int i = code.FindIndex(c => c.Calls(round));
+        if (i < 0 || i != code.FindLastIndex(c => c.Calls(round)) || i + 2 >= code.Count ||
+            !code[i + 1].LoadsConstant((double)0.2f) || code[i + 2].opcode != OpCodes.Mul)
+        {
+            Main.Warn("Focus filter: unexpected size, using original IL");
+            return code;
+        }
+        code.Insert(i + 3, CodeInstruction.Call(typeof(FilterReflectionAndBlitFixModule), nameof(SteadySize)));
+        return code;
     }
 
     private static bool Glow(CameraFilterPack_Glow_Glow __instance, RenderTexture sourceTexture, RenderTexture destTexture, ref float ___TimeX)
