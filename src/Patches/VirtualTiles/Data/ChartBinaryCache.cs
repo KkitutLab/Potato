@@ -111,8 +111,13 @@ internal sealed class ChartBinaryCache
     {
         for (int attempt = 0; ; attempt++)
             try { return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete); }
-            catch (Exception ex) when (attempt < 3 && ex is IOException or UnauthorizedAccessException) { Thread.Sleep(1); }
+            catch (Exception ex) when (attempt < 50 && ex is IOException or UnauthorizedAccessException && (ex is not
+                (FileNotFoundException or DirectoryNotFoundException) || Replacing())) { Thread.Sleep(1); }
     }
+
+    // The new file waits beside the old one until it takes the name.
+    private bool Replacing() => Directory.Exists(directory) &&
+        (Directory.GetFiles(directory, Path.GetFileName(path) + ".*").Length != 0 || File.Exists(path));
 
     internal bool TryRead(out ChartDraft result)
     {
