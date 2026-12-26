@@ -421,7 +421,8 @@ public static unsafe class FastJsonParser
                 }
             }
             char* p = pos;
-            while (p < end && *p >= ' ' && *p != '"' && *p != '\\') p++;
+            // The stock editor writes control characters raw and its reader keeps them.
+            while (p < end && *p != '"' && *p != '\\') p++;
             if (p < end && *p == '\\') return Escaped(start, p);
             if (p == end || *p != '"') throw new FormatException("Invalid JSON string");
             pos = p + 1;
@@ -447,7 +448,6 @@ public static unsafe class FastJsonParser
             while (pos < end)
             {
                 char c = *pos++;
-                if (c < ' ') throw new FormatException("Control character in JSON string");
                 if (c != '"' && c != '\\') continue;
                 buffer.Append(start, (int)(pos - start - 1));
                 if (c == '"') return buffer.ToString();

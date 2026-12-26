@@ -554,7 +554,7 @@ internal static partial class StreamingChartLoader
             while (true)
             {
                 int c = Peek();
-                if (c < 32) throw Error();
+                if (c < 0) throw Error();
                 pos++;
                 if (c == '"') return;
                 if (c == '\\')

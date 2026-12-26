@@ -36,6 +36,24 @@ internal sealed partial class VirtualFixture
                 "\"actions\":[{\"floor\":1,\"eventType\":\"MoveDecorations\",\"visible\":true,\"visible\":false}] \"decorations\":[]}");
             using (var d = StreamingChartLoader.Scan(path, default))
                 Check(!d.UseStock && Equals(d.Decode(d.Actions[0])["visible"], false), "legacy separators and last key");
+            // The stock editor writes control characters raw inside strings and its reader keeps them.
+            string raw = "{\"settings\":{\"version\":13,\"levelDesc\":\"one\r\n\ttwo\",\"levelTags\":\"a\\\"b\r\n\tc\\n\x01\"},\"angleData\":[0],\"actions\":[]}";
+            bool Raw(object settings) => settings is Dictionary<string, object> { Count: 3 } read &&
+                Equals(read["levelDesc"], "one\r\n\ttwo") && Equals(read["levelTags"], "a\"b\r\n\tc\n\x01");
+            File.WriteAllText(path, raw);
+            foreach (bool edit in new[] { false, true })
+                using (var d = StreamingChartLoader.Scan(path, default, edit))
+                    Check(d.Status == LoadResult.Successful && Raw(d.Settings), "raw control characters: " + d.Reason);
+            Check(Raw(StreamingChartLoader.ScanSettingsOnly(path)), "raw control characters in the level list");
+            Check(Raw(((Dictionary<string, object>)FastJsonParser.Parse(raw))["settings"]), "raw control characters in the whole chart");
+            foreach (string mark in new[] { "\t", "\x01" })
+            {
+                string cut = raw.Substring(0, raw.IndexOf(mark) + 1);
+                File.WriteAllText(path, cut);
+                using (var d = StreamingChartLoader.Scan(path, default)) Check(d.UseStock, "cut inside a string");
+                try { FastJsonParser.Parse(cut); throw new Exception("accepted a cut string"); }
+                catch (FormatException) { }
+            }
             foreach (string bad in new[] { "1e", "1e-", "1.E2", "1e++2", "1e999", "01", "tru", "\"x\\u1x00\"", "[1}", new string('[', 513) + new string(']', 513) })
             {
                 File.WriteAllText(path, "{\"settings\":{\"version\":19},\"actions\":[],\"angleData\":[0],\"extra\":" + bad + ",\"n\":1}");
