@@ -466,6 +466,33 @@ internal sealed partial class VirtualFixture
             s.Eval(5, Show(s, 2, 10 + 2 / pitch, pitch, cal), out p);
             Check(Near(p.Color.a, 0x66 / 255f), "Rainbow alpha after a recolour");
         }
+
+        // 8. The audio clock corrects itself a few milliseconds back many times a second. Stock keeps what has started.
+        using (var s = Track(TrackAnimationType.Fade, TrackAnimationType2.None, pitch,
+            Range(E.MoveTrack, 4, 0, new() { ["positionOffset"] = new Vector2(0, 5) }),
+            Range(E.MoveTrack, 4, 1, new() { ["rotationOffset"] = 90f })))
+        {
+            s.Seek(0, 0, sink, cal);
+            s.Read(4, out var f);
+            double start = 10 + f.EntryTime / pitch;
+            for (double at = 0; at < f.EntryTime - .001; at += dt * pitch) Show(s, at, 10 + at / pitch, pitch, cal);
+            Show(s, f.EntryTime - .001, start - .002, pitch, cal);
+            double song = Show(s, f.EntryTime + .001, start, pitch, cal);
+            s.Eval(4, song, out p);
+            Check(Near(p.Position.y, 5) && Near(p.Euler.z, 0), $"the moves did not start: {p.Position.y}, {p.Euler.z}");
+            foreach (var (raw, passed) in new[] { (-.003, .002), (-.001, .004), (.001, .006), (.001, .008), (.003, .01), (-.002, .012), (.02, .02) })
+            {
+                var stamp = s.StampPose(song);
+                song = Show(s, f.EntryTime + raw, start + passed, pitch, cal);
+                s.Eval(4, song, out p);
+                Check(Near(p.Position.y, 5), $"a step to {raw} took back a move: {p.Position.y}");
+                Check(Near(p.Euler.z, 90 * (float)passed * pitch / .5f, .02f), $"a step to {raw} moved a tween's start: {p.Euler.z}");
+                s.Eval(5, song, out p);
+                Check(Near(p.Opacity, Math.Min(1, (float)passed / duration)), $"a step to {raw} took back an arrival: {p.Opacity}");
+                Span<uint> dirty = stackalloc uint[1];
+                Check(s.TryPoseChanges(stamp, song, 0, s.Count, dirty), $"every tile is new after a step to {raw}");
+            }
+        }
     }
 
     // 6. Compare with a tween DOTween itself evaluates.
@@ -632,40 +659,102 @@ internal sealed partial class VirtualFixture
         Console.WriteLine($"4.5 animation schedule: {steps} updates, {caps} capped, random order and infinite speed PASS");
     }
 
+    private static VirtualFloorStore Moving(System.Random rng, int round, out float pitch, out float cal)
+    {
+        Ease[] eases = { Ease.Linear, Ease.OutSine, Ease.InOutFlash, Ease.OutBack, Ease.InExpo };
+        var s = Mixed(rng, 120, true, round % 7 == 0);
+        // Alternate dense charts with ones that leave most tiles alone.
+        int k = 1000, ranges = round % 3 * 12;
+        for (int i = 0; i < ranges; i++)
+        {
+            int first = rng.Next(1, 100);
+            bool move = rng.Next(2) == 0;
+            var data = move ? new Dictionary<string, object>() : new() { ["trackColorType"] = (TrackColorType)rng.Next(7),
+                ["trackColor"] = "ff804020", ["secondaryTrackColor"] = "10f02080", ["trackColorAnimDuration"] = (float)rng.Next(3),
+                ["trackColorPulse"] = (TrackColorPulse)rng.Next(3), ["trackPulseLength"] = 10 };
+            if (move && rng.Next(2) == 0) data["opacity"] = (float)rng.Next(100);
+            if (move && rng.Next(2) == 0) data["rotationOffset"] = (float)rng.Next(360);
+            if (move && rng.Next(2) == 0) data["scale"] = new Vector2(rng.Next(200), rng.Next(200));
+            if (move && rng.Next(2) == 0) data["positionOffset"] = new Vector2(rng.Next(5), rng.Next(3) == 0 ? float.NaN : rng.Next(5));
+            if (!move && rng.Next(2) == 0) data["trackGlowIntensity"] = (float)rng.Next(100);
+            data["gapLength"] = rng.Next(3);
+            data["angleOffset"] = (float)rng.Next(-360, 360);
+            if (rng.Next(5) == 0) data["eventTag"] = "manual";
+            s.Add(Range(move ? E.MoveTrack : E.RecolorTrack, rng.Next(0, 100), rng.Next(3) == 0 ? 0 : (float)rng.NextDouble() * 6,
+                data, eases[rng.Next(eases.Length)], first, first + rng.Next(1, 20)), k++);
+        }
+        s.SetHitboxTags(null);
+        pitch = round % 2 == 0 ? 1 : 1.5f;
+        cal = round % 4 < 2 ? 0 : .1f;
+        s.Seal();
+        s.BuildPath(1);
+        s.Apply(240, pitch, pitch, 1, .25);
+        Live.SetValue(s, true);
+        return s;
+    }
+
+    // A frame whose song time steps back must pose like one whose song time creeps forward.
+    private static void StepBack()
+    {
+        var rng = new System.Random(4502);
+        int backs = 0, known = 0, moved = 0;
+        for (int round = 0; round < 60; round++)
+        {
+            int seed = rng.Next(), drawn = 0, drawnAhead = 0;
+            using var s = Moving(new System.Random(seed), round, out float pitch, out float cal);
+            using var ahead = Moving(new System.Random(seed), round, out _, out _);
+            draws = 0;
+            s.Seek(0, 0, new VirtualFixture(), cal, 5);
+            drawn = draws;
+            draws = 0;
+            ahead.Seek(0, 0, new VirtualFixture(), cal, 5);
+            drawnAhead = draws;
+            double real = 5, raw = 0, creep = 0;
+            int current = 0;
+            for (int frame = 0; frame < 400; frame++)
+            {
+                double dt = rng.Next(12) == 0 ? rng.NextDouble() * .3 : 1 / 240d;
+                bool back = frame != 0 && rng.Next(5) == 0;
+                real += dt;
+                raw += back ? -rng.NextDouble() * .006 : dt * pitch;
+                creep = Math.Max(raw, creep + 1e-12);
+                float volume = (float)rng.NextDouble();
+                while (current + 1 < s.Count && s.LowerBound(raw) > current + 1) current++;
+                var stamp = s.StampPose(s.VisualTime(raw, true));
+                draws = drawn;
+                double song = Show(s, raw, real, pitch, cal, true, volume, current);
+                drawn = draws;
+                draws = drawnAhead;
+                double other = Show(ahead, creep, real, pitch, cal, true, volume, current);
+                drawnAhead = draws;
+                if (back)
+                {
+                    backs++;
+                    Span<uint> dirty = stackalloc uint[4], tint = stackalloc uint[4];
+                    if (s.TryPoseChanges(in stamp, song, 0, s.Count, dirty, tint)) known++;
+                }
+                for (int i = 0; i < s.Count; i++)
+                {
+                    s.Eval(i, song, out var x);
+                    ahead.Eval(i, other, out var y);
+                    Check(System.Runtime.InteropServices.MemoryMarshal.AsBytes(System.Runtime.InteropServices.MemoryMarshal.CreateSpan(ref x, 1)).SequenceEqual(
+                        System.Runtime.InteropServices.MemoryMarshal.AsBytes(System.Runtime.InteropServices.MemoryMarshal.CreateSpan(ref y, 1))),
+                        $"step back: round {round}, frame {frame}, tile {i}: {x.Position} {x.Opacity} {x.Color} instead of {y.Position} {y.Opacity} {y.Color}");
+                    if (back && x.Opacity is > 0 and < 1) moved++;
+                }
+            }
+        }
+        Check(backs > 3000 && known > backs * 9 / 10 && moved > 1000, $"step back: {known}/{backs} known, {moved} running");
+        Console.WriteLine($"Song time that steps back: {backs} frames, {known} without a full scan, poses equal to a creeping clock PASS");
+    }
+
     private static void PoseOracle()
     {
         var rng = new System.Random(4501);
         long checks = 0, accepted = 0, dirtied = 0, tinted = 0, changed = 0, tiles = 0, bytes = 0;
-        Ease[] eases = { Ease.Linear, Ease.OutSine, Ease.InOutFlash, Ease.OutBack, Ease.InExpo };
         for (int round = 0; round < 90; round++)
         {
-            using var s = Mixed(rng, 120, true, round % 7 == 0);
-            // Alternate dense charts with ones that leave most tiles alone.
-            int k = 1000, ranges = round % 3 * 12;
-            for (int i = 0; i < ranges; i++)
-            {
-                int first = rng.Next(1, 100);
-                bool move = rng.Next(2) == 0;
-                var data = move ? new Dictionary<string, object>() : new() { ["trackColorType"] = (TrackColorType)rng.Next(7),
-                    ["trackColor"] = "ff804020", ["secondaryTrackColor"] = "10f02080", ["trackColorAnimDuration"] = (float)rng.Next(3),
-                    ["trackColorPulse"] = (TrackColorPulse)rng.Next(3), ["trackPulseLength"] = 10 };
-                if (move && rng.Next(2) == 0) data["opacity"] = (float)rng.Next(100);
-                if (move && rng.Next(2) == 0) data["rotationOffset"] = (float)rng.Next(360);
-                if (move && rng.Next(2) == 0) data["scale"] = new Vector2(rng.Next(200), rng.Next(200));
-                if (move && rng.Next(2) == 0) data["positionOffset"] = new Vector2(rng.Next(5), rng.Next(3) == 0 ? float.NaN : rng.Next(5));
-                if (!move && rng.Next(2) == 0) data["trackGlowIntensity"] = (float)rng.Next(100);
-                data["gapLength"] = rng.Next(3);
-                data["angleOffset"] = (float)rng.Next(-360, 360);
-                if (rng.Next(5) == 0) data["eventTag"] = "manual";
-                s.Add(Range(move ? E.MoveTrack : E.RecolorTrack, rng.Next(0, 100), rng.Next(3) == 0 ? 0 : (float)rng.NextDouble() * 6,
-                    data, eases[rng.Next(eases.Length)], first, first + rng.Next(1, 20)), k++);
-            }
-            s.SetHitboxTags(null);
-            float pitch = round % 2 == 0 ? 1 : 1.5f, cal = round % 4 < 2 ? 0 : .1f;
-            s.Seal();
-            s.BuildPath(1);
-            s.Apply(240, pitch, pitch, 1, .25);
-            Live.SetValue(s, true);
+            using var s = Moving(rng, round, out float pitch, out float cal);
             var manual = new List<long>();
             foreach (var c in s.Commands) if (c.Manual) manual.Add(c.Key);
             double real = 5;
@@ -682,7 +771,7 @@ internal sealed partial class VirtualFixture
                 {
                     double dt = rng.Next(12) == 0 ? rng.NextDouble() * .8 : rng.Next(8) == 0 ? 0 : 1 / 120d;
                     real += dt;
-                    if (frame >= held) origin += dt * pitch;
+                    if (frame >= held) origin += rng.Next(8) == 0 ? -rng.NextDouble() * .006 : dt * pitch;
                     if (manual.Count != 0 && rng.Next(10) == 0 && frame > held)
                         s.Fire(manual[rng.Next(manual.Count)], s.VisualTime(origin, true), new VirtualFixture());
                     while (current + 1 < s.Count && s.LowerBound(origin) > current + 1) current++;
@@ -794,6 +883,7 @@ internal sealed partial class VirtualFixture
         Eases();
         Console.WriteLine("4.5 track animation: held start, checkpoint window, setup order, scale, eases and recolour PASS");
         Schedule();
+        StepBack();
         PoseOracle();
         Bursts();
     }

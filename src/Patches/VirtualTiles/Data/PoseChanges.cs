@@ -110,7 +110,7 @@ internal sealed partial class VirtualFloorStore
         while (lo < hi)
         {
             int mid = (lo + hi) / 2;
-            if (frames[mid].Song < song) lo = mid + 1; else hi = mid;
+            if (frames[mid].Song < song || frames[mid].Song == song && frames[mid].Clock < clock) lo = mid + 1; else hi = mid;
         }
         return lo < frames.Count && frames[lo].Song == song && frames[lo].Clock == clock;
     }

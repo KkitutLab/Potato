@@ -310,7 +310,7 @@ internal sealed partial class VirtualFloorStore
     {
         if (paused) return;
         FrameVersion++;
-        frameSong = Math.Max(songTime, scrubTime);
+        frameSong = VisualTime(songTime, true);
         int budget = 1_000_001; // scrVfxPlus.Update breaks after the visit count exceeds one million.
         while (budget > 0)
         {

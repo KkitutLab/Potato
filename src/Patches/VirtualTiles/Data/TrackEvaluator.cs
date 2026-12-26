@@ -546,16 +546,15 @@ internal sealed partial class VirtualFloorStore
     }
 
     // Before the song starts, dspTimeSong is stale or zero. Hold the seek state, as scrVfxPlus.Update does.
-    internal double VisualTime(double song, bool started) => double.IsNegativeInfinity(scrubTime) ? song :
-        started ? Math.Max(song, scrubTime) : scrubTime;
+    // Later the audio clock corrects itself a few milliseconds back many times a second. Stock never takes back what has started.
+    internal double VisualTime(double song, bool started) => double.IsNegativeInfinity(scrubTime) ? song : !started ? scrubTime :
+        Math.Max(Math.Max(song, scrubTime), frames.Count == 0 ? scrubTime : frames[frames.Count - 1].Song);
 
     internal void SetFrame(double songTime, float unityTime, float tweenTime, float pitch,
         float calibration, float volume, int currentId, bool paused)
     {
         FrameVersion++;
-        if (frames.Count == 0 && !paused || songTime < frameSong || calibration != this.calibration || pitch != framePitch ||
-            frames.Count > 0 && songTime == frames[frames.Count - 1].Song && songTime != scrubTime && tweenTime - clockOrigin != this.tweenTime)
-            Revision++;
+        if (frames.Count == 0 && !paused || songTime < frameSong || calibration != this.calibration || pitch != framePitch) Revision++;
         frameSong = songTime;
         this.unityTime = unityTime;
         if (frames.Count == 0) clockOrigin = tweenTime - (float)((double.IsNegativeInfinity(scrubTime) ? songTime : scrubTime) / songPitch);
@@ -571,15 +570,17 @@ internal sealed partial class VirtualFloorStore
             var f = new Frame { Song = songTime, Unity = unityTime, Clock = this.tweenTime, Volume = volume };
             // The first frame anchors tweens created by Seek. Holding there must not move it.
             if (frames.Count != 0 && songTime <= scrubTime) return;
-            if (frames.Count != 0 && frames[frames.Count - 1].Song == songTime) frames[frames.Count - 1] = f;
-            else if (frames.Count == 0 || frames[frames.Count - 1].Song < songTime) frames.Add(f);
+            // Frames can share a song time. Each keeps its volume, and the first one dates the tweens that start there.
+            if (frames.Count == 0 || frames[frames.Count - 1].Song <= songTime) frames.Add(f);
         }
     }
 
-    private double Clock(double song)
+    private double Clock(double song) => frames.Count != 0 && song == frameSong ? tweenTime : FirstClock(song);
+
+    // The clock of the first frame that reached this song time.
+    private double FirstClock(double song)
     {
         if (frames.Count == 0) return song / songPitch;
-        if (song == frameSong) return tweenTime;
         int lo = 0, hi = frames.Count;
         while (lo < hi)
         {
@@ -592,11 +593,11 @@ internal sealed partial class VirtualFloorStore
     }
 
     // A seek runs earlier work at its own fixed clock. Clock(scrubTime) stays live while the song is held there.
-    private double Past(double at) => at <= scrubTime ? scrubTime / songPitch : Clock(at);
+    private double Past(double at) => at <= scrubTime ? scrubTime / songPitch : FirstClock(at);
 
     private double AnimationStart(float threshold, ref float duration)
     {
-        if (threshold > scrubTime) return Clock(threshold);
+        if (threshold > scrubTime) return FirstClock(threshold);
         if (scrubTime >= (double)threshold + duration || Approximately((float)scrubTime, threshold + duration)) duration = 0;
         return scrubTime / songPitch - (duration == 0 ? 0 : Math.Max(0, ((float)scrubTime - threshold) / songPitch - calibration));
     }
