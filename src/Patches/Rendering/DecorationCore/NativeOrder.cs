@@ -36,7 +36,11 @@ internal sealed partial class DecoStore
     private void Place(int id, int queue)
     {
         if (layers == null || layers[id] == 0 || states[id].Native is not scrVisualDecoration image) return;
-        if (imageMaterial(image) is { } material && material) material.renderQueue = queue;
+        // Unity draws a copy from the first time that the game reads the material of the renderer.
+        var own = imageMaterial(image);
+        var drawn = image.meshRenderer.sharedMaterial;
+        if (own) own.renderQueue = queue;
+        if (own && drawn) drawn.renderQueue = queue;
     }
 
     private void OrderParticles(int queue)
