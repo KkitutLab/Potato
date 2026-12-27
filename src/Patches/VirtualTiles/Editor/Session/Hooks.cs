@@ -35,7 +35,8 @@ internal sealed partial class EditorSession
                 throw new MissingMethodException(type.Name, method);
             h.Patch(target, prefix: First(handler));
         }
-        Prefix(editor, "Start", nameof(StartEditor));
+        h.Patch(AccessTools.DeclaredMethod(editor, "Start", Type.EmptyTypes), prefix: First(nameof(StartEditor)),
+            postfix: new HarmonyMethod(typeof(EditorSession), nameof(OpenDefault)));
         Prefix(editor, "Update", nameof(UpdateEditor));
         Prefix(editor, "CheckUnsavedChanges", nameof(Confirm), typeof(Action), flag);
         Prefix(editor, "ShowPopup", nameof(Popup), flag, typeof(scnEditor.PopupType), flag);
@@ -97,12 +98,22 @@ internal sealed partial class EditorSession
         finally { (inner as IDisposable)?.Dispose(); }
     }
 
-    private static void StartEditor(scnEditor __instance, bool ___fromScnGame)
+    private static void StartEditor(scnEditor __instance, bool ___fromScnGame, out bool __state)
     {
+        // Start consumes levelToOpenOnLoad before the editor is ready.
+        __state = !___fromScnGame && string.IsNullOrEmpty(scnEditor.levelToOpenOnLoad);
         if (!___fromScnGame || !scnGame.instance || ADOBase.isInternalLevel || ADOBase.isBundleLevel) return;
         __instance.customLevel = scnGame.instance;
         if (Runtime.Active || Candidate(scnGame.instance.levelPath))
             scnEditor.levelToOpenOnLoad = null; // SwitchToEditMode(true) owns this request.
+    }
+
+    private static void OpenDefault(scnEditor __instance, bool __state)
+    {
+        if (!__state || !__instance.initialized || !__instance.customLevel || Main.Settings.VirtualTileMode != VirtualTileMode.On ||
+            ADOBase.isInternalLevel || ADOBase.isBundleLevel || !string.IsNullOrEmpty(__instance.customLevel.levelPath) ||
+            Current != null || opening != null || waiting != null || download != null || dirty(__instance)) return;
+        __instance.StartCoroutine(Run(Open(__instance, null, true), ex => Report(__instance, ex)));
     }
 
     private static bool Switch(scnEditor __instance, bool __0)

@@ -3,10 +3,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 tests="$PWD/tests"
 game=${GameDir:-"$HOME/.local/share/Steam/steamapps/common/A Dance of Fire and Ice"}
-chart=${SeedbeanChart:?Set SeedbeanChart to the original Seedbean chart}
 case ${POTATO_PROBE:-} in
     frames|pixels|editor|continuous|textures) : "${ArcheChart:?Set ArcheChart to Arche FULL}" ;;
-    fixtures|seedcamera|floorgpu45|decogpu45|nexttile45|anim45|'') ;;
+    blank|fixtures|seedcamera|floorgpu45|decogpu45|nexttile45|anim45|'') ;;
     *) exit 2 ;;
 esac
 if [[ ${POTATO_PROBE:-} = pixels ]]; then
@@ -16,14 +15,17 @@ fi
 # PlayerCheck.Load only accepts isolated copies under /tmp.
 root=$(mktemp -d /tmp/potato-player.XXXXXXXX)
 trap 'rm -rf -- "$root"' EXIT
-sha256sum "$chart" > "$root/source.sha"
 mkdir -p "$root"/{home,chart,Mods/{Potato,Verify}}
+if [[ ${POTATO_PROBE:-} != blank ]]; then
+    chart=${SeedbeanChart:?Set SeedbeanChart to the original Seedbean chart}
+    sha256sum "$chart" > "$root/source.sha"
+    if [[ -z ${POTATO_PROBE:-} || $POTATO_PROBE = seedcamera ]]; then cp "$chart" "$root/chart/level.adofai"; fi
+    cp "$(dirname "$chart")"/*.ogg "$root/chart/"
+fi
 cp -aL "$game"/{ADanceOfFireAndIce,ADanceOfFireAndIce_Data,Bundles,UnityPlayer.so,UnityModManager,libdoorstop.so,run.sh,libdecor*.so*} "$root/"
 # Exercise the full mod combination even when the live UMM profile disables one of them.
 sed -i -E -e '/<Mod Id="(CalibrationFixer|Potato|Quartz)"/s/Enabled="false"/Enabled="true"/' \
     -e 's/<ShowOnStart>[0-9]+/<ShowOnStart>0/' -e 's/<CheckUpdates>[0-9]+/<CheckUpdates>0/' "$root/UnityModManager/Params.xml"
-if [[ -z ${POTATO_PROBE:-} || $POTATO_PROBE = seedcamera ]]; then cp "$chart" "$root/chart/level.adofai"; fi
-cp "$(dirname "$chart")"/*.ogg "$root/chart/"
 cp Info.json bin/Release/netstandard2.1/Potato.dll "$root/Mods/Potato/"
 if [[ -f "$game/Mods/Potato/Settings.xml" ]]; then cp "$game/Mods/Potato/Settings.xml" "$root/Mods/Potato/"; fi
 if [[ -z ${POTATO_PROBE:-} ]]; then
@@ -32,7 +34,7 @@ else
     mode=${PotatoVT:-On}
     [[ $mode = On || $mode = Off ]]
     echo "<PotatoSettings><VirtualTileMode>$mode</VirtualTileMode></PotatoSettings>" > "$root/Mods/Potato/Settings.xml"
-    if [[ ! $POTATO_PROBE =~ ^(fixtures|seedcamera|floorgpu45|decogpu45|nexttile45|anim45)$ ]]; then
+    if [[ ! $POTATO_PROBE =~ ^(blank|fixtures|seedcamera|floorgpu45|decogpu45|nexttile45|anim45)$ ]]; then
         sha256sum "$ArcheChart" >> "$root/source.sha"
         cp -aL "$(dirname "$ArcheChart")" "$root/arche"
     fi
@@ -57,7 +59,7 @@ if [[ -n ${POTATO_PROBE:-} ]]; then
         -screen-fullscreen 0 -screen-width 1280 -screen-height 720 -logFile "$root/Player.log" ||
         { tail -100 Player.log; exit 1; }
     grep -F 'Renderer: NVIDIA GeForce RTX 3060/PCIe/SSE2' Player.log
-    sha256sum -c source.sha
+    if [[ $POTATO_PROBE != blank ]]; then sha256sum -c source.sha; fi
     grep 'VT31' Player.log
     grep -q 'VT31 PASS' Player.log
     if [[ $POTATO_PROBE = pixels ]]; then

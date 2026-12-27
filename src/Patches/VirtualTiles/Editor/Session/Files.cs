@@ -35,7 +35,7 @@ internal sealed partial class EditorSession
             bool ready = false, immediate = true;
             session.Flush(() =>
             {
-                if (dirty(__instance)) session.Save(SaveKind.Save, null, Retry);
+                if (dirty(__instance) || string.IsNullOrEmpty(session.game.levelPath)) session.Save(SaveKind.Save, null, Retry);
                 else if (immediate) ready = true;
                 else Retry(true);
             }, waitForRebuild: true);
@@ -176,6 +176,7 @@ internal sealed partial class EditorSession
         {
             while (stall(Editor)) yield return null;
             string original = game.levelPath;
+            if (kind == SaveKind.Save && string.IsNullOrEmpty(original)) kind = SaveKind.SaveAs;
             if (kind == SaveKind.Backup)
             {
                 string name = string.Equals(Path.GetFileNameWithoutExtension(original), "backup", StringComparison.OrdinalIgnoreCase)

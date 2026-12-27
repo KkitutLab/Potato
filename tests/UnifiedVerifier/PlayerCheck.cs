@@ -102,6 +102,12 @@ public static partial class PlayerCheck
                 mod.OnUpdate = Game43;
                 return;
             }
+            if (Probe43 == "blank")
+            {
+                starting = true;
+                SceneManager.LoadScene("scnEditor");
+                return;
+            }
             if (Probe43 == "anim45") { starting = true; Anim45(mod); return; }
             string path = root + "/chart/small.adofai";
             File.WriteAllText(path, Probe43 == "editor" ? small.Replace("\"bpm\":120",
@@ -127,9 +133,32 @@ public static partial class PlayerCheck
         editor.StartCoroutine(Probe43 switch
         {
             null => Test(editor),
+            "blank" => BlankEditor(editor),
             "floorgpu45" or "decogpu45" or "nexttile45" => Gpu45(editor),
             _ => Editor43(editor)
         });
+    }
+
+    static IEnumerator BlankEditor(scnEditor editor)
+    {
+        while (EditorSession.Current == null && VirtualEditor.Busy) yield return null;
+        var session = EditorSession.Current;
+        Check(string.IsNullOrEmpty(editor.customLevel.levelPath) && !Dirty(editor), "untitled editor");
+        if (Potato.Main.Settings.VirtualTileMode == VirtualTileMode.On)
+        {
+            Check(session?.Document.Count == 11 && VirtualEditor.Owns(editor), "virtual default chart");
+            session.View.Select(0, false, false);
+            editor.CreateFloorWithCharOrAngle(0, 'U');
+            while (session.Stage == EditorStage.Rebuilding) yield return null;
+            Check(session.Document.Count == 12 && Dirty(editor), "edit default chart");
+            string path = root + "/chart/first.adofai";
+            editor.SaveLevelAs(false, path);
+            while (session.Stage == EditorStage.Saving) yield return null;
+            Check(!Dirty(editor) && editor.customLevel.levelPath == path && File.Exists(path), "first save");
+        }
+        else Check(session == null && editor.floors.Count == 11, "stock default chart");
+        Log("PASS");
+        AccessTools.Method(typeof(scnEditor), "ApplicationQuit").Invoke(editor, null);
     }
 
     // Partial hooks keep this file building when player.sh does not compile the probe files.

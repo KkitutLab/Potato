@@ -252,23 +252,24 @@ internal sealed partial class EditorSession
         bool migrate = LevelData.shouldTryMigrate;
         try
         {
-            if (Archive(path))
+            bool untitled = create && path == null;
+            if (!untitled && Archive(path))
             {
                 var extract = candidate.extracting = Task.Run(() => Extract(path, out candidate.extracted, token), token);
                 while (!extract.IsCompleted) yield return null;
                 path = extract.GetAwaiter().GetResult();
                 candidate.extracting = null;
             }
-            path = Path.GetFullPath(path);
+            if (!untitled) path = Path.GetFullPath(path);
             if (create)
             {
                 candidate.Document = loader.New(new LevelData());
-                yield return candidate.Write(SaveKind.New, path);
+                if (!untitled) yield return candidate.Write(SaveKind.New, path);
             }
             string reason;
             var route = loader.Probe(path, Main.Settings.VirtualTileMode, out reason);
             if (route == OpenRoute.Reject) throw new InvalidDataException(reason);
-            candidate.source = Stamp(path);
+            if (!untitled) candidate.source = Stamp(path);
             if (route == OpenRoute.Virtual)
             {
                 Exception error = null;
@@ -286,7 +287,8 @@ internal sealed partial class EditorSession
             token.ThrowIfCancellationRequested();
             if (opening != candidate || Current != old || old != null && old.Stage != EditorStage.Opening ||
                 !editor || editor.gameObject.scene != candidate.scene ||
-                editor.customLevel != candidate.game || ADOBase.lm != candidate.maker || Stamp(path) != candidate.source)
+                editor.customLevel != candidate.game || ADOBase.lm != candidate.maker ||
+                (untitled ? dirty(editor) || !string.IsNullOrEmpty(candidate.game.levelPath) : Stamp(path) != candidate.source))
                 throw new IOException("Scene or chart changed during open");
             CheckSupport();
             candidate.InstallDocument(old, path, route);
@@ -442,7 +444,7 @@ internal sealed partial class EditorSession
             }
             Editor.UpdateSongAndLevelSettings();
             assets = true;
-            game.ReloadAssets(true, false);
+            if (path != null) game.ReloadAssets(true, false);
             Editor.UpdateDecorationObjects();
             if (route == OpenRoute.Virtual) scrUIController.instance.LevelFinishedLoading();
             installed = true;
@@ -561,6 +563,7 @@ internal sealed partial class EditorSession
                 game.ResetPlanetsPosition();
                 camera.transform.position = pool.Slots[0].transform.position.WithZ(-10f);
             }
+            if (path == null) return;
             Persist(path);
             Editor.ShowNotification(RDString.Get("editor.notification.levelLoaded"));
             imageResult(Editor);
