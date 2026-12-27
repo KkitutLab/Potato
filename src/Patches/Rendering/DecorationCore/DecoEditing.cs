@@ -285,7 +285,7 @@ internal sealed partial class DecoStore
             if ((DecoBatch.effective[id >> 5] & (1u << (id & 31))) != 0 && Inside(DecoBatch.Evaluate(id), point) &&
                 !store.states[id].Source.locked) hits.Add(id);
         foreach (var row in store.masks)
-            if (row.Mask.enabled && DecoBatch.Image(store.states[row.Id].Sprite) is { } shape &&
+            if (row.Shown && DecoBatch.Image(store.states[row.Id].Sprite) is { } shape &&
                 Inside(DecoBatch.Corners(store.states[row.Id], shape, DecoBatch.pose), point) && !store.states[row.Id].Source.locked) hits.Add(row.Id);
     }
 

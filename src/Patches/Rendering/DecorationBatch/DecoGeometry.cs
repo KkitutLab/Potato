@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using UnityEngine;
 
@@ -611,6 +612,17 @@ internal static partial class DecoBatch
         return result;
     }
 
+    // The rows of a list that a camera sees, after it was drawn.
+    internal static void Seen(Camera camera, List<int> ids, List<DecoStore.MaskBox> boxes)
+    {
+        foreach (var view in views)
+        {
+            if (!ReferenceEquals(view.Camera, camera)) continue;
+            foreach (int id in ids) view.Seen(id, boxes);
+            return;
+        }
+    }
+
     private sealed partial class View
     {
         internal readonly Camera Camera;
@@ -659,6 +671,14 @@ internal static partial class DecoBatch
         {
             if (Begin(layers)) End();
             DecoGpuStats.Frame();
+        }
+
+        internal void Seen(int id, List<DecoStore.MaskBox> boxes)
+        {
+            if (index[id] == 0) return;
+            ref var q = ref quads[id];
+            long place = DecoStore.MaskBox.Place(rows[id].LayerValue, owner.At(id).Order);
+            boxes.Add(new DecoStore.MaskBox { Min = q.Min, Max = q.Max, Back = place, Front = place });
         }
 
         // Reads the camera and gives the rows to the workers. Nothing that they read may change before End.

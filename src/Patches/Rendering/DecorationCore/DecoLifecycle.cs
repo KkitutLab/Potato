@@ -58,6 +58,8 @@ internal sealed partial class DecoStore
         h.Patch(AccessTools.DeclaredMethod(typeof(ffxSetObjectPlus), "StartEffect", planet), postfix: Hook(nameof(SetObjects)));
         h.Patch(AccessTools.DeclaredPropertyGetter(typeof(ffxSetObjectPlus), "eventTweens"), postfix: Hook(nameof(ObjectTweens)));
         h.Patch(AccessTools.DeclaredMethod(type, "LateUpdate"), postfix: Hook(nameof(LeaseStatic)));
+        h.Patch(AccessTools.DeclaredMethod(typeof(scrVisualDecoration), "SetMaskingType"), postfix: Hook(nameof(Test)));
+        h.Patch(AccessTools.DeclaredMethod(typeof(scrParticleDecoration), "SetMaskingType"), postfix: Hook(nameof(Test)));
         h.Patch(AccessTools.DeclaredMethod(type, "ShowHoverBorders"), prefix: Hook(nameof(Hover)));
         h.Patch(AccessTools.DeclaredMethod(type, "ClearDecorationBorders"), postfix: Hook(nameof(ClearBorders)));
         Main.RenderRestoreHook -= Release;
@@ -169,7 +171,11 @@ internal sealed partial class DecoStore
         if (index != all.Count) throw new InvalidOperationException("Unexpected native decoration count");
     }
 
-    private static void Draw(Camera camera) => DecoBatch.Draw(camera, Time.frameCount, 1);
+    private static void Draw(Camera camera)
+    {
+        DecoBatch.Draw(camera, Time.frameCount, 1);
+        Current?.RestMasks(camera);
+    }
 
     private static void Finish(scrDecorationManager __instance)
     {

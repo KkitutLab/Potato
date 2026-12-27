@@ -27,6 +27,7 @@ internal sealed partial class VirtualFixture
             Uniforms45();
             FocusSize();
             Hooks45();
+            MaskBoxes();
         }
         finally
         {

@@ -170,6 +170,7 @@ internal sealed partial class DecoStore
         ref var s = ref states[id];
         if (s.Mask == type) return;
         s.Mask = type;
+        if (Tests(type)) AddMasked(id);
         Mark(id, DecoDirty.Order);
     }
 
