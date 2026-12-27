@@ -67,6 +67,8 @@ internal sealed class TexturePrefetch
     {
         internal Image Image;
         internal Texture2D Stock;
+        // What a file of this kind decodes to. The image's own format changes once its texture is packed.
+        internal TextureFormat Format = TextureFormat.RGBA32;
         internal bool Known, Valid;
     }
 
@@ -391,14 +393,14 @@ internal sealed class TexturePrefetch
             var image = sized[i];
             bool known = verified.TryGetValue(image.Profile, out var sample);
             if (Math.Max(image.Wide, image.High) > maxSide ||
-                image.Cached == null && (sample.Known && !sample.Valid || image.Alpha && sample.Image.Format == TextureFormat.RGB24))
+                image.Cached == null && (sample.Known && !sample.Valid || image.Alpha && sample.Format == TextureFormat.RGB24))
             {
                 lock (work) Fail(image);
                 continue;
             }
             if (image.Cached == null)
             {
-                image.Source = sample.Image.Format;
+                image.Source = sample.Format;
                 image.Format = image.Packed ? TextureFormat.DXT5 : image.Source;
             }
             // In chart order, a later image must not take the room an earlier one waits for.
@@ -460,7 +462,8 @@ internal sealed class TexturePrefetch
             else verified.Add(image.Profile, new Sample { Image = image, Known = true });
         }
         // Largest first keeps the workers evenly busy. With too little room for everything, the next request matters more.
-        foreach (var pair in verified) pair.Value.Image.Packed = pair.Value.Image.Padded = false;
+        foreach (var pair in verified)
+            if (pair.Value.Image.Step == Step.Sized) pair.Value.Image.Packed = pair.Value.Image.Padded = false;
         foreach (var image in sized)
             if (image.Packed && !image.Padded && !image.Whole)
             {
@@ -486,7 +489,7 @@ internal sealed class TexturePrefetch
                 texture.isReadable && texture.mipmapCount == 1 &&
                 texture.format is TextureFormat.RGBA32 or TextureFormat.ARGB32 or TextureFormat.RGB24)
             {
-                if (texture.format == TextureFormat.RGB24) image.Format = TextureFormat.RGB24;
+                if (texture.format == TextureFormat.RGB24) image.Format = sample.Format = TextureFormat.RGB24;
                 return;
             }
         }
@@ -1052,6 +1055,8 @@ internal sealed class TexturePrefetch
 
         internal unsafe bool Decode(ref byte[] buffer)
         {
+            // Rows are written with 3 or 4 bytes per pixel. Any other format has too little room for them.
+            if (Format is not (TextureFormat.RGB24 or TextureFormat.RGBA32)) return false;
             using (var file = File.OpenRead(Path))
             {
                 if (file.Length != Length) return false;
