@@ -15,7 +15,10 @@ internal static class TelemetryOverlay
         if (ReferenceEquals(text, shown)) return;
         shown = text;
         if (!label) Create();
-        if (label.text != text) label.text = text;
+        if (label.text == text) return;
+        label.text = text;
+        var panel = (RectTransform)label.transform.parent;
+        panel.sizeDelta = new Vector2(Mathf.Max(680, Mathf.Ceil(label.preferredWidth) + 24), 28);
     }
 
     internal static void Clear()
@@ -42,7 +45,6 @@ internal static class TelemetryOverlay
         var rect = panel.rectTransform;
         rect.anchorMin = rect.anchorMax = rect.pivot = new Vector2(0, 1);
         rect.anchoredPosition = new Vector2(12, -12);
-        rect.sizeDelta = new Vector2(680, 28);
 
         label = new GameObject("Text").AddComponent<Text>();
         label.transform.SetParent(rect, false);
