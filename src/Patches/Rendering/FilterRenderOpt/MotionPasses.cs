@@ -7,20 +7,19 @@ using Object = UnityEngine.Object;
 
 namespace Potato;
 
-// The passes of the motion blur after its velocity pass, with the same output and fewer reads. MotionBlur.shader explains them.
+// The passes of the motion blur after its velocity and tile passes, with the same output and fewer reads. MotionBlur.shader explains them.
 // Used only after their output matched the game's own passes in every channel on this GPU.
 internal static class MotionPasses
 {
-    private const int CentersPass = 0, SeenPass = 1, ColumnsPass = 2, RowsPass = 3, NearPass = 4, MovingPass = 5, StillPass = 6, DeepPass = 7;
+    private const int SeenPass = 0, NearPass = 1, MovingPass = 2, StillPass = 3, DeepPass = 4, GameTiles = 2;
     private static readonly int depthId = Shader.PropertyToID("_CameraDepthTexture"), seenId = Shader.PropertyToID("_PotatoSeen"),
-        stampId = Shader.PropertyToID("_Stamp"), centersId = Shader.PropertyToID("_PotatoCenters"),
-        columnsId = Shader.PropertyToID("_PotatoColumns"), tilesId = Shader.PropertyToID("_PotatoTiles");
+        stampId = Shader.PropertyToID("_Stamp"), tilesId = Shader.PropertyToID("_PotatoTiles");
 
     private static Material material;
-    // The velocities of the whole picture, the longest ones per column of a tile, per tile and with the tiles around it.
-    private static RenderTexture speed, columns, tiles, near;
-    // One texel each: the last frame with anything in the depth texture, and the coordinate of each tile.
-    private static RenderTexture seen, centers;
+    // The velocities of the whole picture, the longest ones per tile and with the tiles around it.
+    private static RenderTexture speed, tiles, near;
+    // One texel: the last frame with anything in the depth texture.
+    private static RenderTexture seen;
     private static CommandBuffer commands;
     // What the commands were written for.
     private static RenderTexture depthTexture;
@@ -58,20 +57,18 @@ internal static class MotionPasses
     }
 
     // Where the game's velocity pass must draw. Null when the images cannot be created.
-    internal static RenderTexture Prepare(int width, int height, int across, int down, int radius, GraphicsFormat format)
+    internal static RenderTexture Prepare(int width, int height, int across, int down, GraphicsFormat format)
     {
         bool same = speed && speed.width == width && speed.height == height && speed.graphicsFormat == format &&
-            tiles.width == across && tiles.height == down && columns.width == across * radius;
-        if (same && speed.IsCreated() && columns.IsCreated() && tiles.IsCreated() && near.IsCreated() && seen.IsCreated() && centers.IsCreated())
+            tiles.width == across && tiles.height == down;
+        if (same && speed.IsCreated() && tiles.IsCreated() && near.IsCreated() && seen.IsCreated())
             return speed;
         Release();
         speed = Image(width, height, format);
-        columns = Image(across * radius, down, format);
         tiles = Image(across, down, format);
         near = Image(across, down, format);
-        centers = Image(across, down, GraphicsFormat.R32G32_SFloat);
         seen = Image(1, 1, GraphicsFormat.R32_SFloat, true);
-        if (!speed.Create() || !columns.Create() || !tiles.Create() || !near.Create() || !centers.Create() || !seen.Create())
+        if (!speed.Create() || !tiles.Create() || !near.Create() || !seen.Create())
         {
             Release();
             return null;
@@ -79,11 +76,7 @@ internal static class MotionPasses
         material.SetTexture(FilterChain.Velocity, speed);
         material.SetTexture(FilterChain.Neighbours, near);
         material.SetTexture(seenId, seen);
-        material.SetTexture(centersId, centers);
-        material.SetTexture(columnsId, columns);
         material.SetTexture(tilesId, tiles);
-        // Drawn exactly as the game draws its tiles.
-        Graphics.Blit(speed, centers, material, CentersPass);
         Graphics.SetRenderTarget(seen);
         GL.Clear(false, true, Color.clear);
         stamp = 0;
@@ -111,13 +104,14 @@ internal static class MotionPasses
         return true;
     }
 
-    internal static void Draw(RenderTexture source, RenderTexture output, RenderTexture depth, Texture noise, float radius, float jitter,
+    // game holds the game's own passes and the radius.
+    internal static void Draw(RenderTexture source, RenderTexture output, RenderTexture depth, Material game, Texture noise, float jitter,
         float softness, bool still)
     {
+        Graphics.Blit(speed, tiles, game, GameTiles);
         // A new number instead of clearing the old answer.
         stamp = stamp % 8388607 + 1;
         material.SetFloat(stampId, stamp);
-        material.SetFloat(FilterChain.MaxRadius, radius);
         material.SetFloat(FilterChain.Jitter, jitter);
         material.SetFloat(FilterChain.SoftZ, softness);
         material.SetTexture(FilterChain.Noise, noise);
@@ -138,10 +132,6 @@ internal static class MotionPasses
         commands.SetRandomWriteTarget(1, seen);
         Cover(SeenPass);
         commands.ClearRandomWriteTargets();
-        commands.SetRenderTarget(columns);
-        Cover(ColumnsPass);
-        commands.SetRenderTarget(tiles);
-        Cover(RowsPass);
         commands.SetRenderTarget(near);
         Cover(NearPass);
     }
@@ -151,13 +141,13 @@ internal static class MotionPasses
         commands?.Release();
         commands = null;
         depthTexture = null;
-        foreach (var image in new[] { speed, columns, tiles, near, seen, centers })
+        foreach (var image in new[] { speed, tiles, near, seen })
         {
             if (!image) continue;
             image.Release();
             Object.DestroyImmediate(image);
         }
-        speed = columns = tiles = near = seen = centers = null;
+        speed = tiles = near = seen = null;
     }
 
     internal static void Shutdown()

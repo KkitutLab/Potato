@@ -1,7 +1,7 @@
-// Direct3D 11. The motion blur of the game after its velocity pass, bit for bit, with fewer reads.
-// 1. The longest velocity of a tile is searched along its columns, then over the columns.
-// 2. In every chart so far nothing stands in the depth texture. Then all depth terms are 1 and need no reads.
-// 3. While nothing moves by half a pixel, every sample would read the velocity of the pixel itself.
+// Direct3D 11. The motion blur of the game after its velocity and tile passes, bit for bit, with fewer reads.
+// The tile pass stays the game's: it reads exactly between texels, so the driver's rounding decides which ones it gets.
+// 1. In every chart so far nothing stands in the depth texture. Then all depth terms are 1 and need no reads.
+// 2. While nothing moves by half a pixel, every sample would read the velocity of the pixel itself.
 // Target 4.0 on purpose: with 5.0 a driver may reorder the arithmetic, and single pixels change by 1.
 Shader "Hidden/Potato/MotionBlur" {
     Properties { _MainTex ("", 2D) = "white" {} }
@@ -17,16 +17,14 @@ Texture2D _NeighbourMaxTex;
 Texture2D _CameraDepthTexture;
 Texture2D _NoiseTex;
 Texture2D _PotatoSeen;
-Texture2D _PotatoCenters;
-Texture2D _PotatoColumns;
 Texture2D _PotatoTiles;
 SamplerState sampler_MainTex;
 SamplerState sampler_VelTex;
 SamplerState sampler_NeighbourMaxTex;
 SamplerState sampler_CameraDepthTexture;
 SamplerState sampler_NoiseTex;
-float4 _MainTex_TexelSize, _VelTex_TexelSize;
-float _MaxRadiusOrKInPaper, _Jitter, _SoftZDistance, _Stamp;
+float4 _MainTex_TexelSize;
+float _Jitter, _SoftZDistance, _Stamp;
 
 // At the far plane.
 float4 cover(uint id : SV_VertexID) : SV_Position { return float4(id == 1 ? 3.0 : -1.0, id == 2 ? 3.0 : -1.0, UNITY_NEAR_CLIP_VALUE == 1.0 ? 0.0 : 1.0, 1.0); }
@@ -72,17 +70,7 @@ float Distance(float2 uv) { return 1.0 / (_ZBufferParams.x * _CameraDepthTexture
     return sum / weight;
         ENDHLSL
 
-        // 0: The coordinate that the game's tile pass gets for each tile. It lies between texels, so its rounding decides which ones are read.
-        Pass {
-            HLSLPROGRAM
-#pragma vertex vert_img
-#pragma fragment frag
-#pragma target 4.0
-#pragma only_renderers d3d11
-float2 frag(v2f_img i) : SV_Target0 { return i.uv; }
-            ENDHLSL
-        }
-        // 1: Whether anything stands in the depth texture, which is the depth buffer here.
+        // 0: Whether anything stands in the depth texture, which is the depth buffer here.
         Pass {
             ZTest NotEqual
             ColorMask 0
@@ -98,42 +86,7 @@ RWTexture2D<float> _Seen : register(u1);
 }
             ENDHLSL
         }
-        // 2
-        Pass {
-            HLSLPROGRAM
-#pragma vertex cover
-#pragma fragment frag
-#pragma target 4.0
-#pragma only_renderers d3d11
-float2 frag(float4 position : SV_Position) : SV_Target0 {
-    int n = int(_MaxRadiusOrKInPaper);
-    int2 at = int2(position.xy);
-    float2 corner = _PotatoCenters.Load(int3(at.x / uint(n), at.y, 0)).xy - _VelTex_TexelSize.xy * (_MaxRadiusOrKInPaper * 0.5);
-    float x = float(at.x % uint(n));
-    float2 best = 0.0;
-    [loop] for (int y = 0; y < n; y++)
-        best = Longest(best, _VelTex.SampleLevel(sampler_VelTex, float2(x, float(y)) * _VelTex_TexelSize.xy + corner, 0).xy);
-    return best;
-}
-            ENDHLSL
-        }
-        // 3
-        Pass {
-            HLSLPROGRAM
-#pragma vertex cover
-#pragma fragment frag
-#pragma target 4.0
-#pragma only_renderers d3d11
-float2 frag(float4 position : SV_Position) : SV_Target0 {
-    int n = int(_MaxRadiusOrKInPaper);
-    int2 tile = int2(position.xy);
-    float2 best = 0.0;
-    [loop] for (int x = 0; x < n; x++) best = Longest(best, _PotatoColumns.Load(int3(tile.x * n + x, tile.y, 0)).xy);
-    return best;
-}
-            ENDHLSL
-        }
-        // 4: The longest of a tile and its neighbours, in the game's order.
+        // 1: The longest of a tile and its neighbours, in the game's order.
         Pass {
             HLSLPROGRAM
 #pragma vertex cover
@@ -151,7 +104,7 @@ float2 frag(float4 position : SV_Position) : SV_Target0 {
 }
             ENDHLSL
         }
-        // 5: Nothing in the depth texture.
+        // 2: Nothing in the depth texture.
         Pass {
             HLSLPROGRAM
 #pragma vertex shallow
@@ -164,7 +117,7 @@ float4 frag(Pixel i) : SV_Target0 {
 }
             ENDHLSL
         }
-        // 6: Also, nothing moves by half a pixel.
+        // 3: Also, nothing moves by half a pixel.
         Pass {
             HLSLPROGRAM
 #pragma vertex shallow
@@ -177,7 +130,7 @@ float4 frag(Pixel i) : SV_Target0 {
 }
             ENDHLSL
         }
-        // 7: The game's own pass.
+        // 4: The game's own pass.
         Pass {
             HLSLPROGRAM
 #pragma vertex deep

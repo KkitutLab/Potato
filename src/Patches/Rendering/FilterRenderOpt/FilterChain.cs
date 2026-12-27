@@ -191,7 +191,7 @@ internal static class FilterChain
         int columns = Divide(width, (int)fx.maxVelocity), rows = Divide(height, (int)fx.maxVelocity);
         float radius = width / columns, softness = Mathf.Max(0.00025f, fx.softZDistance);
         var depth = MotionPasses.Depth(fx, motionCamera(fx), source);
-        var speed = depth ? MotionPasses.Prepare(width, height, columns, rows, (int)radius, pair) : null;
+        var speed = depth ? MotionPasses.Prepare(width, height, columns, rows, pair) : null;
         bool own = speed;
         if (!own) speed = Rent(width, height, pair);
         if (fx.noiseTexture && fx.noiseTexture.filterMode != FilterMode.Point) fx.noiseTexture.filterMode = FilterMode.Point;
@@ -203,20 +203,20 @@ internal static class FilterChain
         var view = before * inverse;
         material.SetMatrix(toPrev, view);
         material.SetFloat(maxVelocityId, radius);
+        material.SetFloat(MaxRadius, radius);
         material.SetFloat(velocityScaleId, fx.velocityScale);
         if (own)
         {
             Graphics.Blit(source, speed, material, 0);
             Keep(fx);
             if (source.filterMode != FilterMode.Bilinear) source.filterMode = FilterMode.Bilinear;
-            MotionPasses.Draw(source, output, depth, fx.noiseTexture, radius, fx.jitter, softness,
+            MotionPasses.Draw(source, output, depth, material, fx.noiseTexture, fx.jitter, softness,
                 MotionPasses.Still(view, width, height, fx.velocityScale));
             return false;
         }
         RenderTexture tile = Rent(columns, rows, pair), near = Rent(columns, rows, pair);
         material.SetMatrix(invViewProj, inverse);
         material.SetMatrix(prevViewProj, before);
-        material.SetFloat(MaxRadius, radius);
         material.SetFloat(minVelocityId, fx.minVelocity);
         material.SetFloat(Jitter, fx.jitter);
         material.SetFloat(SoftZ, softness);

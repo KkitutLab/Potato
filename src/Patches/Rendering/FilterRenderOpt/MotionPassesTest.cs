@@ -108,14 +108,14 @@ internal static class MotionPassesTest
                     game.SetFloat("_Jitter", Jitter);
                     game.SetFloat("_SoftZDistance", Softness);
                     game.SetTexture("_NoiseTex", noise);
-                    if (MotionPasses.Prepare(width, height, across, down, (int)radius, format) is not { } speed) return false;
+                    if (MotionPasses.Prepare(width, height, across, down, format) is not { } speed) return false;
                     game.SetTexture("_VelTex", speed);
                     game.SetTexture("_NeighbourMaxTex", near);
                     Graphics.Blit(source, speed, game, 0);
                     Graphics.Blit(speed, tile, game, 2);
                     Graphics.Blit(tile, near, game, 3);
                     Graphics.Blit(source, want, game, 4);
-                    MotionPasses.Draw(source, got, depth, noise, radius, Jitter, Softness, MotionPasses.Still(view, width, height, Scale));
+                    MotionPasses.Draw(source, got, depth, game, noise, Jitter, Softness, MotionPasses.Still(view, width, height, Scale));
                     if (!Pixels(want).AsSpan().SequenceEqual(Pixels(got))) return false;
                 }
             }
