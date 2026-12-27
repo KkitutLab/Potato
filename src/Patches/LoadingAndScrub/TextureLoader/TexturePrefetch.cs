@@ -618,28 +618,30 @@ internal sealed class TexturePrefetch
         if (image.Texture)
         {
             image.Step = Step.Ready;
+            image.Failed = false;
             held += image.Held = (long)Image.PixelSize(image.Texture.format) * image.Texture.width * image.Texture.height;
         }
         return true;
     }
 
     // LoadTexture for a file that only the player can decode, packed. Another mod that replaces LoadTexture to compress
-    // leaves every image as it is whose sides are no multiple of 4. No texture leaves the file to the game.
-    private static void Own(Image image)
+    // leaves every image as it is whose sides are no multiple of 4. False leaves the file to the game.
+    private static bool Own(Image image)
     {
         byte[] bytes;
         try { bytes = File.ReadAllBytes(image.Path); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
         var texture = new Texture2D(2, 2, TextureFormat.RGBA32, false);
         if (!texture.LoadImage(bytes))
         {
             UnityEngine.Object.Destroy(texture);
-            return;
+            return false;
         }
         TryPackStock(texture, image);
         CacheWriter.Add(texture, image.Path, bytes.Length, image);
         image.Texture = texture;
         Upload(image);
+        return true;
     }
 
     private static bool sprite, exact;
@@ -678,6 +680,8 @@ internal sealed class TexturePrefetch
         images.Remove(path);
         image.Dropped = true;
         held -= image.Held;
+        // Asked for before its turn, or a worker failed on it.
+        if (packing && image.Step == Step.Stock && Own(image)) (image.Step, image.Failed) = (Step.Ready, false);
         // A row of finished images must not leave the workers idle.
         if (direct) Pump();
         if (image.Step != Step.Stock && !image.Failed) return image;

@@ -60,6 +60,8 @@ internal static class TextureBounds
             Ordinary();
             Replace(typeof(TextureManager), "LoadTexture", nameof(Stock));
             Order();
+            Replace(typeof(TexturePrefetch), "Own", nameof(Own));
+            Asked();
         }
         finally { harmony.UnpatchAll(harmony.Id); }
         Console.WriteLine("Texture read-ahead bounds PASS");
@@ -159,6 +161,30 @@ internal static class TextureBounds
         started.Clear();
         while ((bool)Call(batch, "LoadStock")) { }
         Require(started.SequenceEqual(new[] { 0, 1, 2 }), "stock order");
+    }
+
+    private static bool Own(Image __0, ref bool __result)
+    {
+        started.Add(__0.Order);
+        __result = __0.Path != "2";
+        return false;
+    }
+
+    // An image that only the player can decode is packed too when the game asks before its turn, also after a worker failed.
+    private static void Asked()
+    {
+        var (batch, images) = Batch(80, Unlimited, 40, 40, 40);
+        Set(batch, "packing", true);
+        images[1].Failed = true;
+        foreach (var image in images) image.Step = Step.Stock;
+        Get<List<Image>>(batch, "sized").Clear();
+        Get<List<Image>>(batch, "stock").AddRange(images);
+        Take(batch, images, 0, 0);
+        Take(batch, images, 1, 1);
+        Require(batch.Take("2") == null, "unreadable image kept");
+        started.Clear();
+        while ((bool)Call(batch, "LoadStock")) { }
+        Require(started.Count == 0, "decoded twice");
     }
 
     private static (TexturePrefetch, Image[]) Batch(long budget, long limit, params int[] sizes)
