@@ -238,21 +238,44 @@ internal static unsafe class BlockCodec
         if (r1 - r0 + g1 - g0 + b1 - b0 == 0) return Solid((uint)(r0 | g0 << 8 | b0 << 16));
         int widest = r1 - r0 >= g1 - g0 ? r1 - r0 >= b1 - b0 ? 0 : 2 : g1 - g0 >= b1 - b0 ? 1 : 2;
         int middle = widest == 0 ? r : widest == 1 ? g : b, cr = 0, cg = 0, cb = 0;
-        for (byte* q = p; q < end; q += 4)
+        if (!hidden)
         {
-            if (q[3] == 0) continue;
-            int d = q[widest] * count - middle;
-            cr += q[0] * d; cg += q[1] * d; cb += q[2] * d;
+            for (byte* q = p; q < end; q += 4)
+            {
+                int d = (q[widest] << 4) - middle;
+                cr += q[0] * d; cg += q[1] * d; cb += q[2] * d;
+            }
+        }
+        else
+        {
+            for (byte* q = p; q < end; q += 4)
+            {
+                if (q[3] == 0) continue;
+                int d = q[widest] * count - middle;
+                cr += q[0] * d; cg += q[1] * d; cb += q[2] * d;
+            }
         }
         float scale = 1f / (widest == 0 ? cr : widest == 1 ? cg : cb), dr = cr * scale, dg = cg * scale, db = cb * scale;
         float share = 1f / count, mr = r * share, mg = g * share, mb = b * share, zero = mr * dr + mg * dg + mb * db;
         float min = float.MaxValue, max = float.MinValue;
-        for (byte* q = p; q < end; q += 4)
+        if (!hidden)
         {
-            if (q[3] == 0) continue;
-            float t = q[0] * dr + q[1] * dg + q[2] * db;
-            if (t < min) min = t;
-            if (t > max) max = t;
+            for (byte* q = p; q < end; q += 4)
+            {
+                float t = q[0] * dr + q[1] * dg + q[2] * db;
+                if (t < min) min = t;
+                if (t > max) max = t;
+            }
+        }
+        else
+        {
+            for (byte* q = p; q < end; q += 4)
+            {
+                if (q[3] == 0) continue;
+                float t = q[0] * dr + q[1] * dg + q[2] * db;
+                if (t < min) min = t;
+                if (t > max) max = t;
+            }
         }
         float length = 1 / (dr * dr + dg * dg + db * db);
         min = (min - zero) * length;

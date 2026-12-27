@@ -752,8 +752,8 @@ internal sealed class TexturePrefetch
                 src = aligned;
             }
             int rows = high / 4;
-            const int strip = 32;
-            if (parallel && rows >= 128)
+            const int strip = 16;
+            if (parallel && rows >= 32)
                 System.Threading.Tasks.Parallel.For(0, (rows + strip - 1) / strip, c =>
                     BlockCodec.Encode(src, wide, step, dst, c * strip, Math.Min(rows, (c + 1) * strip)));
             else BlockCodec.Encode(src, wide, step, dst, 0, rows);
