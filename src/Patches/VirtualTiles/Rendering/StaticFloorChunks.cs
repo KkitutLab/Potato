@@ -50,7 +50,7 @@ internal sealed partial class VirtualDrawBuffers
     private bool checkedInstances;
     internal Material InstanceMaterial { get; private set; }
 
-    internal bool CanInstance()
+    internal unsafe bool CanInstance()
     {
         if (InstanceMaterial) return true;
         if (checkedInstances) return false;
@@ -58,8 +58,18 @@ internal sealed partial class VirtualDrawBuffers
         if (SystemInfo.maxComputeBufferInputsVertex <= 0) return false;
         InstanceMaterial = Load(ref instanceProgram, ref instanceUnavailable, FloorInstanceProgram.Bundle, "floorinstance");
         if (!InstanceMaterial) return false;
-        shapes ??= new ulong[ChunkVertices * ShapeWords];
+        if (!shapes.IsCreated)
+        {
+            shapes = new NativeArray<ulong>(ChunkVertices * ShapeWords, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
+            shapePtr = (ulong*)NativeArrayUnsafeUtility.GetUnsafePtr(shapes);
+        }
         return true;
+    }
+
+    private unsafe void DisposeShapes()
+    {
+        if (shapes.IsCreated) shapes.Dispose();
+        shapePtr = null;
     }
 
     private const MeshUpdateFlags Quiet = MeshUpdateFlags.DontRecalculateBounds | MeshUpdateFlags.DontValidateIndices;
@@ -160,7 +170,8 @@ internal sealed partial class VirtualDrawBuffers
         new(VertexAttribute.TexCoord0, VertexAttributeFormat.Float32, 4),
         new(VertexAttribute.TexCoord1, VertexAttributeFormat.Float32, 2)
     };
-    private ulong[] shapes;
+    private NativeArray<ulong> shapes;
+    private unsafe ulong* shapePtr;
 
     private unsafe void AddShape(Template part, int record)
     {
@@ -168,10 +179,9 @@ internal sealed partial class VirtualDrawBuffers
         int n = part.Vertices.Length, m = part.Indices.Length;
         float index = record;
         ulong white = 0xFFFFFFFFUL << 32, tail = (ulong)*(uint*)&index << 32;
+        ulong* at = shapePtr + v * ShapeWords;
         fixed (Vector3* position = part.Vertices) fixed (Vector2* edge = part.UV0, local = part.UV1)
-        fixed (ulong* to = &shapes[v * ShapeWords])
         {
-            ulong* at = to;
             for (int i = 0; i < n; i++, at += ShapeWords)
             {
                 at[0] = *(ulong*)(position + i);
@@ -195,15 +205,23 @@ internal sealed partial class VirtualDrawBuffers
 
     private unsafe void UploadShapes(Mesh mesh)
     {
-        mesh.Clear();
+        if (v == 0 || ix == 0)
+        {
+            mesh.Clear();
+            Uploads++;
+            IndexUploads++;
+            FloorGpuStats.Rebuilds++;
+            v = ix = 0;
+            return;
+        }
+        for (int i = 0, total = mesh.subMeshCount; i < total; i++) mesh.SetSubMesh(i, default, Quiet);
         mesh.SetVertexBufferParams(v, shapeLayout);
         mesh.SetIndexBufferParams(ix, IndexFormat.UInt32);
-        // The array overloads inspect the element type through reflection on every call.
-        fixed (ulong* first = shapes)
-            if (v > 0)
-                mesh.SetVertexBufferData(NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<ShapeVertex>(first, v, Allocator.None),
-                    0, 0, v, 0, Quiet);
-        mesh.SetIndexBufferData(indices, 0, 0, ix, Quiet);
+        mesh.SetVertexBufferData(NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<ShapeVertex>(shapePtr, v, Allocator.None),
+            0, 0, v, 0, Quiet);
+        fixed (int* ip = indices)
+            mesh.SetIndexBufferData(NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<int>(ip, ix, Allocator.None),
+                0, 0, ix, Quiet);
         Uploads++;
         IndexUploads++;
         FloorGpuStats.Rebuilds++;
