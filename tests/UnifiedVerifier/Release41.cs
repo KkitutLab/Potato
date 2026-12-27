@@ -148,4 +148,47 @@ internal sealed partial class VirtualFixture
         }
         Console.WriteLine("Sprite tile charts ignore the track texture PASS");
     }
+
+    // The angles of the long tiles were read from the game while it played workshop charts.
+    static void TileIcons(string path)
+    {
+        const double half = Math.PI / 2;
+        void Turn(FloorIcon icon, float angle, double entry, double exit, bool wide, double expected)
+        {
+            double off = VirtualFloorRenderer.SpriteTurn(icon, angle, entry, exit, wide) - expected;
+            Check(Math.Abs(off - Math.Round(off / (4 * half)) * 4 * half) < .001, $"{icon} from {entry} to {exit}, long {wide}: {off + expected}");
+        }
+        Turn(FloorIcon.AnimatedSnail, 0, 4.71238906780747, 4.1887902047863905, true, -.5236);
+        Turn(FloorIcon.AnimatedSnail, 0, 4.71238906780747, 3.9269908169872414, true, -.7854);
+        Turn(FloorIcon.AnimatedRabbit, 0, 4.71238906780747, 3.1415926535897931, true, -1.5708);
+        Turn(FloorIcon.AnimatedRabbit, 0, 1.5707962393721164, 3.1415926535897931, true, -3.1416);
+        Turn(FloorIcon.Checkpoint, 0, 2.0943950149704165, 1.5707963267948966, true, -3.1416);
+        // A short tile is drawn the other way round. Swirls make up for both, hold arrows only for the long one.
+        Turn(FloorIcon.AnimatedRabbit, 0, 4.71238906780747, 3.1415926535897931, false, half);
+        Turn(FloorIcon.Swirl, .3f, 1, 2, true, .3f);
+        Turn(FloorIcon.Swirl, .3f, 1, 2, false, .3f);
+        Turn(FloorIcon.HoldArrowLong, .3f, 1, 2, true, .3f);
+        Turn(FloorIcon.HoldArrowShort, .3f, 1, 2, false, .3f + 2 * half);
+
+        File.WriteAllText(path, """
+            {"settings":{"version":15,"bpm":130},"pathData":"RRRRRRRR","actions":[
+            {"floor":3,"eventType":"SetSpeed","speedType":"Bpm","beatsPerMinute":65,"bpmMultiplier":1},
+            {"floor":3,"eventType":"Checkpoint","tileOffset":1}],"decorations":[]}
+            """);
+        using var d = Open(path);
+        Project(d, true);
+        d.Store.Read(3, out var f);
+        var shape = new FloorSample();
+        d.Store.ReadShape(3, ref shape);
+        Check(f.Checkpoint && shape.Checkpoint && f.CheckpointOffset == 1 && shape.CheckpointOffset == 1, "checkpoint of a tile");
+        d.Store.ReadShape(2, ref shape);
+        Check(!shape.Checkpoint, "tile without a checkpoint");
+        FloorIcon Shown(bool passed, int reached) => VirtualFloorRenderer.Reached(FloorIcon.AnimatedSnail, f, passed, reached);
+        Check(Shown(false, 0) == FloorIcon.AnimatedSnail && Shown(true, 3) == FloorIcon.AnimatedSnail, "a checkpoint ahead keeps the speed icon");
+        Check(Shown(true, 4) == FloorIcon.Checkpoint && Shown(false, 9) == FloorIcon.Checkpoint, "a reached checkpoint shows");
+        f.CheckpointOffset = -1;
+        Check(Shown(false, 2) == FloorIcon.AnimatedSnail && Shown(true, 2) == FloorIcon.Checkpoint, "a checkpoint on an earlier tile");
+        Check(VirtualFloorRenderer.Reached(FloorIcon.Swirl, shape, true, 9) == FloorIcon.Swirl, "other tiles");
+        Console.WriteLine("Icons of sprite tiles and reached checkpoints PASS");
+    }
 }

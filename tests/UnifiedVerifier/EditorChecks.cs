@@ -112,6 +112,7 @@ internal sealed partial class VirtualFixture
             Console.WriteLine("3.1 small stock/editor parity, mixed Twirls, RepeatEvents, editorOnly and decorations PASS");
             Versions(path, Path.Combine(dir, "legacy.adofai"), Decode);
             SpriteTiles(path);
+            TileIcons(path);
             Boundary(path);
             AuditEdits(path, save);
             if (!Without("SeedbeanChart", "Seedbean document, save, first pick, edits and undo")) SeedbeanDocument(dir);
