@@ -49,7 +49,7 @@ internal sealed class HitsoundClipBank
 // One silent carrier per mixer group. The callback owns its DSP, even while Unity defers Destroy.
 internal sealed class PotatoHitsoundPremixer : MonoBehaviour
 {
-    private static bool enabledByUser = true, installed, changingRoute;
+    private static bool enabledByUser = true, playEveryByUser = true, installed, changingRoute;
     private static int audioGeneration;
     private static int configuration, bankConfiguration;
     private static volatile float listenerGain = 1;
@@ -79,6 +79,17 @@ internal sealed class PotatoHitsoundPremixer : MonoBehaviour
             VirtualAudioBridge.PremixerChanged();
             if (!value) RebuildHits(owner);
             else if (Enabled && stock) RebuildHits(stock);
+        }
+    }
+
+    internal static bool PlayEveryEnabled
+    {
+        get => playEveryByUser;
+        set
+        {
+            if (playEveryByUser == value) return;
+            playEveryByUser = value;
+            if (Enabled && owner) RebuildHits(owner);
         }
     }
 
@@ -123,7 +134,7 @@ internal sealed class PotatoHitsoundPremixer : MonoBehaviour
             var bus = go.AddComponent<PotatoHitsoundPremixer>();
             bus.source = s;
             bus.rate = Rate;
-            bus.dsp = new HitsoundDsp(live);
+            bus.dsp = new HitsoundDsp(live, Rate);
             bus.silence = s.clip = AudioClip.Create(go.name, 4096, 2, Rate, false);
             s.Play();
             return bus;
@@ -307,7 +318,7 @@ internal sealed class PotatoHitsoundPremixer : MonoBehaviour
         if (effectGroup) PrepareEffects(c, effectGroup);
         owner = c;
         pitch = c.song.pitch;
-        building = new HitsoundTimeline(Rate);
+        building = new HitsoundTimeline(Rate, playEveryByUser);
         return true;
     }
 
@@ -338,7 +349,8 @@ internal sealed class PotatoHitsoundPremixer : MonoBehaviour
     internal static void Commit()
     {
         if (building == null) return;
-        building.Finish();
+        AudioSettings.GetDSPBufferSize(out int block, out _);
+        building.Finish(block);
         hits.dsp.Publish(building);
         building = null;
         lastName = null;

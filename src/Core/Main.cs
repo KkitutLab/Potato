@@ -32,6 +32,7 @@ public static class Main
         {
             Context = new PotatoContext(entry, UnityModManager.ModSettings.Load<PotatoSettings>(entry));
             PotatoHitsoundPremixer.PremixerEnabled = Settings.UseHitsoundPremixer;
+            PotatoHitsoundPremixer.PlayEveryEnabled = Settings.PlayEveryHitsound;
             Settings.FilterResolutionScale = FilterGpuPassModule.NormalizeScale(Settings.FilterResolutionScale);
             ShaderPropertyIds.Initialize();
             Context.Registry.RegisterAllModules();
@@ -51,6 +52,7 @@ public static class Main
     private static bool OnToggle(ModEntry entry, bool enabled)
     {
         PotatoHitsoundPremixer.PremixerEnabled = Settings.UseHitsoundPremixer;
+        PotatoHitsoundPremixer.PlayEveryEnabled = Settings.PlayEveryHitsound;
         if (enabled == active && !pendingChanges) return true;
         if (VirtualTileRuntime.Active || VirtualEditor.Busy) return false;
         if (enabled && entry != null && Playing) { pendingChanges = true; return true; }
@@ -168,6 +170,7 @@ public static class Main
         {
             Context.Settings = new PotatoSettings();
             PotatoHitsoundPremixer.PremixerEnabled = Settings.UseHitsoundPremixer;
+            PotatoHitsoundPremixer.PlayEveryEnabled = Settings.PlayEveryHitsound;
             pendingChanges = true;
             ResetSampling();
         }
@@ -198,6 +201,11 @@ public static class Main
         s.DisableRewired = GUILayout.Toggle(s.DisableRewired, "Always disable Rewired (disables gamepads)");
         GUI.enabled = enabled;
         GUILayout.EndHorizontal();
+
+        GUI.enabled = enabled && s.AudioAndHitsoundOpt && s.UseHitsoundPremixer;
+        s.PlayEveryHitsound = GUILayout.Toggle(s.PlayEveryHitsound, "    Play Every Hitsound — Convolve every scheduled hit without polyphony drops.");
+        PotatoHitsoundPremixer.PlayEveryEnabled = s.PlayEveryHitsound;
+        GUI.enabled = enabled;
 
         if (Toggle("Rendering & GPU Optimization", out on, stackalloc[] { s.AlphaMaskObbZeroAlloc, s.DecorationRuntimeFastPath,
             s.FilterReflectionAndBlitFix, s.MaskCompositeCache, s.DecorationFilterPingPong, s.EliminateNoneBlendGrabPass,

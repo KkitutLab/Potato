@@ -72,6 +72,7 @@ public sealed class PotatoSettings : UnityModManager.ModSettings
     // Audio & GC
     public bool AudioAndHitsoundOpt = true;
     public bool UseHitsoundPremixer = true;
+    public bool PlayEveryHitsound = true;
     public bool PreloadBuiltInSounds = true;
     public bool GcAndResourceSweepOpt = true;
     public bool EnableGcLoadingSlice = true;
