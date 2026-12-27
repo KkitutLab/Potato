@@ -366,7 +366,10 @@ internal sealed class TexturePrefetch
     {
         // The player queues at most one frame ahead. No frame passes while the main thread waits for an image, but asking
         // for the native texture waits until the render thread has taken everything before it.
-        bool taken = waiting && reserved > budget / 2 && uploaded && uploaded.GetNativeTexturePtr() != IntPtr.Zero;
+        bool idle = false;
+        if (waiting && reserved > budget / 2) lock (work) idle = active == 0 && work.Count == 0 && finished.Count == 0;
+        // Waiting for the render thread only pays when nothing can be decoded until its memory is free.
+        bool taken = idle && uploaded && uploaded.GetNativeTexturePtr() != IntPtr.Zero;
         while (uploading.Count != 0 && (taken || waiting && !uploaded || Time.frameCount - uploading.Peek().Frame >= 2)) reserved -= uploading.Dequeue().Size;
         var done = Array.Empty<Image>();
         lock (work)
