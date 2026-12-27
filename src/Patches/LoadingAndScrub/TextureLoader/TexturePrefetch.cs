@@ -521,7 +521,7 @@ internal sealed class TexturePrefetch
         if (image.Texture)
         {
             image.Step = Step.Ready;
-            held += image.Held = 4L * image.Texture.width * image.Texture.height;
+            held += image.Held = (long)Image.PixelSize(image.Texture.format) * image.Texture.width * image.Texture.height;
         }
         return true;
     }
@@ -589,8 +589,59 @@ internal sealed class TexturePrefetch
     private static bool Decoded(Texture2D texture, byte[] bytes, string path, int maxSide)
     {
         bool loaded = texture.LoadImage(bytes);
-        if (loaded && current != null && maxSide == -1 && !string.IsNullOrEmpty(path)) CacheWriter.Add(texture, path, bytes.Length);
-        return loaded;
+        if (!loaded || maxSide != -1 || string.IsNullOrEmpty(path)) return loaded;
+        if (Main.Settings.CompressTextures && SystemInfo.SupportsTextureFormat(TextureFormat.DXT5))
+            TryPackStock(texture);
+        if (current != null) CacheWriter.Add(texture, path, bytes.Length);
+        return true;
+    }
+
+    internal static unsafe bool TryPackStock(Texture2D texture)
+    {
+        if (!texture || !texture.isReadable || texture.mipmapCount != 1) return false;
+        int w = texture.width, h = texture.height;
+        var format = texture.format;
+        if ((w | h) % 4 != 0 || format is not (TextureFormat.ARGB32 or TextureFormat.RGBA32 or TextureFormat.RGB24))
+            return false;
+        int step = Image.PixelSize(format);
+        long rawBytes = (long)w * h * step;
+        if (rawBytes < CacheWriter.Smallest) return false;
+        var raw = texture.GetRawTextureData<byte>();
+        if (raw.Length != rawBytes) return false;
+        int blockSize = w * h;
+        IntPtr src = Marshal.AllocHGlobal((IntPtr)rawBytes);
+        IntPtr dst = Marshal.AllocHGlobal(blockSize);
+        try
+        {
+            Buffer.MemoryCopy(NativeArrayUnsafeUtility.GetUnsafeReadOnlyPtr(raw), (void*)src, rawBytes, rawBytes);
+            if (format == TextureFormat.ARGB32)
+            {
+                uint* p = (uint*)src;
+                for (int i = 0, count = w * h; i < count; i++) p[i] = Swap(p[i]);
+            }
+            int rows = h / 4;
+            if (rows >= 128)
+            {
+                const int strip = 32;
+                int chunks = (rows + strip - 1) / strip;
+                System.Threading.Tasks.Parallel.For(0, chunks, c =>
+                {
+                    int first = c * strip;
+                    BlockCodec.Encode(src, w, step, dst, first, Math.Min(rows, first + strip));
+                });
+            }
+            else BlockCodec.Encode(src, w, step, dst, 0, rows);
+            if (!texture.Reinitialize(w, h, TextureFormat.DXT5, false)) return false;
+            var packed = texture.GetRawTextureData<byte>();
+            if (packed.Length != blockSize) return false;
+            Buffer.MemoryCopy((void*)dst, NativeArrayUnsafeUtility.GetUnsafePtr(packed), blockSize, blockSize);
+            return true;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(dst);
+            Marshal.FreeHGlobal(src);
+        }
     }
 
     internal sealed class Image : IDisposable
@@ -635,6 +686,16 @@ internal sealed class TexturePrefetch
             Cached = TextureCache.Find(Path, Length, Time, false, false);
             if (Owner is { packing: true }) PackedEntry = TextureCache.Find(Path, Length, Time, true, false);
             Known = Read();
+            if (Owner is { packing: true } && !Known)
+            {
+                if (PackedEntry != null) Cached = PackedEntry;
+                else if (Cached != null && (Cached.Width | Cached.Height) % 4 == 0 &&
+                    (long)Cached.Width * Cached.Height * PixelSize(Cached.Format) >= CacheWriter.Smallest)
+                {
+                    Cached = null;
+                    return false;
+                }
+            }
             if (Cached == null) return Known;
             (Width, Height, Format) = (Cached.Width, Cached.Height, Cached.Format);
             return true;
@@ -652,7 +713,8 @@ internal sealed class TexturePrefetch
 
         private bool Header(byte[] b, Stream input)
         {
-            if (Big(b, 0) == unchecked((int)0xffd8ffe0) && Big(b, 6) == 0x4a464946)
+            if (Big(b, 0) == unchecked((int)0xffd8ffe0) && Big(b, 6) == 0x4a464946 ||
+                Big(b, 0) == unchecked((int)0xffd8ffe1) && Big(b, 6) == 0x45786966)
             {
                 Profile = 4;
                 Format = TextureFormat.RGB24;
