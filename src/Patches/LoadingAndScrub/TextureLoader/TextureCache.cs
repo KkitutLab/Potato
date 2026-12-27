@@ -53,8 +53,8 @@ internal static unsafe class TextureCache
         catch (Exception ex) { Main.Warn($"Decoded images will not be kept on disk: {ex.Message}"); }
     }
 
-    // No file has this name, so both forms of an image keep their own entry.
-    private static string Key(string path, bool packed) => packed ? path + "\nBC3" : path;
+    // Added to the path. No file has such a name, so every form of an image keeps its own entry.
+    internal const string Packed = "\nBC3", Clamped = "\nBC3 clamped", Repeated = "\nBC3 repeated";
 
     private static string Name(string path, long length, long time)
     {
@@ -83,15 +83,15 @@ internal static unsafe class TextureCache
     internal static bool Superseded(TexturePrefetch.Image image)
     {
         if (directory == null) return true;
-        lock (gate) return used.TryGetValue(Name(Key(image.Path, image.Packed), image.Length, image.Time), out int last) && last > image.Load;
+        lock (gate) return used.TryGetValue(Name(image.Path + image.Form, image.Length, image.Time), out int last) && last > image.Load;
     }
 
-    internal static Entry Find(string path, long length, long time, bool packed = false, bool keep = true)
+    internal static Entry Find(string path, long length, long time, string form = "", bool keep = true)
     {
         if (directory == null) return null;
         try
         {
-            string name = Name(Key(path, packed), length, time);
+            string name = Name(path + form, length, time);
             if (!File.Exists(name)) return null;
             Entry entry;
             using (var file = new FileStream(name, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 8192))
@@ -102,7 +102,7 @@ internal static unsafe class TextureCache
                 entry = new Entry { File = name, Width = input.ReadInt32(), Height = input.ReadInt32(),
                     Format = (TextureFormat)input.ReadInt32() };
                 if (entry.Width is <= 0 or > 16384 || entry.Height is <= 0 or > 16384 ||
-                    (packed ? entry.Format != TextureFormat.DXT5 || (entry.Width | entry.Height) % 4 != 0
+                    (form.Length != 0 ? entry.Format != TextureFormat.DXT5 || (entry.Width | entry.Height) % 4 != 0
                         : entry.Format is not (TextureFormat.RGBA32 or TextureFormat.RGB24))) return null;
                 int count = input.ReadInt32();
                 long size = (long)entry.Width * entry.Height * TexturePrefetch.Image.PixelSize(entry.Format);
@@ -150,10 +150,10 @@ internal static unsafe class TextureCache
     }
 
     // False when the cache has no room left for this load, or no longer works.
-    internal static bool Write(int load, string path, long length, long time, int width, int height, TextureFormat format, IntPtr pixels, int size)
+    internal static bool Write(int load, string path, string form, long length, long time, int width, int height, TextureFormat format, IntPtr pixels, int size)
     {
         if (directory == null) return false;
-        string name = Name(Key(path, format == TextureFormat.DXT5), length, time), temporary = name + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        string name = Name(path + form, length, time), temporary = name + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
             if (File.Exists(name)) File.Delete(name);

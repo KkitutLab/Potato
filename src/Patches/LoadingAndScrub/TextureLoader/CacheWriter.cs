@@ -26,7 +26,8 @@ internal static class CacheWriter
         if (!TextureCache.Enabled || image.Size < Smallest) return;
         lock (queue)
             Enqueue(new TexturePrefetch.Image { Path = image.Path, Length = image.Length, Time = image.Time,
-                Width = image.Width, Height = image.Height, Profile = image.Profile, Format = image.Format, Source = image.Source, Packed = image.Packed });
+                Width = image.Width, Height = image.Height, Profile = image.Profile, Format = image.Format, Source = image.Source,
+                Packed = image.Packed, Padded = image.Padded, Use = image.Use });
     }
 
     // Only the player can decode this one. Copy its result before the upload releases it.
@@ -114,7 +115,7 @@ internal static class CacheWriter
                     image.Pixels = Marshal.AllocHGlobal(size);
                     if (!image.Fill(ref buffer)) continue;
                 }
-                if (!TextureCache.Write(image.Load, image.Path, image.Length, image.Time, image.Width, image.Height, image.Format,
+                if (!TextureCache.Write(image.Load, image.Path, image.Form, image.Length, image.Time, image.Wide, image.High, image.Format,
                     image.Pixels, size)) Drop(image.Load);
             }
             // The next load decodes this file again.

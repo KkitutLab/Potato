@@ -381,7 +381,7 @@ internal sealed partial class DecoStore
         s.Multiplier = Vector2.one * (ScaleMultiplierField.TryGet(e, out float multiplier) ? multiplier : e.Get("scaleMultiplier", 1f));
         Vector2 size = OriginalSizeField.Get<Vector2>(e);
         s.TextureScale = size.x == 0 || size.y == 0 ? Vector2.one :
-            new Vector2(size.x / image.texture.width, size.y / image.texture.height);
+            new Vector2(size.x / PaddedImages.Width(image.texture), size.y / PaddedImages.Height(image.texture));
         s.Tile = TileField.Get<Vector2>(e);
         s.LockRotation = LockRotationField.Get<bool>(e);
         s.LockScale = LockScaleField.Get<bool>(e);

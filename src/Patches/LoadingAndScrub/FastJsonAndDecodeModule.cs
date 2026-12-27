@@ -123,6 +123,7 @@ public sealed class FastJsonAndDecodeModule : IPotatoModule
             new[] { typeof(string), status, typeof(string), typeof(int), typeof(bool) }), transpiler: Hook(nameof(Probe)));
         harmony.Patch(AccessTools.DeclaredMethod(manager, "GetOrAddSprite",
             new[] { typeof(string), typeof(string), status }), transpiler: Hook(nameof(Probe)));
+        PaddedImages.Patch(harmony);
         harmony.Patch(AccessTools.DeclaredMethod(manager, "MarkAllUnused", Type.EmptyTypes), prefix: Hook(nameof(Invalidate)));
         harmony.Patch(AccessTools.DeclaredMethod(manager, "Unload", new[] { typeof(bool) }), prefix: Hook(nameof(Invalidate)));
         harmony.Patch(AccessTools.DeclaredMethod(typeof(scnGame), "ReloadAssets", new[] { typeof(bool), typeof(bool) }),
@@ -430,6 +431,8 @@ public sealed class FastJsonAndDecodeModule : IPotatoModule
             code.InsertRange(i + 1, new[] { new CodeInstruction(OpCodes.Ldarg_3),
                 CodeInstruction.Call(typeof(FastJsonAndDecodeModule), nameof(GuardSprite)) });
         }
+        if (sprite) code = new List<CodeInstruction>(code.MethodReplacer(AccessTools.DeclaredMethod(typeof(TextureManager), "LoadTexture"),
+            AccessTools.DeclaredMethod(typeof(TexturePrefetch), nameof(TexturePrefetch.LoadSprite))));
         code[at].opcode = OpCodes.Ldarg_0;
         code[at].operand = null;
         code.RemoveAt(at + 1);

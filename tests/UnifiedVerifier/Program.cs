@@ -89,6 +89,7 @@ static partial class Program
         Verify41();
         Verify43();
         TextureBounds.Check();
+        VirtualFixture.PaddedCheck();
         Verify40();
         VirtualFixture.EditorChecks();
         FreeRoamCells.Check();
@@ -456,6 +457,7 @@ static partial class Program
             Calls(typeof(scrConductor), "PropagateOnBeat", "Notify") &&
             Calls(typeof(ffxMoveDecorationsPlus), "StartEffect", "Tagged") &&
             Calls(typeof(scrHUDText), "Update", "SetShown") && Calls(typeof(scrHUDText), "Update", "SetShadow"), "Missing scoped call rewrite");
+        CheckPadded();
         var iterator = AccessTools.EnumeratorMoveNext(AccessTools.Method(typeof(scrTextDecoration), "SetCollider", Type.EmptyTypes));
         Require(PatchProcessor.GetCurrentInstructions(iterator).Any(c => c.Calls(AccessTools.Method(
             typeof(DecorationRuntimeFastPathModule), "Acquire"))), "Text lease");
@@ -487,6 +489,26 @@ static partial class Program
             Require(Harmony.GetPatchInfo(AccessTools.DeclaredMethod(type, method)).Prefixes
                 .Any(p => p.owner == PatchRegistry.HarmonyId && p.PatchMethod.Name == hook), hook);
         Console.WriteLine("2.3 scoped rewrites and prefixes PASS");
+    }
+
+    // Every reader of an image's size, and everything that would show the extra texels of a padded texture.
+    static void CheckPadded()
+    {
+        var asset = typeof(TextureManager.CustomSprite);
+        bool Sides(MethodBase method) => PatchProcessor.GetCurrentInstructions(method).Where(c => c.operand is MethodInfo m && m.Name is "Width" or "Height" or "get_width" or "get_height" &&
+            typeof(Texture).IsAssignableFrom(((MethodInfo)c.operand).GetParameters().FirstOrDefault()?.ParameterType ?? ((MethodInfo)c.operand).DeclaringType))
+            .All(c => ((MethodInfo)c.operand).DeclaringType == typeof(PaddedImages));
+        Require(Calls(typeof(TextureManager), "GetOrAddSprite", "LoadSprite") && !Calls(typeof(TextureManager), "AddTexture", "LoadSprite"), "Only sprites may take padded images");
+        foreach (var method in new MethodBase[] { AccessTools.GetDeclaredConstructors(asset, false).Single(),
+            AccessTools.DeclaredMethod(typeof(scrVisualDecoration), "SetTextureScaleMultiplier"), AccessTools.DeclaredMethod(typeof(scrVisualDecoration), "GetDecorationPixelsSizeInUnits") })
+            Require(PatchProcessor.GetCurrentInstructions(method).Count(c => c.operand is MethodInfo { Name: "Width" or "Height" } m && m.DeclaringType == typeof(PaddedImages)) == 2 && Sides(method),
+                "Image size in " + method);
+        foreach (var (type, name, hook) in new[] { (typeof(scrVisualDecoration), "SetSprite", "Show"), (typeof(scrVisualDecoration), "SetTile", "Repeat"),
+            (typeof(scrParticleDecoration), "SetSprite", "Whole"), (typeof(scrCustomBackgroundSprite), "SetCustomBG", "Whole"), (asset, "Dispose", "Release") })
+        {
+            var info = AccessTools.GetDeclaredMethods(type).Where(m => m.Name == name).Select(Harmony.GetPatchInfo).Where(p => p != null).ToArray();
+            Require(info.SelectMany(p => p.Prefixes.Concat(p.Postfixes)).Any(p => p.PatchMethod.DeclaringType == typeof(PaddedImages) && p.PatchMethod.Name == hook), $"{type.Name}.{name}: {hook}");
+        }
     }
 
     static readonly Type[] PrepSignature = { typeof(List<scrFloor>), typeof(int), typeof(List<LevelEvent>), typeof(bool) };

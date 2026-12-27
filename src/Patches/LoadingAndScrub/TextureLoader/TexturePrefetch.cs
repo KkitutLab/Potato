@@ -27,6 +27,10 @@ internal sealed class TexturePrefetch
 
     internal enum Step { Probe, Sized, Decode, Decoded, Stock, Ready }
 
+    // How a chart shows an image: as the image of a decoration, through MoveDecorations, or in a way that needs a texture of
+    // exactly its size.
+    [Flags] internal enum Use { None, Own, Swap, Other = 4 }
+
     private readonly int generation = LevelLifecycle.LoadNumber;
     private readonly Dictionary<string, Image> images = new(StringComparer.Ordinal);
     private readonly Queue<Image> probes = new(), work = new();
@@ -70,11 +74,13 @@ internal sealed class TexturePrefetch
     {
         Stop();
         // Few images load about as fast without read-ahead, but only it compresses them.
-        if (draft.Decorations.Count < (Main.Settings.CompressTextures ? 1 : 32) || !RenderGuard.Active<FastJsonAndDecodeModule>() ||
-            IntPtr.Size != 8 || GCS.internalLevelName != null || ADOBase.isBundleLevel || !Replaceable()) return;
-        var names = Names(draft);
+        if (!RenderGuard.Active<FastJsonAndDecodeModule>() || IntPtr.Size != 8 || GCS.internalLevelName != null || ADOBase.isBundleLevel ||
+            !Enough(draft, Main.Settings.CompressTextures ? 1 : 32) || !Replaceable()) return;
+        var uses = new System.Collections.Concurrent.ConcurrentDictionary<string, Use>(StringComparer.Ordinal);
+        var names = Names(draft, uses);
         if (names.Length == 0) return;
         TextureCache.Open();
+        PaddedImages.Trim();
         long memory = (long)SystemInfo.systemMemorySize << 20, graphics = (long)SystemInfo.graphicsMemorySize << 20;
         // 16 GB systems report a little less.
         bool large = memory > 12L << 30;
@@ -87,7 +93,7 @@ internal sealed class TexturePrefetch
             packing = Main.Settings.CompressTextures && SystemInfo.SupportsTextureFormat(TextureFormat.DXT5)
         };
         string directory = Path.GetDirectoryName(chart);
-        foreach (string name in names) batch.Enqueue(Path.Combine(directory, name));
+        foreach (string name in names) batch.Enqueue(Path.Combine(directory, name), uses[name]);
         batch.Run();
         // A gameplay load now keeps the main thread busy. Give the workers something to fill first.
         lock (batch.work)
@@ -96,42 +102,103 @@ internal sealed class TexturePrefetch
     }
 
     // In the order a load asks for them: background events, the level's own background, decorations, then swap images.
-    private static string[] Names(ChartDraft draft)
+    private static string[] Names(ChartDraft draft, System.Collections.Concurrent.ConcurrentDictionary<string, Use> uses)
     {
         // Speculation is restricted to plain local names. A miss only costs a stock decode.
         // The first row that names a file gives its place.
         var names = new System.Collections.Concurrent.ConcurrentDictionary<string, long>(StringComparer.Ordinal);
-        void Add(string name, long place) => names.AddOrUpdate(name, place, (_, old) => Math.Min(old, place));
-        void Scan(long first, List<ActionRef> rows, byte[] field, LevelEventType only = LevelEventType.None) => System.Threading.Tasks.Parallel.For(0, (rows.Count + 1023) / 1024, part =>
+        // Tags of repeated decorations and of particles.
+        var special = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>(StringComparer.Ordinal);
+        void Add(string name, long place, Use use)
+        {
+            names.AddOrUpdate(name, place, (_, old) => Math.Min(old, place));
+            uses.AddOrUpdate(name, use, (_, old) => old | use);
+        }
+        void Scan(long first, List<ActionRef> rows, byte[] field, Func<ActionRef, byte[], Use> use, LevelEventType only = LevelEventType.None) => System.Threading.Tasks.Parallel.For(0, (rows.Count + 1023) / 1024, part =>
         {
             for (int i = part * 1024, last = Math.Min(rows.Count, i + 1024); i < last; i++)
             {
                 var row = rows[i];
                 if (row.Length > 8192 || row.Length == 0 || only != LevelEventType.None && row.TypeId != (int)only) continue;
                 var bytes = draft.Source(row);
-                int p = bytes.AsSpan().IndexOf(field);
-                if (p < 0) continue;
-                p = Array.IndexOf(bytes, (byte)'"', p + field.Length);
-                if (p < 0) continue;
-                int end = Array.IndexOf(bytes, (byte)'"', ++p);
-                if (end <= p || end - p > 255) continue;
-                string name = System.Text.Encoding.UTF8.GetString(bytes, p, end - p);
-                if (Local(name)) Add(name, first + i);
+                string name = Text(bytes, field);
+                if (Local(name)) Add(name, first + i, use(row, bytes));
             }
         });
+        Use Decoration(ActionRef row, byte[] bytes)
+        {
+            if (row.TypeId == (int)LevelEventType.AddDecoration && Single(bytes)) return Use.Own;
+            foreach (string tag in Tags(bytes)) special.TryAdd(tag, true);
+            return Use.Other;
+        }
+        Use Move(ActionRef row, byte[] bytes)
+        {
+            if (!special.IsEmpty)
+                foreach (string tag in Tags(bytes)) if (special.ContainsKey(tag)) return Use.Other;
+            return Use.Swap;
+        }
         if (draft.SettingsSource is { } settings && settings.AsSpan().IndexOf(BackgroundKey) is >= 0 and var key &&
             Array.IndexOf(settings, (byte)'"', key + BackgroundKey.Length) is > 0 and var open &&
             Array.IndexOf(settings, (byte)'"', open + 1) is var close && close > open && close - open <= 256)
         {
             string background = System.Text.Encoding.UTF8.GetString(settings, open + 1, close - open - 1);
-            if (Local(background)) Add(background, -1);
+            if (Local(background)) Add(background, -1, Use.Other);
         }
-        Scan(-1L << 32, draft.Actions, BackgroundKey, LevelEventType.CustomBackground);
-        Scan(0, draft.Decorations, ImageKey);
-        Scan(1L << 32, draft.Actions, ImageKey, LevelEventType.MoveDecorations);
+        Scan(-1L << 32, draft.Actions, BackgroundKey, (_, _) => Use.Other, LevelEventType.CustomBackground);
+        Scan(0, draft.Decorations, ImageKey, Decoration);
+        // Charts of version 8 and older keep them among the actions.
+        Scan(0, draft.Actions, ImageKey, Decoration, LevelEventType.AddDecoration);
+        Scan(1L << 32, draft.Actions, ImageKey, Move, LevelEventType.MoveDecorations);
         var ordered = names.ToArray();
         Array.Sort(ordered, (a, b) => a.Value.CompareTo(b.Value));
         return Array.ConvertAll(ordered, pair => pair.Key);
+    }
+
+    // The text of a field, or null.
+    private static string Text(byte[] bytes, byte[] field)
+    {
+        int p = bytes.AsSpan().IndexOf(field);
+        if (p < 0) return null;
+        p = Array.IndexOf(bytes, (byte)'"', p + field.Length);
+        if (p < 0) return null;
+        int end = Array.IndexOf(bytes, (byte)'"', ++p);
+        return end <= p || end - p > 255 ? null : System.Text.Encoding.UTF8.GetString(bytes, p, end - p);
+    }
+
+    // An event without a tag moves the decorations without one.
+    private static string[] Tags(byte[] bytes) =>
+        Text(bytes, TagKey)?.Split(' ', StringSplitOptions.RemoveEmptyEntries) is { Length: > 0 } tags ? tags : Untagged;
+
+    // Shows its image once. A field in any other spelling counts as repeated.
+    private static bool Single(byte[] bytes)
+    {
+        int p = bytes.AsSpan().IndexOf(TileKey);
+        if (p < 0) return true;
+        p += TileKey.Length;
+        return Next(':') && Next('[') && One() && Next(',') && One() && Next(']');
+
+        bool Next(char c)
+        {
+            while (p < bytes.Length && bytes[p] is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n') p++;
+            return p < bytes.Length && bytes[p++] == c;
+        }
+
+        // 1 or 1.0. After any other number the next mark is missing.
+        bool One()
+        {
+            if (!Next('1')) return false;
+            if (p < bytes.Length && bytes[p] == '.') do p++; while (p < bytes.Length && bytes[p] == '0');
+            return true;
+        }
+    }
+
+    // Whether a chart has at least this many decorations.
+    internal static bool Enough(ChartDraft draft, int least)
+    {
+        int found = draft.Decorations.Count;
+        for (int i = 0; found < least && i < draft.Actions.Count; i++)
+            if (draft.Actions[i].TypeId == (int)LevelEventType.AddDecoration) found++;
+        return found >= least;
     }
 
     private static readonly System.Reflection.MethodInfo loadTexture = AccessTools.DeclaredMethod(typeof(TextureManager), "LoadTexture",
@@ -170,14 +237,17 @@ internal sealed class TexturePrefetch
 
     private static readonly byte[] ImageKey = System.Text.Encoding.ASCII.GetBytes("\"decorationImage\"");
     private static readonly byte[] BackgroundKey = System.Text.Encoding.ASCII.GetBytes("\"bgImage\"");
+    private static readonly byte[] TagKey = System.Text.Encoding.ASCII.GetBytes("\"tag\"");
+    private static readonly byte[] TileKey = System.Text.Encoding.ASCII.GetBytes("\"tile\"");
+    private static readonly string[] Untagged = { "NO TAG" };
     private static readonly char[] Separators = { '\\', '/', ':', '\0' };
 
-    internal void Enqueue(string path)
+    internal void Enqueue(string path, Use use = Use.Other)
     {
         if (images.ContainsKey(path)) return;
         if (queued >= Ordinary) limit = bound;
         if (queued >= most) return;
-        var image = new Image { Path = path, Owner = this, Order = queued++ };
+        var image = new Image { Path = path, Owner = this, Order = queued++, Use = use };
         images.Add(path, image);
         lock (work)
         {
@@ -286,6 +356,7 @@ internal sealed class TexturePrefetch
     private void Fail(Image image)
     {
         image.Step = Step.Stock;
+        image.Padded = false;
         stock.Add(image);
     }
 
@@ -319,7 +390,7 @@ internal sealed class TexturePrefetch
         {
             var image = sized[i];
             bool known = verified.TryGetValue(image.Profile, out var sample);
-            if (Math.Max(image.Width, image.Height) > maxSide ||
+            if (Math.Max(image.Wide, image.High) > maxSide ||
                 image.Cached == null && (sample.Known && !sample.Valid || image.Alpha && sample.Image.Format == TextureFormat.RGB24))
             {
                 lock (work) Fail(image);
@@ -362,8 +433,11 @@ internal sealed class TexturePrefetch
         foreach (var image in sized) total += image.Size;
         foreach (var image in sized)
         {
-            // Whole blocks only: Direct3D 11 takes no other sides.
-            bool fits = packing && image.Known && image.Size >= CacheWriter.Smallest && (image.Width | image.Height) % 4 == 0;
+            // A later pass must not judge an image by the size of the form it has now.
+            if (image.Arranged) continue;
+            image.Arranged = true;
+            bool fits = packing && image.Known && image.Size >= CacheWriter.Smallest && image.Packable;
+            image.Padded = fits && !image.Whole;
             if (fits) image.Cached = image.PackedEntry;
             image.Packed = fits && image.Cached == null;
             if (image.Cached == null) continue;
@@ -384,7 +458,7 @@ internal sealed class TexturePrefetch
             else verified.Add(image.Profile, new Sample { Image = image, Known = true });
         }
         // Largest first keeps the workers evenly busy. With too little room for everything, the next request matters more.
-        foreach (var pair in verified) pair.Value.Image.Packed = false;
+        foreach (var pair in verified) pair.Value.Image.Packed = pair.Value.Image.Padded = false;
         ordered = total > limit;
         if (ordered) sized.Sort((a, b) => a.Order.CompareTo(b.Order));
     }
@@ -414,7 +488,7 @@ internal sealed class TexturePrefetch
     private static unsafe IntPtr Create(Image image)
     {
         // Uninitialized and not uploaded: the workers touch the memory first.
-        image.Texture = new Texture2D(image.Width, image.Height, image.Format, 1, false, true);
+        image.Texture = new Texture2D(image.Wide, image.High, image.Format, 1, false, true);
         var raw = image.Texture.GetRawTextureData<byte>();
         return raw.Length == image.Size ? (IntPtr)NativeArrayUnsafeUtility.GetUnsafePtr(raw) : IntPtr.Zero;
     }
@@ -526,6 +600,16 @@ internal sealed class TexturePrefetch
         return true;
     }
 
+    private static bool sprite;
+
+    // LoadTexture for an image that a sprite shows. Only a sprite can leave out the extra texels of a padded texture.
+    internal static Texture2D LoadSprite(string path, out LoadResult status, int maxSide)
+    {
+        sprite = true;
+        try { return TextureManager.LoadTexture(path, out status, maxSide); }
+        finally { sprite = false; }
+    }
+
     // Null leaves the request to the game. The caller owns the result.
     internal Image Take(string path)
     {
@@ -560,11 +644,12 @@ internal sealed class TexturePrefetch
         var image = batch.Take(filePath);
         if (image == null) return true;
         var file = new FileInfo(filePath);
-        if (!image.Texture || !file.Exists || file.Length != image.Length || file.LastWriteTimeUtc.Ticks != image.Time)
+        if (!image.Texture || !file.Exists || file.Length != image.Length || file.LastWriteTimeUtc.Ticks != image.Time || image.Padded && !sprite)
         {
             image.Dispose();
             return true;
         }
+        if (image.Padded) PaddedImages.Add(image.Texture, image.Width, image.Height, filePath);
         status = LoadResult.Successful;
         __result = image.Texture;
         return false;
@@ -601,8 +686,18 @@ internal sealed class TexturePrefetch
         internal int Load;
         internal Texture2D Texture;
         internal TextureCache.Entry Cached, PackedEntry;
-        // The header was read, so the file can be decoded here. Packed: decode, then encode as BC3.
-        internal bool Known, Packed;
+        // The header was read, so the file can be decoded here. Packed: decode, then encode as BC3. Padded: the texture is larger
+        // than the image, see PaddedImages.
+        internal bool Known, Packed, Padded;
+        // Its form is chosen.
+        internal bool Arranged;
+        internal Use Use;
+        internal bool Whole => (Width | Height) % 4 == 0;
+        internal bool Paddable => Use != Use.None && (Use & Use.Other) == 0;
+        // Direct3D 11 takes whole blocks only. Very narrow images stay as they are.
+        internal bool Packable => Whole || Paddable && Math.Min(Width, Height) >= 16;
+        // The game clamps the texture of a decoration's own image. One that only MoveDecorations shows stays repeating.
+        internal bool Repeats => Use == Use.Swap;
         // The format to decode to before encoding.
         internal TextureFormat Source = TextureFormat.RGBA32;
         internal Step Step;
@@ -621,9 +716,14 @@ internal sealed class TexturePrefetch
         internal bool Alpha => (Profile & 12) == 0;
         internal bool Deep => (Profile & 64) != 0;
         internal int Blocks => Cached?.Sizes.Length ?? 1;
-        internal int Size => Width * Height * PixelSize(Format);
+        // The sides of the texture.
+        internal int Wide => Padded ? PaddedImages.Side(Width, Repeats) : Width;
+        internal int High => Padded ? PaddedImages.Side(Height, Repeats) : Height;
+        internal int Size => Wide * High * PixelSize(Format);
         // Packing holds the decoded pixels as well.
-        internal int Room => Packed ? Width * Height * (1 + PixelSize(Source)) : Size;
+        internal int Room => Packed ? Wide * High * (1 + PixelSize(Source)) : Size;
+        // How the disk cache names this form of the image.
+        internal string Form => !Packed ? "" : !Padded ? TextureCache.Packed : Repeats ? TextureCache.Repeated : TextureCache.Clamped;
         internal static int PixelSize(TextureFormat format) => format switch { TextureFormat.DXT5 => 1, TextureFormat.RGB24 => 3, _ => 4 };
 
         internal bool Probe()
@@ -632,9 +732,15 @@ internal sealed class TexturePrefetch
             if (!file.Exists) return false;
             Length = file.Length;
             Time = file.LastWriteTimeUtc.Ticks;
-            Cached = TextureCache.Find(Path, Length, Time, false, false);
-            if (Owner is { packing: true }) PackedEntry = TextureCache.Find(Path, Length, Time, true, false);
+            Cached = TextureCache.Find(Path, Length, Time, "", false);
             Known = Read();
+            if (Owner is { packing: true } && Known && Packable)
+            {
+                (Packed, Padded) = (true, !Whole);
+                PackedEntry = TextureCache.Find(Path, Length, Time, Form, false);
+                if (PackedEntry != null && (PackedEntry.Width != Wide || PackedEntry.Height != High)) PackedEntry = null;
+                Packed = Padded = false;
+            }
             if (Cached == null) return Known;
             (Width, Height, Format) = (Cached.Width, Cached.Height, Cached.Format);
             return true;
@@ -788,11 +894,13 @@ internal sealed class TexturePrefetch
         {
             if (!Packed) return Decode(ref buffer);
             var plain = new Image { Path = Path, Length = Length, Width = Width, Height = Height, Profile = Profile, Format = Source };
-            plain.Pixels = Marshal.AllocHGlobal(plain.Size);
+            int step = PixelSize(Source);
+            plain.Pixels = Marshal.AllocHGlobal(Wide * High * step);
             try
             {
                 if (!plain.Decode(ref buffer)) return false;
-                BlockCodec.Encode(plain.Pixels, Width, PixelSize(Source), Pixels, 0, Height / 4);
+                if (Padded) PaddedImages.Spread(plain.Pixels, Width, Height, Wide, High, step, Repeats);
+                BlockCodec.Encode(plain.Pixels, Wide, step, Pixels, 0, High / 4);
                 return true;
             }
             finally { Marshal.FreeHGlobal(plain.Pixels); }

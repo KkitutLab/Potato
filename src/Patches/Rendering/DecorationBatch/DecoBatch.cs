@@ -89,6 +89,8 @@ internal static partial class DecoBatch
         internal Vector2 Size;
         internal Quad Local;
         internal Vector2 A, B, C, D;
+        // The part of the texture that the image covers. See PaddedImages.
+        internal Vector2 Extent = Vector2.one;
         internal bool Alternate;
         internal OpaqueParts Opaque;
     }
@@ -101,8 +103,10 @@ internal static partial class DecoBatch
         if (shapes.TryGetValue(sprite, out var result)) return result;
         if (!sprite || sprite.packed || sprite.pixelsPerUnit != 100 || !sprite.texture) return null;
         var t = sprite.texture;
-        if (!sprite.rect.Equals(new Rect(0, 0, t.width, t.height)) ||
-            !sprite.pivot.Equals(new Vector2(t.width * .5f, t.height * .5f))) return null;
+        int width = PaddedImages.Width(t), height = PaddedImages.Height(t);
+        var extent = new Vector2(width / (float)t.width, height / (float)t.height);
+        if (!sprite.rect.Equals(new Rect(0, 0, width, height)) ||
+            !sprite.pivot.Equals(new Vector2(width * .5f, height * .5f))) return null;
         var p = sprite.vertices;
         var uv = sprite.uv;
         var triangles = sprite.triangles;
@@ -112,9 +116,9 @@ internal static partial class DecoBatch
         int mask = 0;
         for (int i = 0; i < 4; i++)
         {
-            float x = Mathf.Round(uv[i].x), y = Mathf.Round(uv[i].y);
+            float x = Mathf.Round(uv[i].x / extent.x), y = Mathf.Round(uv[i].y / extent.y);
             if (x is not (0 or 1) || y is not (0 or 1) ||
-                Mathf.Abs(uv[i].x - x) > .000001f || Mathf.Abs(uv[i].y - y) > .000001f) return null;
+                Mathf.Abs(uv[i].x - x * extent.x) > .000001f || Mathf.Abs(uv[i].y - y * extent.y) > .000001f) return null;
             if (x == 0)
             {
                 if (y == 0) { local.A = p[i]; result.A = uv[i]; mask |= 1; }
@@ -141,7 +145,8 @@ internal static partial class DecoBatch
         result.Alternate = shared == 10;
         result.Texture = t;
         result.Local = local;
-        result.Size = new(t.width / 100f, t.height / 100f);
+        result.Extent = extent;
+        result.Size = new(width / 100f, height / 100f);
         return shapes[sprite] = result;
     }
 
@@ -152,7 +157,9 @@ internal static partial class DecoBatch
             state.Multiplier.x == 0 || state.Multiplier.y == 0 ||
             state.TextureScale.x == 0 || state.TextureScale.y == 0 ||
             !MeshChunkBuilder.Finite(state.Tile) || !MeshChunkBuilder.Finite(state.Color) ||
-            !MeshChunkBuilder.Finite(state.Opacity) || Image(state.Sprite) == null) return false;
+            !MeshChunkBuilder.Finite(state.Opacity) || Image(state.Sprite) is not { } image ||
+            // Repeating would show the extra texels. The game's own renderer gets another copy of the image.
+            !image.Extent.Equals(Vector2.one) && !state.Tile.Equals(Vector2.one)) return false;
         if (state.Legacy)
         {
             var shader = scrDecorationManager.tileShader;

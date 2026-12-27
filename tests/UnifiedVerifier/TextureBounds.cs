@@ -149,7 +149,7 @@ internal static class TextureBounds
                 "{\"floor\":3,\"eventType\":\"CustomBackground\",\"bgImage\":\"a.png\"}],\"decorations\":[" +
                 string.Join(",", new[] { "c", "b", "a", "c" }.Select(name => $"{{\"eventType\":\"AddDecoration\",\"decorationImage\":\"{name}.png\"}}")) + "]}");
             using var draft = StreamingChartLoader.Scan(path, CancellationToken.None);
-            var names = (string[])Call(null, "Names", draft);
+            var names = (string[])Call(null, "Names", draft, new System.Collections.Concurrent.ConcurrentDictionary<string, TexturePrefetch.Use>());
             Require(names.SequenceEqual(new[] { "second.png", "a.png", "level.png", "c.png", "b.png", "swap.png" }), "order " + string.Join(" ", names));
         }
         finally { File.Delete(path); }

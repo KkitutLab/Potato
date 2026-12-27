@@ -335,9 +335,9 @@ internal static partial class DecoBatch
                 }
                 if (image.Opaque.Rects.Length == 0) continue;
                 int added = 0;
-                foreach (var rect in image.Opaque.Rects) added += Cover(quads[c.Id], rect, false);
+                foreach (var rect in image.Opaque.Rects) added += Cover(quads[c.Id], image.Extent, rect, false);
                 if ((float)added / covered.Length * below < Gain) continue;
-                foreach (var rect in image.Opaque.Rects) Cover(quads[c.Id], rect, true);
+                foreach (var rect in image.Opaque.Rects) Cover(quads[c.Id], image.Extent, rect, true);
                 chosen[chosenCount++] = (c.Id, image);
             }
         }
@@ -355,20 +355,20 @@ internal static partial class DecoBatch
         }
 
         // Grid cells with their centre inside one opaque part that no chosen row covers yet.
-        private int Cover(in Quad q, in RectInt rect, bool mark)
+        private int Cover(in Quad q, Vector2 extent, in RectInt rect, bool mark)
         {
             float ax = screen.m00 * q.A.x + screen.m01 * q.A.y + screen.m03, ay = screen.m10 * q.A.x + screen.m11 * q.A.y + screen.m13;
             float ux = screen.m00 * (q.D.x - q.A.x) + screen.m01 * (q.D.y - q.A.y), uy = screen.m10 * (q.D.x - q.A.x) + screen.m11 * (q.D.y - q.A.y);
             float vx = screen.m00 * (q.B.x - q.A.x) + screen.m01 * (q.B.y - q.A.y), vy = screen.m10 * (q.B.x - q.A.x) + screen.m11 * (q.B.y - q.A.y);
             float det = ux * vy - uy * vx;
             if (det == 0) return 0;
-            float scale = OpaqueCells / det;
+            float scaleU = OpaqueCells * extent.x / det, scaleV = OpaqueCells * extent.y / det;
             int n = 0;
             for (int i = 0; i < covered.Length; i++)
             {
                 if (covered[i]) continue;
                 float x = (i % GridX + .5f) * (2f / GridX) - 1 - ax, y = (i / GridX + .5f) * (2f / GridY) - 1 - ay;
-                float u = (x * vy - y * vx) * scale, v = (y * ux - x * uy) * scale;
+                float u = (x * vy - y * vx) * scaleU, v = (y * ux - x * uy) * scaleV;
                 if (!(u >= rect.xMin && u < rect.xMax && v >= rect.yMin && v < rect.yMax)) continue;
                 n++;
                 if (mark) covered[i] = true;
@@ -388,10 +388,12 @@ internal static partial class DecoBatch
             // Two pixels inside, for the samples of one pixel and the rounding of both quads.
             float insetU = 2 * v / area, insetV = 2 * u / area;
             float z = (1 - 2 * OccluderDepth(ranks[location[id].Page - 1]) - screen.m23) / screen.m22;
+            float cellsU = OpaqueCells * image.Extent.x, cellsV = OpaqueCells * image.Extent.y;
             foreach (var rect in image.Opaque.Rects)
             {
-                float u0 = rect.xMin / (float)OpaqueCells + insetU, u1 = rect.xMax / (float)OpaqueCells - insetU;
-                float v0 = rect.yMin / (float)OpaqueCells + insetV, v1 = rect.yMax / (float)OpaqueCells - insetV;
+                // The last cells of a padded texture lie beyond the quad.
+                float u0 = rect.xMin / cellsU + insetU, u1 = Math.Min(rect.xMax / cellsU, 1) - insetU;
+                float v0 = rect.yMin / cellsV + insetV, v1 = Math.Min(rect.yMax / cellsV, 1) - insetV;
                 if (!(u0 < u1 && v0 < v1)) continue;
                 corners[cornerCount++] = new Vector3(q.A.x + ux * u0 + vx * v0, q.A.y + uy * u0 + vy * v0, z);
                 corners[cornerCount++] = new Vector3(q.A.x + ux * u0 + vx * v1, q.A.y + uy * u0 + vy * v1, z);
