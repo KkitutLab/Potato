@@ -24,6 +24,10 @@ static partial class Program
     static extern void mono_add_internal_call(string name, Flag callback);
     delegate int Flag();
     static readonly Flag False = () => 0;
+    [DllImport("__Internal")]
+    static extern void mono_add_internal_call(string name, Marker callback);
+    delegate IntPtr Marker(IntPtr name, ushort category, ushort flags, int metadata);
+    static readonly Marker ZeroMarker = (_, _, _, _) => IntPtr.Zero;
 
     static void Require(bool ok, string message)
     {
@@ -45,6 +49,7 @@ static partial class Program
         mono_add_internal_call("UnityEngine.Texture2D::get_isReadable_Injected", Readable);
         mono_add_internal_call("UnityEngine.Texture::GetDataWidth_Injected", Dimension);
         mono_add_internal_call("UnityEngine.Texture::GetDataHeight_Injected", Dimension);
+        mono_add_internal_call("Unity.Profiling.LowLevel.Unsafe.ProfilerUnsafeUtility::CreateMarker_Injected", ZeroMarker);
         if (args.Contains("png"))
         {
             VirtualFixture.PngChecks();

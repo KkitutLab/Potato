@@ -124,6 +124,7 @@ public sealed class FastJsonAndDecodeModule : IPotatoModule
         harmony.Patch(AccessTools.DeclaredMethod(manager, "GetOrAddSprite",
             new[] { typeof(string), typeof(string), status }), transpiler: Hook(nameof(Probe)));
         PaddedImages.Patch(harmony);
+        LigatureRecords.Patch(harmony);
         harmony.Patch(AccessTools.DeclaredMethod(manager, "MarkAllUnused", Type.EmptyTypes), prefix: Hook(nameof(Invalidate)));
         harmony.Patch(AccessTools.DeclaredMethod(manager, "Unload", new[] { typeof(bool) }), prefix: Hook(nameof(Invalidate)));
         harmony.Patch(AccessTools.DeclaredMethod(typeof(scnGame), "ReloadAssets", new[] { typeof(bool), typeof(bool) }),
@@ -401,7 +402,7 @@ public sealed class FastJsonAndDecodeModule : IPotatoModule
     [ThreadStatic] private static int depth;
     [ThreadStatic] private static Dictionary<(TextureManager, string, bool), (string path, int size, bool internalAsset, DateTime time, object asset)> stamps;
 
-    private static void Invalidate() => stamps?.Clear();
+    private static void Invalidate() { stamps?.Clear(); LigatureRecords.Prune(); }
     // Nested loads and forced reloads both start a fresh probe window.
     private static void BeginLoad() { depth++; Invalidate(); }
     private static void EndLoad() { depth--; Invalidate(); }
