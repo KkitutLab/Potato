@@ -170,7 +170,7 @@ internal static class TextureBounds
         Set(batch, "limit", limit);
         Set(batch, "added", true);
         var images = sizes.Select((size, i) => new Image { Path = i.ToString(), Owner = batch, Order = i, Step = Step.Sized,
-            Width = size / 4, Height = 1, Cached = new TextureCache.Entry() }).ToArray();
+            Width = size / 4, Height = 1, Cached = new TextureCache.Entry { Width = size / 4, Height = 1 } }).ToArray();
         foreach (var image in images) Get<Dictionary<string, Image>>(batch, "images").Add(image.Path, image);
         // Probes finish in any order.
         Get<List<Image>>(batch, "sized").AddRange(Enumerable.Reverse(images));

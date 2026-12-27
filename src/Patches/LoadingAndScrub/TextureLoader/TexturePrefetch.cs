@@ -362,12 +362,13 @@ internal sealed class TexturePrefetch
         foreach (var image in sized) total += image.Size;
         foreach (var image in sized)
         {
-            // Whole blocks only: Direct3D 11 takes no other sides.
-            bool fits = packing && image.Known && image.Size >= CacheWriter.Smallest && (image.Width | image.Height) % 4 == 0;
+            // Direct3D 11 requires 4-aligned BC3 blocks; large non-4-aligned images are resized to the nearest multiple of 4.
+            bool fits = packing && image.Known && image.Size >= CacheWriter.Smallest &&
+                BlockCodec.CanPack(image.Width, image.Height, maxSide);
             if (fits) image.Cached = image.PackedEntry;
             image.Packed = fits && image.Cached == null;
             if (image.Cached == null) continue;
-            image.Format = image.Cached.Format;
+            (image.Width, image.Height, image.Format) = (image.Cached.Width, image.Cached.Height, image.Cached.Format);
             TextureCache.Keep(image.Cached);
         }
         for (int i = sized.Count - 1; i >= 0; i--)
@@ -385,6 +386,14 @@ internal sealed class TexturePrefetch
         }
         // Largest first keeps the workers evenly busy. With too little room for everything, the next request matters more.
         foreach (var pair in verified) pair.Value.Image.Packed = false;
+        foreach (var image in sized)
+            if (image.Packed && (image.Width | image.Height) % 4 != 0)
+            {
+                image.SourceWidth = image.Width;
+                image.SourceHeight = image.Height;
+                image.Width = BlockCodec.Align4(image.Width);
+                image.Height = BlockCodec.Align4(image.Height);
+            }
         ordered = total > limit;
         if (ordered) sized.Sort((a, b) => a.Order.CompareTo(b.Order));
     }
@@ -521,7 +530,7 @@ internal sealed class TexturePrefetch
         if (image.Texture)
         {
             image.Step = Step.Ready;
-            held += image.Held = 4L * image.Texture.width * image.Texture.height;
+            held += image.Held = (long)Image.PixelSize(image.Texture.format) * image.Texture.width * image.Texture.height;
         }
         return true;
     }
@@ -589,8 +598,71 @@ internal sealed class TexturePrefetch
     private static bool Decoded(Texture2D texture, byte[] bytes, string path, int maxSide)
     {
         bool loaded = texture.LoadImage(bytes);
-        if (loaded && current != null && maxSide == -1 && !string.IsNullOrEmpty(path)) CacheWriter.Add(texture, path, bytes.Length);
-        return loaded;
+        if (!loaded || maxSide != -1 || string.IsNullOrEmpty(path)) return loaded;
+        if (Main.Settings.CompressTextures && SystemInfo.SupportsTextureFormat(TextureFormat.DXT5))
+            TryPackStock(texture);
+        if (current != null) CacheWriter.Add(texture, path, bytes.Length);
+        return true;
+    }
+
+    internal static unsafe bool TryPackStock(Texture2D texture)
+    {
+        if (!texture || !texture.isReadable || texture.mipmapCount != 1) return false;
+        int w = texture.width, h = texture.height;
+        var format = texture.format;
+        if (!BlockCodec.CanPack(w, h, SystemInfo.maxTextureSize) ||
+            format is not (TextureFormat.ARGB32 or TextureFormat.RGBA32 or TextureFormat.RGB24))
+            return false;
+        int step = Image.PixelSize(format);
+        long rawBytes = (long)w * h * step;
+        if (rawBytes < CacheWriter.Smallest) return false;
+        var raw = texture.GetRawTextureData<byte>();
+        if (raw.Length != rawBytes) return false;
+        int dstW = (w | h) % 4 == 0 ? w : BlockCodec.Align4(w);
+        int dstH = (w | h) % 4 == 0 ? h : BlockCodec.Align4(h);
+        int blockSize = dstW * dstH;
+        IntPtr src = Marshal.AllocHGlobal((IntPtr)rawBytes);
+        IntPtr aligned = IntPtr.Zero;
+        IntPtr dst = Marshal.AllocHGlobal(blockSize);
+        try
+        {
+            Buffer.MemoryCopy(NativeArrayUnsafeUtility.GetUnsafeReadOnlyPtr(raw), (void*)src, rawBytes, rawBytes);
+            if (format == TextureFormat.ARGB32)
+            {
+                uint* p = (uint*)src;
+                for (int i = 0, count = w * h; i < count; i++) p[i] = Swap(p[i]);
+            }
+            IntPtr encodeFrom = src;
+            if (dstW != w || dstH != h)
+            {
+                aligned = Marshal.AllocHGlobal((IntPtr)((long)dstW * dstH * step));
+                BlockCodec.Resize(src, w, h, step, aligned, dstW, dstH, parallel: true);
+                encodeFrom = aligned;
+            }
+            int rows = dstH / 4;
+            if (rows >= 128)
+            {
+                const int strip = 32;
+                int chunks = (rows + strip - 1) / strip;
+                System.Threading.Tasks.Parallel.For(0, chunks, c =>
+                {
+                    int first = c * strip;
+                    BlockCodec.Encode(encodeFrom, dstW, step, dst, first, Math.Min(rows, first + strip));
+                });
+            }
+            else BlockCodec.Encode(encodeFrom, dstW, step, dst, 0, rows);
+            if (!texture.Reinitialize(dstW, dstH, TextureFormat.DXT5, false)) return false;
+            var packed = texture.GetRawTextureData<byte>();
+            if (packed.Length != blockSize) return false;
+            Buffer.MemoryCopy((void*)dst, NativeArrayUnsafeUtility.GetUnsafePtr(packed), blockSize, blockSize);
+            return true;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(dst);
+            if (aligned != IntPtr.Zero) Marshal.FreeHGlobal(aligned);
+            Marshal.FreeHGlobal(src);
+        }
     }
 
     internal sealed class Image : IDisposable
@@ -608,7 +680,7 @@ internal sealed class TexturePrefetch
         internal Step Step;
         internal bool Failed, Dropped;
         internal long Length, Time, Held;
-        internal int Width, Height, Profile, Next, Finished, Order;
+        internal int Width, Height, SourceWidth, SourceHeight, Profile, Next, Finished, Order;
         internal TextureFormat Format = TextureFormat.RGBA32;
         internal IntPtr Pixels;
         private byte[] Bytes;
@@ -620,10 +692,14 @@ internal sealed class TexturePrefetch
         private bool Indexed => (Profile & 256) != 0;
         internal bool Alpha => (Profile & 12) == 0;
         internal bool Deep => (Profile & 64) != 0;
+        internal int DecodeWidth => SourceWidth != 0 ? SourceWidth : Width;
+        internal int DecodeHeight => SourceHeight != 0 ? SourceHeight : Height;
+        internal bool Resized => SourceWidth != 0 && (SourceWidth != Width || SourceHeight != Height);
         internal int Blocks => Cached?.Sizes.Length ?? 1;
         internal int Size => Width * Height * PixelSize(Format);
-        // Packing holds the decoded pixels as well.
-        internal int Room => Packed ? Width * Height * (1 + PixelSize(Source)) : Size;
+        // Packing holds the decoded pixels as well (plus the aligned buffer when resizing).
+        internal long Room => Packed ? (long)Size + (long)DecodeWidth * DecodeHeight * PixelSize(Source) +
+            (Resized ? (long)Width * Height * PixelSize(Source) : 0) : Size;
         internal static int PixelSize(TextureFormat format) => format switch { TextureFormat.DXT5 => 1, TextureFormat.RGB24 => 3, _ => 4 };
 
         internal bool Probe()
@@ -635,6 +711,16 @@ internal sealed class TexturePrefetch
             Cached = TextureCache.Find(Path, Length, Time, false, false);
             if (Owner is { packing: true }) PackedEntry = TextureCache.Find(Path, Length, Time, true, false);
             Known = Read();
+            if (Owner is { packing: true } && !Known)
+            {
+                if (PackedEntry != null) Cached = PackedEntry;
+                else if (Cached != null && BlockCodec.CanPack(Cached.Width, Cached.Height, Owner.maxSide) &&
+                    (long)Cached.Width * Cached.Height * PixelSize(Cached.Format) >= CacheWriter.Smallest)
+                {
+                    Cached = null;
+                    return false;
+                }
+            }
             if (Cached == null) return Known;
             (Width, Height, Format) = (Cached.Width, Cached.Height, Cached.Format);
             return true;
@@ -652,7 +738,8 @@ internal sealed class TexturePrefetch
 
         private bool Header(byte[] b, Stream input)
         {
-            if (Big(b, 0) == unchecked((int)0xffd8ffe0) && Big(b, 6) == 0x4a464946)
+            if (Big(b, 0) == unchecked((int)0xffd8ffe0) && Big(b, 6) == 0x4a464946 ||
+                Big(b, 0) == unchecked((int)0xffd8ffe1) && Big(b, 6) == 0x45786966)
             {
                 Profile = 4;
                 Format = TextureFormat.RGB24;
@@ -787,15 +874,28 @@ internal sealed class TexturePrefetch
         internal bool Fill(ref byte[] buffer)
         {
             if (!Packed) return Decode(ref buffer);
-            var plain = new Image { Path = Path, Length = Length, Width = Width, Height = Height, Profile = Profile, Format = Source };
+            int sw = DecodeWidth, sh = DecodeHeight, step = PixelSize(Source);
+            var plain = new Image { Path = Path, Length = Length, Width = sw, Height = sh, Profile = Profile, Format = Source };
             plain.Pixels = Marshal.AllocHGlobal(plain.Size);
+            IntPtr aligned = IntPtr.Zero;
             try
             {
                 if (!plain.Decode(ref buffer)) return false;
-                BlockCodec.Encode(plain.Pixels, Width, PixelSize(Source), Pixels, 0, Height / 4);
+                IntPtr encodeFrom = plain.Pixels;
+                if (sw != Width || sh != Height)
+                {
+                    aligned = Marshal.AllocHGlobal((IntPtr)((long)Width * Height * step));
+                    BlockCodec.Resize(plain.Pixels, sw, sh, step, aligned, Width, Height);
+                    encodeFrom = aligned;
+                }
+                BlockCodec.Encode(encodeFrom, Width, step, Pixels, 0, Height / 4);
                 return true;
             }
-            finally { Marshal.FreeHGlobal(plain.Pixels); }
+            finally
+            {
+                if (aligned != IntPtr.Zero) Marshal.FreeHGlobal(aligned);
+                Marshal.FreeHGlobal(plain.Pixels);
+            }
         }
 
         internal unsafe bool Decode(ref byte[] buffer)

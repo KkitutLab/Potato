@@ -546,15 +546,21 @@ internal sealed partial class VirtualFloorStore
     }
 
     // Before the song starts, dspTimeSong is stale or zero. Hold the seek state, as scrVfxPlus.Update does.
-    internal double VisualTime(double song, bool started) => double.IsNegativeInfinity(scrubTime) ? song :
-        started ? Math.Max(song, scrubTime) : scrubTime;
+    // Once playing, scrConductor's dspTime extrapolation can snap back when AudioSettings.dspTime updates;
+    // vanilla events and tweens never rewind without a Seek, so hold the attempt's high-water mark.
+    internal double VisualTime(double song, bool started)
+    {
+        if (double.IsNegativeInfinity(scrubTime)) return song;
+        if (!started) return scrubTime;
+        double floor = frames.Count != 0 ? Math.Max(scrubTime, frames[frames.Count - 1].Song) : scrubTime;
+        return Math.Max(song, floor);
+    }
 
     internal void SetFrame(double songTime, float unityTime, float tweenTime, float pitch,
         float calibration, float volume, int currentId, bool paused)
     {
         FrameVersion++;
-        if (frames.Count == 0 && !paused || songTime < frameSong || calibration != this.calibration || pitch != framePitch ||
-            frames.Count > 0 && songTime == frames[frames.Count - 1].Song && songTime != scrubTime && tweenTime - clockOrigin != this.tweenTime)
+        if (frames.Count == 0 && !paused || songTime < frameSong || calibration != this.calibration || pitch != framePitch)
             Revision++;
         frameSong = songTime;
         this.unityTime = unityTime;
@@ -569,17 +575,18 @@ internal sealed partial class VirtualFloorStore
         if (!paused)
         {
             var f = new Frame { Song = songTime, Unity = unityTime, Clock = this.tweenTime, Volume = volume };
-            // The first frame anchors tweens created by Seek. Holding there must not move it.
+            // The first frame anchors tweens created by Seek, and later frames anchor animations that started there.
+            // Holding at the same song time (e.g. during a dspTime snap-back) must not shift those start clocks.
             if (frames.Count != 0 && songTime <= scrubTime) return;
-            if (frames.Count != 0 && frames[frames.Count - 1].Song == songTime) frames[frames.Count - 1] = f;
-            else if (frames.Count == 0 || frames[frames.Count - 1].Song < songTime) frames.Add(f);
+            if (frames.Count == 0 || frames[frames.Count - 1].Song < songTime) frames.Add(f);
         }
     }
 
-    private double Clock(double song)
+    private double Clock(double song) => song == frameSong && frames.Count != 0 ? tweenTime : StartClock(song);
+
+    private double StartClock(double song)
     {
         if (frames.Count == 0) return song / songPitch;
-        if (song == frameSong) return tweenTime;
         int lo = 0, hi = frames.Count;
         while (lo < hi)
         {
@@ -591,12 +598,12 @@ internal sealed partial class VirtualFloorStore
         return lo < frames.Count ? frames[lo].Clock : tweenTime + (song - frameSong) / (framePitch > 0 ? framePitch : songPitch);
     }
 
-    // A seek runs earlier work at its own fixed clock. Clock(scrubTime) stays live while the song is held there.
-    private double Past(double at) => at <= scrubTime ? scrubTime / songPitch : Clock(at);
+    // A seek runs earlier work at its own fixed clock. StartClock keeps already-reached thresholds anchored.
+    private double Past(double at) => at <= scrubTime ? scrubTime / songPitch : StartClock(at);
 
     private double AnimationStart(float threshold, ref float duration)
     {
-        if (threshold > scrubTime) return Clock(threshold);
+        if (threshold > scrubTime) return StartClock(threshold);
         if (scrubTime >= (double)threshold + duration || Approximately((float)scrubTime, threshold + duration)) duration = 0;
         return scrubTime / songPitch - (duration == 0 ? 0 : Math.Max(0, ((float)scrubTime - threshold) / songPitch - calibration));
     }

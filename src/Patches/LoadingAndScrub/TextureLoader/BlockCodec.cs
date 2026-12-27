@@ -6,6 +6,105 @@ namespace Potato;
 // each 4x4 block. Plain integer and float code, so all platforms get the same encoder.
 internal static unsafe class BlockCodec
 {
+    internal const int MinAlignSide = 256;
+
+    internal static int Align4(int side) => (side + 2) & ~3;
+
+    internal static bool CanPack(int width, int height, int maxSide)
+    {
+        if (width <= 0 || height <= 0 || width > maxSide || height > maxSide) return false;
+        if ((width | height) % 4 == 0) return true;
+        return Math.Min(width, height) >= MinAlignSide && Align4(width) <= maxSide && Align4(height) <= maxSide;
+    }
+
+    // Center-aligned bilinear resize for RGB24 (step=3) or RGBA32 (step=4). Premultiplies alpha on mixed edges to avoid dark halos.
+    internal static void Resize(IntPtr src, int srcW, int srcH, int step, IntPtr dst, int dstW, int dstH, bool parallel = false)
+    {
+        var x0 = new int[dstW];
+        var x1 = new int[dstW];
+        var tx = new int[dstW];
+        double scaleX = (double)srcW / dstW, scaleY = (double)srcH / dstH;
+        for (int x = 0; x < dstW; x++)
+        {
+            double u = (x + 0.5) * scaleX - 0.5;
+            int a = (int)Math.Floor(u);
+            if (a < 0) { x0[x] = x1[x] = 0; tx[x] = 0; }
+            else if (a >= srcW - 1) { x0[x] = x1[x] = srcW - 1; tx[x] = 0; }
+            else { x0[x] = a; x1[x] = a + 1; tx[x] = (int)Math.Round((u - a) * 256.0); }
+        }
+        int srcStride = srcW * step, dstStride = dstW * step;
+        void Row(int y)
+        {
+            double v = (y + 0.5) * scaleY - 0.5;
+            int y0 = (int)Math.Floor(v), y1, ty;
+            if (y0 < 0) { y0 = y1 = 0; ty = 0; }
+            else if (y0 >= srcH - 1) { y0 = y1 = srcH - 1; ty = 0; }
+            else { y1 = y0 + 1; ty = (int)Math.Round((v - y0) * 256.0); }
+            int iy = 256 - ty;
+            byte* row0 = (byte*)src + (long)y0 * srcStride;
+            byte* row1 = (byte*)src + (long)y1 * srcStride;
+            byte* outRow = (byte*)dst + (long)y * dstStride;
+            if (step == 4)
+            {
+                for (int x = 0; x < dstW; x++)
+                {
+                    int ox0 = x0[x] << 2, ox1 = x1[x] << 2;
+                    uint c00 = *(uint*)(row0 + ox0), c10 = *(uint*)(row0 + ox1);
+                    uint c01 = *(uint*)(row1 + ox0), c11 = *(uint*)(row1 + ox1);
+                    byte* o = outRow + (x << 2);
+                    if (c00 == c10 && c00 == c01 && c00 == c11) { *(uint*)o = c00; continue; }
+                    int fx = tx[x], ix = 256 - fx;
+                    int w00 = ix * iy, w10 = fx * iy, w01 = ix * ty, w11 = fx * ty;
+                    byte* p00 = row0 + ox0, p10 = row0 + ox1, p01 = row1 + ox0, p11 = row1 + ox1;
+                    int a00 = p00[3], a10 = p10[3], a01 = p01[3], a11 = p11[3];
+                    long aSum = (long)a00 * w00 + (long)a10 * w10 + (long)a01 * w01 + (long)a11 * w11;
+                    int outA = (int)((aSum + 32768) >> 16);
+                    if (outA == 0 || (a00 & a10 & a01 & a11) == 255)
+                    {
+                        o[0] = (byte)((p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11 + 32768) >> 16);
+                        o[1] = (byte)((p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11 + 32768) >> 16);
+                        o[2] = (byte)((p00[2] * w00 + p10[2] * w10 + p01[2] * w01 + p11[2] * w11 + 32768) >> 16);
+                        o[3] = (byte)outA;
+                    }
+                    else
+                    {
+                        long aw00 = (long)a00 * w00, aw10 = (long)a10 * w10, aw01 = (long)a01 * w01, aw11 = (long)a11 * w11;
+                        long half = aSum >> 1;
+                        o[0] = (byte)((p00[0] * aw00 + p10[0] * aw10 + p01[0] * aw01 + p11[0] * aw11 + half) / aSum);
+                        o[1] = (byte)((p00[1] * aw00 + p10[1] * aw10 + p01[1] * aw01 + p11[1] * aw11 + half) / aSum);
+                        o[2] = (byte)((p00[2] * aw00 + p10[2] * aw10 + p01[2] * aw01 + p11[2] * aw11 + half) / aSum);
+                        o[3] = (byte)outA;
+                    }
+                }
+            }
+            else
+            {
+                for (int x = 0; x < dstW; x++)
+                {
+                    int fx = tx[x], ix = 256 - fx;
+                    int w00 = ix * iy, w10 = fx * iy, w01 = ix * ty, w11 = fx * ty;
+                    byte* p00 = row0 + x0[x] * 3, p10 = row0 + x1[x] * 3;
+                    byte* p01 = row1 + x0[x] * 3, p11 = row1 + x1[x] * 3;
+                    byte* o = outRow + x * 3;
+                    o[0] = (byte)((p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11 + 32768) >> 16);
+                    o[1] = (byte)((p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11 + 32768) >> 16);
+                    o[2] = (byte)((p00[2] * w00 + p10[2] * w10 + p01[2] * w01 + p11[2] * w11 + 32768) >> 16);
+                }
+            }
+        }
+        if (parallel && dstH >= 512)
+        {
+            const int strip = 64;
+            int chunks = (dstH + strip - 1) / strip;
+            System.Threading.Tasks.Parallel.For(0, chunks, c =>
+            {
+                int first = c * strip, last = Math.Min(dstH, first + strip);
+                for (int y = first; y < last; y++) Row(y);
+            });
+        }
+        else for (int y = 0; y < dstH; y++) Row(y);
+    }
+
     // For every 8-bit value, the two 5 or 6-bit ends whose third step is nearest to it: first << 8 | second.
     private static readonly ushort[] five = Pairs(5), six = Pairs(6);
 

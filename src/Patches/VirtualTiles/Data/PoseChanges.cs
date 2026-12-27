@@ -112,7 +112,8 @@ internal sealed partial class VirtualFloorStore
             int mid = (lo + hi) / 2;
             if (frames[mid].Song < song) lo = mid + 1; else hi = mid;
         }
-        return lo < frames.Count && frames[lo].Song == song && frames[lo].Clock == clock;
+        return lo < frames.Count && frames[lo].Song == song && frames[lo].Clock <= clock &&
+            (lo + 1 == frames.Count || clock <= frames[lo + 1].Clock);
     }
 
     // False means every ID in the range must be evaluated.

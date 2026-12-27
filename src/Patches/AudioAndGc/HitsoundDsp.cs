@@ -10,6 +10,7 @@ internal sealed class HitsoundPcm
     internal readonly float[] Samples;
     internal readonly int Channels, Frames;
     internal readonly float Peak;
+    internal HitsoundSpectrum Spectrum; // Main thread, see HitsoundConvolver.
 
     internal HitsoundPcm(float[] raw, int channels, int frequency, int rate)
     {
@@ -64,6 +65,10 @@ internal sealed class HitsoundTimeline
     private bool unordered;
     private readonly Dictionary<HitsoundPcm, Run> recent = new();
     private Run last;
+    // Set when every hit is played. Otherwise dense hits are thinned out to a fixed number of voices.
+    private readonly Dictionary<HitsoundPcm, HitsoundTrain> trains;
+    private HitsoundTrain lastTrain;
+    internal HitsoundConvolver Convolver { get; private set; }
 
     // Delay collapsing a window until it actually exceeds the ordinary polyphony budget.
     private sealed class Run
@@ -74,7 +79,11 @@ internal sealed class HitsoundTimeline
         internal int Count;
     }
 
-    internal HitsoundTimeline(int rate) => Window = (rate + 1999) / 2000;
+    internal HitsoundTimeline(int rate, bool every = false)
+    {
+        Window = every ? 1 : (rate + 1999) / 2000;
+        if (every) trains = new Dictionary<HitsoundPcm, HitsoundTrain>();
+    }
     internal static long Frame(double time, int rate) => (long)Math.Round(time * rate);
     // PlayScheduled truncates fractional samples. Tolerate roundoff at exact frame boundaries.
     internal static long ScheduledFrame(double time, int rate) => (long)Math.Floor(time * rate + 1e-7);
@@ -86,6 +95,13 @@ internal sealed class HitsoundTimeline
         if (end != long.MaxValue)
         {
             Append(new HitsoundVoice(pcm, at, volume, end, true));
+            return;
+        }
+        if (trains != null)
+        {
+            if (lastTrain?.Clip != pcm && !trains.TryGetValue(pcm, out lastTrain))
+                trains.Add(pcm, lastTrain = new HitsoundTrain(pcm));
+            lastTrain.Add(at, volume * count, volume);
             return;
         }
         if (last?.Clip != pcm && !recent.TryGetValue(pcm, out last))
@@ -127,8 +143,13 @@ internal sealed class HitsoundTimeline
         run.Count = 0;
     }
 
-    internal void Finish()
+    internal void Finish(int block = 0)
     {
+        if (trains != null && trains.Count != 0)
+        {
+            foreach (var train in trains.Values) train.Finish();
+            Convolver = new HitsoundConvolver(trains.Values, block);
+        }
         foreach (var run in recent.Values) Flush(run);
         if (unordered) Events.Sort(static (a, b) => a.At.CompareTo(b.At));
         last = null;
@@ -179,9 +200,11 @@ internal sealed class HitsoundDsp
     private HitsoundTimeline timeline;
     private HitsoundTriggers triggers;
     private int generation;
+    private readonly HitsoundLeveler leveler;
 
-    internal HitsoundDsp(bool live = false)
+    internal HitsoundDsp(bool live = false, int rate = 48000)
     {
+        leveler = new HitsoundLeveler(rate);
         if (live) pending = new PriorityQueue<HitsoundVoice, long>(8192);
     }
 
@@ -210,6 +233,7 @@ internal sealed class HitsoundDsp
             if (seen != version) pending?.Clear();
             active = index = 0;
             seen = version;
+            leveler.Reset();
             int hi = events?.Count ?? 0;
             while (index < hi)
             {
@@ -238,7 +262,9 @@ internal sealed class HitsoundDsp
                 if (v.End > start) Start(v, output, channels, start);
             }
         }
-        if (active == 0) return;
+        var convolver = plan?.Convolver;
+        convolver?.Render(output, channels, start);
+        if (active == 0 && convolver == null) return;
         for (int i = active - 1; i >= 0; i--)
         {
             ref var v = ref voices[i];
@@ -247,11 +273,21 @@ internal sealed class HitsoundDsp
             v = voices[--active];
             voices[active] = default;
         }
-        if (listenerGain != 1)
-            for (int i = 0; i < output.Length; i++) output[i] *= listenerGain;
+        // Level and soft-limit in bus space before Master Volume so dense passages never bypass AudioListener.volume.
+        if (convolver != null) leveler.Run(output, channels, convolver.ChunkVolumes);
         int peak = 0;
         while (peak < output.Length && output[peak] >= -1f && output[peak] <= 1f) peak++;
         if (peak < output.Length) Limit(output);
+        if (listenerGain != 1)
+        {
+            for (int i = 0; i < output.Length; i++) output[i] *= listenerGain;
+            if (listenerGain > 1f)
+            {
+                peak = 0;
+                while (peak < output.Length && output[peak] >= -1f && output[peak] <= 1f) peak++;
+                if (peak < output.Length) Limit(output);
+            }
+        }
         if (version != Volatile.Read(ref generation)) Array.Clear(output, 0, output.Length);
     }
 

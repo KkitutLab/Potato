@@ -18,6 +18,10 @@ static partial class Program
         static extern void mono_add_internal_call(string name, Pitch callback);
         static float pitch = 1;
         static readonly Pitch Speed = _ => pitch;
+        delegate void BufferSize(out int frames, out int buffers);
+        [DllImport("__Internal")]
+        static extern void mono_add_internal_call(string name, BufferSize callback);
+        static readonly BufferSize DspBuffer = (out int frames, out int buffers) => { frames = 1024; buffers = 4; };
         static States state;
         static bool CurrentState(ref States __result) { __result = state; return false; }
         static readonly Flag Rate = () => rate;
@@ -49,6 +53,7 @@ static partial class Program
         internal static void Check()
         {
             mono_add_internal_call("UnityEngine.AudioSource::GetPitch_Injected", Speed);
+            mono_add_internal_call("UnityEngine.AudioSettings::GetDSPBufferSize", DspBuffer);
             Program.mono_add_internal_call("UnityEngine.AudioSettings::GetSampleRate", Rate);
             Program.mono_add_internal_call("UnityEngine.Behaviour::get_isActiveAndEnabled_Injected", Readable);
             using var objects = new UnityObjects();
@@ -89,6 +94,8 @@ static partial class Program
                 Set("Borrower", session);
                 Set("PortalId", 10001);
                 stage.SetValue(session, EditorStage.Playing);
+                // The transport checks require exact PCM without the convolver's leveler.
+                Mixer.PlayEveryEnabled = false;
                 Mixer.Install();
                 VirtualFixture.Build(s, 10000000);
                 VirtualAttachmentsBridge.Index(s, 1, new(), HitSound.Hat);
@@ -206,6 +213,7 @@ static partial class Program
                 pitch = 1;
                 controller.SetValue(null, previous);
                 Mixer.Reset(true);
+                Mixer.PlayEveryEnabled = true;
                 VirtualAttachmentsBridge.ReleaseIndex();
                 (GCS.d_hitsounds, GCS.checkpointNum) = old;
                 Set("Store", null);
