@@ -15,6 +15,8 @@ internal static partial class DecoBatch
     // The layers of the members of a page that shares its depth with native images.
     private static int[][] pageLayers;
     private static Dictionary<long, (int Page, int Offset)> offsets;
+    private static int[] lastSlot;
+    private static (int Page, int Offset)[] lastOffset;
 
     private static void CompileSlots(DecoStore store)
     {
@@ -32,13 +34,22 @@ internal static partial class DecoBatch
         var result = new List<int[]>(slots.Count);
         var kept = new List<int>(slots.Count);
         offsets = new();
+        lastSlot = new int[rows.Length];
+        Array.Fill(lastSlot, -1);
+        lastOffset = new (int, int)[rows.Length];
         foreach (var pair in slots)
         {
             var ids = new List<int>(pair.Value.Count);
             foreach (int id in pair.Value) if (rows[id].Owned) ids.Add(id);
             if (ids.Count == 0) continue;
             ids.Sort((a, b) => store.TopKey(b).CompareTo(store.TopKey(a)));
-            for (int i = 0; i < ids.Count; i++) offsets.Add(DecoStore.MemberKey(ids[i], pair.Key), (result.Count, i));
+            int pageIndex = result.Count;
+            for (int i = 0; i < ids.Count; i++)
+            {
+                int id = ids[i];
+                offsets.Add(DecoStore.MemberKey(id, pair.Key), (pageIndex, i));
+                if (lastSlot[id] == -1) { lastSlot[id] = pair.Key; lastOffset[id] = (pageIndex, i); }
+            }
             result.Add(ids.ToArray());
             kept.Add(pair.Key);
         }
@@ -252,33 +263,67 @@ internal static partial class DecoBatch
                 if (word > high[turn]) high[turn] = word;
             }
 
+            private static int TrailingZeros(uint x)
+            {
+                int i = 0;
+                if ((x & 0xFFFFu) == 0) { i += 16; x >>= 16; }
+                if ((x & 0xFFu) == 0) { i += 8; x >>= 8; }
+                if ((x & 0xFu) == 0) { i += 4; x >>= 4; }
+                if ((x & 0x3u) == 0) { i += 2; x >>= 2; }
+                return i + ((x & 1u) == 0 ? 1 : 0);
+            }
+
+            private static int HighestBit(uint x)
+            {
+                int i = 1;
+                if ((x & 0xFFFF0000u) != 0) { i += 16; x >>= 16; }
+                if ((x & 0xFF00u) != 0) { i += 8; x >>= 8; }
+                if ((x & 0xF0u) != 0) { i += 4; x >>= 4; }
+                if ((x & 0xCu) != 0) { i += 2; x >>= 2; }
+                return i + ((x & 2u) != 0 ? 1 : 0);
+            }
+
             // Every gap is at least one word, so the ends of a word's edits describe it.
             internal void Collect()
             {
                 Stale.Count = 0;
-                int first = int.MaxValue, last = -1;
+                if (turns.Length == 1)
+                {
+                    int first = low[0], last = high[0];
+                    if (last < first) return;
+                    var words = turns[0];
+                    for (int word = first; word <= last; word++)
+                    {
+                        uint bits = words[word];
+                        if (bits == 0) continue;
+                        int baseSlot = word << 5;
+                        Stale.Add(baseSlot + TrailingZeros(bits), baseSlot + HighestBit(bits), gap);
+                    }
+                    return;
+                }
+                int lo = int.MaxValue, hi = -1;
                 for (int i = 0; i < turns.Length; i++)
                 {
-                    first = Math.Min(first, low[i]);
-                    last = Math.Max(last, high[i]);
+                    lo = Math.Min(lo, low[i]);
+                    hi = Math.Max(hi, high[i]);
                 }
-                for (int word = first; word <= last; word++)
+                for (int word = lo; word <= hi; word++)
                 {
                     uint bits = turns[0][word];
                     for (int i = 1; i < turns.Length; i++) bits |= turns[i][word];
                     if (bits == 0) continue;
-                    int start = 0, end = 32;
-                    while ((bits & 1u << start) == 0) start++;
-                    while ((bits & 1u << (end - 1)) == 0) end--;
-                    Stale.Add(word * 32 + start, word * 32 + end, gap);
+                    int baseSlot = word << 5;
+                    Stale.Add(baseSlot + TrailingZeros(bits), baseSlot + HighestBit(bits), gap);
                 }
             }
         }
 
-        // Copies of all pages, so one upload can span pages and the gaps between edits.
+        // Unmanaged copies of all pages, so one upload can span pages and the gaps between edits.
         // The tail holds one opacity per slot, then one texture index per slot.
-        private readonly DecoInstance[] records;
-        private readonly float[] tail;
+        private NativeArray<DecoInstance> records;
+        private NativeArray<float> tail;
+        private unsafe DecoInstance* recordPtr;
+        private unsafe float* tailPtr;
         private readonly int slots, indices;
         // The slot of every page member. Rows that start to move together are neighbours.
         private readonly int[] places;
@@ -287,7 +332,7 @@ internal static partial class DecoBatch
         private bool planar, fades;
         private int touched;
 
-        internal View(Camera camera)
+        internal unsafe View(Camera camera)
         {
             Camera = camera;
             depthSort = camera.transparencySortMode is TransparencySortMode.Default or TransparencySortMode.Orthographic &&
@@ -297,7 +342,7 @@ internal static partial class DecoBatch
                 if (ranks == null) CompileRanks();
                 foreach (var ids in pages) if (Fixed(ids)) slots += ids.Length;
                 places = Places(slots);
-                // A call costs the main thread as much as 1 KB more.
+                // Direct3D 11 buffers updates in the driver. Other backends copy straight to one slot of the ring.
                 bool queued = SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D11;
                 ring = new GraphicsBuffer[queued ? 1 : 4];
                 recordEdits = new(slots, queued ? 32 : 256, ring.Length);
@@ -310,8 +355,10 @@ internal static partial class DecoBatch
                     indices = (slots + 3) / 4 * 4;
                     if (slots != 0)
                     {
-                        records = new DecoInstance[slots];
-                        tail = new float[indices * 2];
+                        records = new NativeArray<DecoInstance>(slots, Allocator.Persistent, NativeArrayOptions.ClearMemory);
+                        tail = new NativeArray<float>(indices * 2, Allocator.Persistent, NativeArrayOptions.ClearMemory);
+                        recordPtr = (DecoInstance*)NativeArrayUnsafeUtility.GetUnsafePtr(records);
+                        tailPtr = (float*)NativeArrayUnsafeUtility.GetUnsafePtr(tail);
                         for (int i = 0; i < ring.Length; i++)
                         {
                             ring[i] = new GraphicsBuffer(GraphicsBuffer.Target.Structured, slots * 16 + tail.Length, 4);
@@ -322,7 +369,14 @@ internal static partial class DecoBatch
                         buffer = ring[ring.Length - 1];
                     }
                 }
-                catch (Exception ex) { Main.Warn($"Using decoration vertex streams: {ex.Message}"); }
+                catch (Exception ex)
+                {
+                    if (records.IsCreated) records.Dispose();
+                    if (tail.IsCreated) tail.Dispose();
+                    recordPtr = null;
+                    tailPtr = null;
+                    Main.Warn($"Using decoration vertex streams: {ex.Message}");
+                }
             }
             for (int i = 0; i < rows.Length; i++)
             {
@@ -488,7 +542,13 @@ internal static partial class DecoBatch
             ref var s = ref owner.At(id);
             if (old.Page == 0 || (dirty & DecoDirty.Order) != 0)
             {
-                var next = offsets[DecoStore.MemberKey(id, DecoStore.Slot(s.Depth))];
+                int slot = DecoStore.Slot(s.Depth);
+                if (lastSlot[id] != slot)
+                {
+                    lastOffset[id] = offsets[DecoStore.MemberKey(id, slot)];
+                    lastSlot[id] = slot;
+                }
+                var next = lastOffset[id];
                 if (next.Page + 1 != old.Page)
                 {
                     Detach(id);
@@ -556,19 +616,14 @@ internal static partial class DecoBatch
             DecoGpuStats.End(DecoGpuStats.Stage.Upload);
         }
 
-        // The array overload of SetData inspects the element type through reflection on every call.
-        private unsafe void Upload<T>(Edits edits, T[] data, int source, int target, int size) where T : unmanaged
+        private void Upload<T>(Edits edits, NativeArray<T> data, int source, int target, int size) where T : struct
         {
             edits.Collect();
-            fixed (T* first = data)
+            for (int i = 0; i < edits.Stale.Count; i++)
             {
-                var all = NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<T>(first, data.Length, Allocator.None);
-                for (int i = 0; i < edits.Stale.Count; i++)
-                {
-                    var r = edits.Stale.Items[i];
-                    buffer.SetData(all, source + r.Start, target + r.Start, r.End - r.Start);
-                    DecoGpuStats.Bytes += (r.End - r.Start) * size;
-                }
+                var r = edits.Stale.Items[i];
+                buffer.SetData(data, source + r.Start, target + r.Start, r.End - r.Start);
+                DecoGpuStats.Bytes += (r.End - r.Start) * size;
             }
             DecoGpuStats.Uploads += edits.Stale.Count;
         }
@@ -579,13 +634,17 @@ internal static partial class DecoBatch
             if (occluding) occluders.enabled = value;
         }
 
-        internal void Dispose()
+        internal unsafe void Dispose()
         {
             foreach (var chunk in chunks) chunk.Dispose();
             DisposeOccluders();
             foreach (var material in variants) if (material) Object.Destroy(material);
             foreach (var material in layered.Values) if (material) Object.Destroy(material);
             foreach (var item in ring) item?.Dispose();
+            if (records.IsCreated) records.Dispose();
+            if (tail.IsCreated) tail.Dispose();
+            recordPtr = null;
+            tailPtr = null;
         }
 
         private abstract class Page
@@ -796,7 +855,7 @@ internal static partial class DecoBatch
                 DecoGpuStats.End(DecoGpuStats.Stage.Submit);
             }
 
-            internal Hit Rewrite(View v, int offset, int id, out int place)
+            internal unsafe Hit Rewrite(View v, int offset, int id, out int place)
             {
                 ref var s = ref owner.At(id);
                 ref var q = ref v.quads[id];
@@ -805,40 +864,49 @@ internal static partial class DecoBatch
                     : page.Rewrite(offset, q.A, q.B, q.C, q.D, tint, s.Opacity);
                 place = v.places[first + offset];
                 if (hit != Hit.Written) return hit;
-                v.records[place] = page.Records[offset];
-                if (page.Opacity != null) v.tail[place] = s.Opacity;
+                v.recordPtr[place] = page.Records[offset];
+                if (page.Opacity != null) v.tailPtr[place] = s.Opacity;
                 return hit;
             }
 
             internal bool Fades => page.Opacity != null;
             internal void Loosen() => page.MoveAll();
 
-            private void Queue(View v)
+            private unsafe void Queue(View v)
             {
+                var recDst = v.recordPtr;
+                var recSrc = page.Records;
+                var places = v.places;
+                int turn = v.turn;
                 for (int i = 0; i < page.RecordRanges.Count; i++)
                 {
                     var r = page.RecordRanges.Items[i];
                     for (int j = r.Start; j < r.End; j++)
                     {
-                        int place = v.places[first + j];
-                        v.records[place] = page.Records[j];
-                        v.recordEdits.Add(v.turn, place);
+                        int place = places[first + j];
+                        recDst[place] = recSrc[j];
+                        v.recordEdits.Add(turn, place);
                     }
                 }
-                for (int i = 0; i < page.OpacityRanges.Count; i++)
+                if (page.OpacityRanges.Count != 0)
                 {
-                    var r = page.OpacityRanges.Items[i];
-                    for (int j = r.Start; j < r.End; j++)
+                    var opDst = v.tailPtr;
+                    var opSrc = page.Opacity;
+                    for (int i = 0; i < page.OpacityRanges.Count; i++)
                     {
-                        int place = v.places[first + j];
-                        v.tail[place] = page.Opacity[j];
-                        v.opacityEdits.Add(v.turn, place);
+                        var r = page.OpacityRanges.Items[i];
+                        for (int j = r.Start; j < r.End; j++)
+                        {
+                            int place = places[first + j];
+                            opDst[place] = opSrc[j];
+                            v.opacityEdits.Add(turn, place);
+                        }
                     }
                 }
                 page.Uploaded();
             }
 
-            private void Submit(View v)
+            private unsafe void Submit(View v)
             {
                 bool layout = page.Layout();
                 int count = page.RunCount;
@@ -858,11 +926,12 @@ internal static partial class DecoBatch
                 {
                     var r = page.IndexRange;
                     page.IndexRange = default;
+                    float* idxDst = v.tailPtr + v.indices;
                     for (int i = r.Start; i < r.End; i++)
                     {
                         int place = v.places[first + i];
-                        if (v.tail[v.indices + place] == page.Index[i]) continue;
-                        v.tail[v.indices + place] = page.Index[i];
+                        if (idxDst[place] == page.Index[i]) continue;
+                        idxDst[place] = page.Index[i];
                         v.indexEdits.Add(v.turn, place);
                     }
                 }

@@ -408,6 +408,8 @@ internal static partial class DecoBatch
         ranks = null;
         runCapacity = null;
         offsets = null;
+        lastSlot = null;
+        lastOffset = null;
         legacy = modern = null;
         owner = null;
         parent = null;
