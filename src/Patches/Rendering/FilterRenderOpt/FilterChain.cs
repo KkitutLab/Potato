@@ -76,8 +76,8 @@ internal static class FilterChain
     private static IEnumerable<CodeInstruction> PooledGuard(IEnumerable<CodeInstruction> instructions, MethodBase original, ILGenerator generator) =>
         Guard(FilterRtPool.Motion(instructions), original, generator);
 
-    // Asks inside the body, not in a prefix, so every other hook still sees each call. FilterFusion's prefix has already
-    // replaced the source image by then.
+    // Asks inside the body, not in a prefix, so every other hook still sees each call. FilterFusion may replace both images:
+    // for the two filters here that FilterRenderOptModule rewrites, its prefix has already done so by then.
     internal static IEnumerable<CodeInstruction> Guard(IEnumerable<CodeInstruction> instructions, MethodBase original, ILGenerator generator)
     {
         var code = new List<CodeInstruction>(instructions);
@@ -86,7 +86,7 @@ internal static class FilterChain
         code[0].labels.Add(stock);
         code.InsertRange(0, new[]
         {
-            new CodeInstruction(OpCodes.Ldarg_0), original.DeclaringType == typeof(VideoBloom) ? new(OpCodes.Ldarga_S, (byte)1) : new(OpCodes.Ldarg_1), new(OpCodes.Ldarg_2),
+            new CodeInstruction(OpCodes.Ldarg_0), new(OpCodes.Ldarga_S, (byte)1), new(OpCodes.Ldarga_S, (byte)2),
             CodeInstruction.Call(typeof(FilterChain), ask),
             new(OpCodes.Brtrue, stock), new(OpCodes.Ret)
         });
@@ -97,7 +97,7 @@ internal static class FilterChain
     internal static void Prepare()
     {
         End();
-        static bool Own(Type type) => RenderGuard.Exclusive(FilterGpuPassModule.Render(type));
+        static bool Own(Type type) => RenderGuard.Private(FilterGpuPassModule.Render(type));
         bool on = FilterRenderOptModule.Installed;
         motion = on && Own(typeof(CameraMotionBlur));
         bloom = on && Own(typeof(VideoBloom)) && RenderGuard.Exclusive(AccessTools.DeclaredMethod(typeof(VideoBloom), "BloomBlit"));
@@ -143,12 +143,47 @@ internal static class FilterChain
         shallow = null;
     }
 
-    private static bool Motion(CameraMotionBlur fx, RenderTexture source, RenderTexture output)
+    private static bool Reconstructs(CameraMotionBlur fx)
     {
-        if (!EngineLoop.Active || !motion || !source || !motionCamera(fx)) return true;
+        if (!EngineLoop.Active || !motion || !motionCamera(fx) ||
+            fx.filterType != CameraMotionBlur.MotionBlurFilter.Reconstruction || fx.preview || fx.showVelocity ||
+            fx.excludeLayers.value != 0) return false;
         var material = motionMaterial(fx);
-        if (fx.filterType != CameraMotionBlur.MotionBlurFilter.Reconstruction || fx.preview || fx.showVelocity ||
-            fx.excludeLayers.value != 0 || !material || !ReferenceEquals(material.shader, fx.shader)) return true;
+        return material && ReferenceEquals(material.shader, fx.shader);
+    }
+
+    // Without a length, the blur of every pixel is the pixel itself.
+    internal static bool Still(CameraMotionBlur fx) => fx.velocityScale == 0f && Reconstructs(fx);
+
+    // What a blur does besides drawing: it keeps this frame's view for the next one.
+    internal static void Remember(CameraMotionBlur fx, RenderTexture source)
+    {
+        if (source.wrapMode != TextureWrapMode.Clamp) source.wrapMode = TextureWrapMode.Clamp;
+        if (source.filterMode != FilterMode.Bilinear) source.filterMode = FilterMode.Bilinear;
+        Follow(fx);
+        Keep(fx);
+    }
+
+    private static void Follow(CameraMotionBlur fx)
+    {
+        project(fx);
+        bool active = fx.gameObject.activeInHierarchy;
+        if (active && !wasActive(fx)) remember(fx);
+        wasActive(fx) = active;
+    }
+
+    private static void Keep(CameraMotionBlur fx)
+    {
+        if (Time.frameCount == lastFrame(fx)) return;
+        lastFrame(fx) = Time.frameCount;
+        remember(fx);
+    }
+
+    private static bool Motion(CameraMotionBlur fx, ref RenderTexture source, ref RenderTexture output)
+    {
+        if (!FilterFusion.Render(fx, ref source, ref output)) return false;
+        if (!source || !Reconstructs(fx)) return true;
+        var material = motionMaterial(fx);
 
         int down = fx.velocityDownsample, width = Divide(source.width, down), height = Divide(source.height, down);
         fx.maxVelocity = Mathf.Min(Mathf.Max(2f, fx.maxVelocity), 10f);
@@ -158,10 +193,7 @@ internal static class FilterChain
         if (fx.noiseTexture && fx.noiseTexture.filterMode != FilterMode.Point) fx.noiseTexture.filterMode = FilterMode.Point;
         if (source.wrapMode != TextureWrapMode.Clamp) source.wrapMode = TextureWrapMode.Clamp;
 
-        project(fx);
-        bool active = fx.gameObject.activeInHierarchy;
-        if (active && !wasActive(fx)) remember(fx);
-        wasActive(fx) = active;
+        Follow(fx);
         var inverse = Matrix4x4.Inverse(current(fx));
         ref var before = ref previous(fx);
         material.SetMatrix(invViewProj, inverse);
@@ -178,11 +210,7 @@ internal static class FilterChain
         material.SetTexture(neighbours, near);
         material.SetTexture(tiles, tile);
         Graphics.Blit(source, speed, material, 0);
-        if (Time.frameCount != lastFrame(fx))
-        {
-            lastFrame(fx) = Time.frameCount;
-            remember(fx);
-        }
+        Keep(fx);
         if (source.filterMode != FilterMode.Bilinear) source.filterMode = FilterMode.Bilinear;
         Graphics.Blit(speed, tile, material, 2);
         Graphics.Blit(tile, near, material, 3);
@@ -204,9 +232,9 @@ internal static class FilterChain
     }
 
     // Joins the last pass with the next filters where it can.
-    private static bool Bloom(VideoBloom fx, ref RenderTexture source, RenderTexture output)
+    private static bool Bloom(VideoBloom fx, ref RenderTexture source, ref RenderTexture output)
     {
-        if (!FilterFusion.Render(fx, ref source, output)) return false;
+        if (!FilterFusion.Render(fx, ref source, ref output)) return false;
         if (!Glows(fx, source)) return true;
         Glow(fx, source, out var blurred, out var other);
         var material = bloomMaterial(fx);
@@ -280,7 +308,7 @@ internal static class FilterChain
         new(sign * scale * 1.3333334f, scale * (1f / 3f), sign * scale * (1f / 3f), -scale * 1.3333334f);
 
     // Without intensity the waves cancel out and every pixel reads itself.
-    private static bool Water(CameraFilterPackLegacy_Light_Water2 fx, RenderTexture source, RenderTexture output)
+    private static bool Water(CameraFilterPackLegacy_Light_Water2 fx, ref RenderTexture source, ref RenderTexture output)
     {
         if (fx.Intensity != 0f || !EngineLoop.Active || !water ||
             !ReferenceEquals(fx.SCShader, waterShader) || !Copy(source, output)) return true;
@@ -288,7 +316,7 @@ internal static class FilterChain
         return false;
     }
 
-    private static bool Aberration(CameraFilterPackLegacy_Color_Chromatic_Aberration fx, RenderTexture source, RenderTexture output)
+    private static bool Aberration(CameraFilterPackLegacy_Color_Chromatic_Aberration fx, ref RenderTexture source, ref RenderTexture output)
     {
         if (fx.Offset != 0f || !EngineLoop.Active || !aberration ||
             !ReferenceEquals(fx.SCShader, aberrationShader) || !Copy(source, output)) return true;
@@ -302,7 +330,7 @@ internal static class FilterChain
         if (time > 100f) time = 0f;
     }
 
-    private static bool Copy(RenderTexture source, RenderTexture output)
+    internal static bool Copy(RenderTexture source, RenderTexture output)
     {
         if (!source || !output || source.width != output.width || source.height != output.height ||
             source.graphicsFormat != output.graphicsFormat || source.antiAliasing != 1 || output.antiAliasing != 1 ||

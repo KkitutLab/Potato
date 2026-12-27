@@ -58,6 +58,8 @@ public sealed class PotatoSettings : UnityModManager.ModSettings
     // Eligible chunks bake opacity and tiling into the TiledSpriteWithGap mesh.
     public bool EliminateNoneBlendGrabPass = true;
     public bool FilterPropertyIds = true;
+    // Leaves out the pass of a filter at a value that changes nothing.
+    public bool RestIdleFilters = true;
     public bool ExtraFilterLifetimeFix = true;
     // 1 = native. 0.75 and 0.5 reduce quality on camera Glow/Tilt intermediates.
     public float FilterResolutionScale = 1.0f;

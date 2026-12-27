@@ -258,6 +258,7 @@ internal sealed partial class VirtualFixture
         }
         Console.WriteLine("66/66 routes; stream, triggers, geometry, timing, rank, midspin, twirl, speed, hold, freeroam, fade, 100k range, zero-allocation Eval passed");
         Tracks45();
+        FilterPlanCheck();
     }
 
     // 4.5 track animation. Poses are driven through SetFrame and Advance as the Vfx prefix does.

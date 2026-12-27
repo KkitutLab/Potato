@@ -168,13 +168,12 @@ public sealed class FilterGpuPassModule : IPotatoModule
         }
         code.Insert(0, new CodeInstruction(OpCodes.Stloc, enabled));
         code.Insert(0, CodeInstruction.Call(typeof(FilterGpuPassModule), nameof(UseIds)));
-        if (original.DeclaringType != typeof(CameraFilterPackLegacy_Color_GrayScale) &&
-            original.DeclaringType != typeof(CameraFilterPackLegacy_Blur_GaussianBlur)) return code;
+        if (!FilterIdle.Rules.ContainsKey(original.DeclaringType)) return code;
         var body = generator.DefineLabel();
         code[0].labels.Add(body);
         code.InsertRange(0, new[]
         {
-            new CodeInstruction(OpCodes.Ldarg_0), new(OpCodes.Ldarga_S, (byte)1), new(OpCodes.Ldarg_2),
+            new CodeInstruction(OpCodes.Ldarg_0), new(OpCodes.Ldarga_S, (byte)1), new(OpCodes.Ldarga_S, (byte)2),
             CodeInstruction.Call(typeof(FilterFusion), nameof(FilterFusion.Render)),
             new(OpCodes.Brtrue, body), new(OpCodes.Ret)
         });

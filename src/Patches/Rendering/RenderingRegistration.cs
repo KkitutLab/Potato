@@ -64,6 +64,27 @@ internal static class RenderGuard
         return true;
     }
 
+    // Like Exclusive, but other mods may adjust the instance around the call. Such a hook sees no argument and cannot skip.
+    internal static bool Private(MethodBase target)
+    {
+        if (target == null) return false;
+        if (Harmony.GetPatchInfo(target) is not { } hooks) return true;
+        foreach (var hook in hooks.Transpilers) if (hook.owner != PatchRegistry.HarmonyId) return false;
+        foreach (var hook in hooks.Finalizers) if (hook.owner != PatchRegistry.HarmonyId) return false;
+        return Around(hooks.Prefixes) && Around(hooks.Postfixes);
+
+        static bool Around(IEnumerable<Patch> hooks)
+        {
+            foreach (var hook in hooks)
+            {
+                if (hook.owner == PatchRegistry.HarmonyId) continue;
+                if (hook.PatchMethod.ReturnType != typeof(void)) return false;
+                foreach (var p in hook.PatchMethod.GetParameters()) if (p.Name is not ("__instance" or "__state")) return false;
+            }
+            return true;
+        }
+    }
+
     internal static void Watch(MethodBase target)
     {
         if (!watched.Contains(target)) watched.Add(target);

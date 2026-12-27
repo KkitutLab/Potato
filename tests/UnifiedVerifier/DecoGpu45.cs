@@ -26,6 +26,7 @@ internal sealed partial class VirtualFixture
             Guard45();
             Uniforms45();
             FocusSize();
+            Hooks45();
         }
         finally
         {
@@ -399,6 +400,56 @@ internal sealed partial class VirtualFixture
         // The uniform cache still covers its four plain numbers: both centres, size and circle.
         Check(PatchProcessor.GetCurrentInstructions(AccessTools.DeclaredMethod(typeof(CameraFilterPackLegacy_Blur_Focus), "OnRenderImage"))
             .Count(c => c.Calls(AccessTools.DeclaredMethod(typeof(FilterRenderOptModule), "SetFloat"))) == 4, "focus uniform cache");
+    }
+
+    // A filter may only rest when its hook can leave the pass out, and when the game's own method does nothing beside drawing
+    // that a later frame would miss. FilterFusion advances TimeX itself.
+    internal static void RestingPatched()
+    {
+        var ask = AccessTools.DeclaredMethod(typeof(FilterFusion), nameof(FilterFusion.Render));
+        bool Asks(IEnumerable<CodeInstruction> code) => code.Any(c => c.Calls(ask));
+        foreach (var type in FilterIdle.Rules.Keys)
+        {
+            var method = FilterGpuPassModule.Render(type);
+            Check(Harmony.GetPatchInfo(method).Prefixes.Any(p => p.PatchMethod.Name == nameof(FilterRenderOptModule.Fuse)) !=
+                PatchProcessor.GetCurrentInstructions(method).Any(c => c.Calls(ask) || c.operand is MethodInfo guard &&
+                    guard.DeclaringType == typeof(FilterChain) && Asks(PatchProcessor.GetOriginalInstructions(guard))), type.Name + " asks once");
+            // FilterChain.Remember does the rest of its work.
+            if (type == typeof(UnityStandardAssets.ImageEffects.CameraMotionBlur)) continue;
+            foreach (var code in PatchProcessor.GetOriginalInstructions(method))
+                Check((code.opcode != System.Reflection.Emit.OpCodes.Stfld || ((FieldInfo)code.operand).Name == "TimeX") &&
+                    code.opcode != System.Reflection.Emit.OpCodes.Stsfld &&
+                    (code.operand as MethodBase)?.DeclaringType != typeof(UnityEngine.Random), $"{type.Name} keeps {code.operand}");
+        }
+    }
+
+    private static int Hooked(int value) => value;
+    private static void Adjusts(object __instance, out int __state) => __state = 1;
+    private static void Restores(int __state) { }
+    private static void Sees(int value) { }
+    private static void Answers(ref int __result) => __result++;
+    private static bool Skips() => true;
+    private static IEnumerable<CodeInstruction> Rewrites(IEnumerable<CodeInstruction> code) => code;
+
+    // Which hooks of another mod leave the arguments of a call to Potato.
+    private static void Hooks45()
+    {
+        var target = AccessTools.DeclaredMethod(typeof(VirtualFixture), nameof(Hooked));
+        var other = new Harmony("another.mod");
+        void With(bool allowed, string prefix = null, string postfix = null, string transpiler = null)
+        {
+            static HarmonyMethod Hook(string name) => name == null ? null : new HarmonyMethod(typeof(VirtualFixture), name);
+            other.Patch(target, Hook(prefix), Hook(postfix), Hook(transpiler));
+            Check(RenderGuard.Private(target) == allowed && !RenderGuard.Exclusive(target), $"hooks {prefix} {postfix} {transpiler}");
+            other.UnpatchAll(other.Id);
+        }
+        Check(RenderGuard.Private(target) && !RenderGuard.Private(null), "no hooks");
+        With(true, nameof(Adjusts), nameof(Restores));
+        With(false, nameof(Sees));
+        With(false, nameof(Adjusts), nameof(Answers));
+        With(false, nameof(Skips));
+        With(false, transpiler: nameof(Rewrites));
+        Check(RenderGuard.Private(target) && RenderGuard.Exclusive(target), "hooks removed");
     }
 
     private static void FocusSize()

@@ -207,6 +207,9 @@ public static class Main
                 s.DecorationFilterPingPong = s.EliminateNoneBlendGrabPass = s.FilterPropertyIds = s.ExtraFilterLifetimeFix =
                 s.DecorationMeshChunks = s.SharedRenderMaterials = s.RenderCulling = s.FloorMeshChunks =
                 s.ReuseTextMeasurements = s.CacheFilterResets = s.FastMoveTagLookup = on;
+        GUI.enabled = enabled && s.FilterPropertyIds;
+        s.RestIdleFilters = GUILayout.Toggle(s.RestIdleFilters, "    Skip filters that change nothing — Less work for the graphics card while a chart keeps a filter on at zero.");
+        GUI.enabled = enabled;
 
         if (Toggle("Stutter & GC Control", out on, stackalloc[] { s.GcAndResourceSweepOpt, s.EnableGcLoadingSlice }))
             s.GcAndResourceSweepOpt = s.EnableGcLoadingSlice = on;

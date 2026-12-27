@@ -177,6 +177,7 @@ static partial class Program
         Console.WriteLine("4.0 premixer enabled / disabled / restored PASS");
         CheckSites(ctx.Settings);
         VirtualFixture.FocusPatched();
+        VirtualFixture.RestingPatched();
         Check23Owners(false);
         LandingRetry.Check();
         CheckRendering(ctx.Settings);
@@ -364,6 +365,10 @@ static partial class Program
     {
         // One conditional replacement may share a target with observers and stock-only rewrites.
         var skips = info.Prefixes.Where(p => p.PatchMethod.ReturnType == typeof(bool)).ToArray();
+        // A resting focus takes a single sample, whose size the other module's rewrite leaves alone.
+        if (name == "CameraFilterPackLegacy_Blur_Focus.OnRenderImage")
+            return info.Prefixes.Single().PatchMethod == AccessTools.Method(typeof(FilterRenderOptModule), "Fuse") &&
+                info.Postfixes.Count + info.Finalizers.Count == 0;
         // Physical bursts leave virtual levels alone, and virtual bursts leave physical ones alone.
         if (name == "scrPlayer.OttoHoldHit")
             return skips.Length == 2 && skips.Select(p => p.PatchMethod.DeclaringType).OrderBy(t => t.Name)
