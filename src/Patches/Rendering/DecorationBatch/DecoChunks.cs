@@ -436,11 +436,11 @@ internal static partial class DecoBatch
             var keys = new long[slots];
             var order = new int[slots];
             int n = 0;
-            foreach (var ids in pages)
-                if (Fixed(ids))
-                    foreach (int id in ids)
+            for (int page = 0; page < pages.Length; page++)
+                if (Fixed(pages[page]))
+                    foreach (int id in pages[page])
                     {
-                        keys[n] = owner.Ranks == null ? n : (long)owner.Ranks[id] << 32 | (uint)id;
+                        keys[n] = owner.Ranks == null ? n : (long)owner.Rank(id, pageSlots[page]) << 32 | (uint)id;
                         order[n] = n++;
                     }
             Array.Sort(keys, order);

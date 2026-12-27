@@ -35,6 +35,7 @@ internal sealed partial class VirtualFixture
             CacheWrites(dir);
             EditDecorations46(Path.Combine(dir, "decorations.adofai"));
             LayeredImages(Path.Combine(dir, "layers.adofai"));
+            SlotRanks(Path.Combine(dir, "ranks.adofai"));
             SharedPlay(Path.Combine(dir, "shared.adofai"));
             string path = Path.Combine(dir, "small.adofai");
             var ids = Enumerable.Range(1, 600);
@@ -134,6 +135,21 @@ internal sealed partial class VirtualFixture
             store.Index(i, store.At(i).Source.GetString("tag"));
         }
         return (store.Classify(d.Store, legacy, edit, interleave), store);
+    }
+
+    // Charts reuse a few rows at one depth after another. Records that change together must lie together.
+    static void SlotRanks(string path)
+    {
+        string Move(int floor, string tag, int depth) => $"{{\"floor\":{floor},\"eventType\":\"MoveDecorations\",\"duration\":1,\"tag\":\"{tag}\",\"depth\":{depth}}}";
+        File.WriteAllText(path, "{\"settings\":{\"version\":13,\"bpm\":120},\"angleData\":[0,0,0,0,0],\"actions\":[" +
+            string.Join(",", Move(1, "a", 5), Move(2, "b", 5), Move(3, "a", 6), Move(4, "b", 6), Move(5, "a", 5)) +
+            "],\"decorations\":[" + Row("a", 1) + "," + Row("b", 1) + "," + Row("c", 1) + "]}");
+        using var d = Open(path);
+        Project(d, true);
+        var store = Classify(d, false, true).Store;
+        int Rank(int id, int depth) => store.Rank(id, DecoStore.Slot(depth));
+        Check(0 < Rank(0, 5) && Rank(0, 5) < Rank(1, 5) && Rank(1, 5) < Rank(0, 6) && Rank(0, 6) < Rank(1, 6), "Slot ranks follow the depths");
+        Check(Rank(0, 1) == store.Ranks[0] && Rank(1, 1) == store.Ranks[1] && Rank(2, 1) == 0, "Slot ranks of the first depth");
     }
 
     // Stock orders the images of one depth by their material IDs. Batch runs and native images keep that order through render queues.

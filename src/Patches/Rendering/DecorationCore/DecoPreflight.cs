@@ -207,19 +207,28 @@ internal sealed partial class DecoStore
 
     // Position of the event that first moves each row, or null when nothing moves.
     internal int[] Ranks { get; private set; }
+    // The same for each depth that an event moves a row to. A chart can use its rows again and again, each time at another depth.
+    private readonly Dictionary<long, int> memberRanks = new();
+
+    internal int Rank(int id, int slot) => memberRanks.TryGetValue(MemberKey(id, slot), out int rank) ? rank : Ranks[id];
 
     private void Rank(Manifest manifest)
     {
         if (manifest.Timeline.Count == 0) return;
         Ranks = new int[Count];
         var groups = new HashSet<int[]>();
-        int next = 0;
+        int next = 0, budget = 1_000_000;
         foreach (var command in manifest.Timeline)
         {
             next++;
             if (!manifest.Entries.TryGetValue(command.Source, out var entry)) continue;
             // Resolve returns one array per expression.
             var ids = Resolve(TagField.Get<string>(entry.Source));
+            if (entry.Depth.HasValue && (budget -= ids.Length) >= 0)
+            {
+                int slot = Slot(entry.Depth.Value);
+                foreach (int id in ids) memberRanks.TryAdd(MemberKey(id, slot), next);
+            }
             if (!groups.Add(ids)) continue;
             foreach (int id in ids) if (Ranks[id] == 0) Ranks[id] = next;
         }
