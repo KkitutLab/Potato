@@ -183,12 +183,10 @@ internal sealed partial class VirtualFixture
         Check(f.Checkpoint && shape.Checkpoint && f.CheckpointOffset == 1 && shape.CheckpointOffset == 1, "checkpoint of a tile");
         d.Store.ReadShape(2, ref shape);
         Check(!shape.Checkpoint, "tile without a checkpoint");
-        FloorIcon Shown(bool passed, int reached) => VirtualFloorRenderer.Reached(FloorIcon.AnimatedSnail, f, passed, reached);
-        Check(Shown(false, 0) == FloorIcon.AnimatedSnail && Shown(true, 3) == FloorIcon.AnimatedSnail, "a checkpoint ahead keeps the speed icon");
-        Check(Shown(true, 4) == FloorIcon.Checkpoint && Shown(false, 9) == FloorIcon.Checkpoint, "a reached checkpoint shows");
-        f.CheckpointOffset = -1;
-        Check(Shown(false, 2) == FloorIcon.AnimatedSnail && Shown(true, 2) == FloorIcon.Checkpoint, "a checkpoint on an earlier tile");
-        Check(VirtualFloorRenderer.Reached(FloorIcon.Swirl, shape, true, 9) == FloorIcon.Swirl, "other tiles");
+        Check(!VirtualFloorRenderer.Reached(3, false, 0, true) && !VirtualFloorRenderer.Reached(3, false, 0, false), "a checkpoint ahead");
+        Check(VirtualFloorRenderer.Reached(3, true, 0, true) && VirtualFloorRenderer.Reached(3, true, 0, false), "a reached checkpoint");
+        Check(!VirtualFloorRenderer.Reached(3, true, 3, true) && !VirtualFloorRenderer.Reached(3, true, 5, true), "tiles up to the editor's start");
+        Check(VirtualFloorRenderer.Reached(3, true, 3, false) && VirtualFloorRenderer.Reached(3, true, 5, false), "a start from a checkpoint in the game");
         Console.WriteLine("Icons of sprite tiles and reached checkpoints PASS");
     }
 }

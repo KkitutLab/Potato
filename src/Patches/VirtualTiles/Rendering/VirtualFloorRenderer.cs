@@ -908,16 +908,17 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
         return (float)(start + (wide ? Math.PI / 2 : -Math.PI / 2));
     }
 
-    // A tile that sets a checkpoint shows it from then on, whatever its icon was.
-    internal static FloorIcon Reached(FloorIcon icon, in FloorSample f, bool passed, int checkpoint) =>
-        f.Checkpoint && checkpoint >= f.Id + f.CheckpointOffset && (passed || checkpoint >= f.Id) ? FloorIcon.Checkpoint : icon;
+    // Whether a tile with a checkpoint shows it instead of its other icon: from the moment play lands on it. A level that
+    // starts from a checkpoint also shows the earlier ones, but the editor leaves the tiles up to its start alone.
+    internal static bool Reached(int id, bool passed, int start, bool editing) => passed && (!editing || id > start);
 
     private void Icon(in FloorSample f, in TilePose p, float time, ref State s)
     {
         Sprite icon = null, outline = null;
         var kind = p.Icon;
         if (editor == null && f.Checkpoint && kind != FloorIcon.Portal && !GCS.speedTrialMode && !GCS.practiceMode &&
-            GCS.hitMarginLimit != HitMarginLimit.PurePerfectOnly) kind = Reached(kind, f, p.GraySpeed, GCS.checkpointNum);
+            GCS.hitMarginLimit != HitMarginLimit.PurePerfectOnly &&
+            Reached(f.Id, p.GraySpeed, ADOBase.controller.playerOne.marginTracker.startSeqID, ADOBase.isLevelEditor)) kind = FloorIcon.Checkpoint;
         switch (kind)
         {
             case FloorIcon.Portal: icon = gc.sprPortal; break;
