@@ -200,6 +200,25 @@ internal sealed partial class VirtualFixture
             image.Format = TextureFormat.DXT5;
             var packed = Bytes(image);
             Near(plain, packed, image, step);
+            // Images that the player decoded go through the same code on all cores.
+            foreach (bool pads in new[] { true, false })
+            {
+                int wide = pads ? image.Wide : BlockCodec.Align4(w), high = pads ? image.High : BlockCodec.Align4(h);
+                byte[] one = Packing(false), all = Packing(true);
+                Check(one.SequenceEqual(all), "packed on all cores");
+                Check(!pads || one.SequenceEqual(packed), "two ways to pack a padded image");
+
+                byte[] Packing(bool parallel)
+                {
+                    var from = new byte[Math.Max(w, wide) * Math.Max(h, high) * step];
+                    plain.CopyTo(from, 0);
+                    var to = new byte[wide * high];
+                    GCHandle a = GCHandle.Alloc(from, GCHandleType.Pinned), b = GCHandle.Alloc(to, GCHandleType.Pinned);
+                    try { TexturePrefetch.Pack(a.AddrOfPinnedObject(), w, h, step, b.AddrOfPinnedObject(), wide, high, pads, image.Repeats, parallel); }
+                    finally { a.Free(); b.Free(); }
+                    return to;
+                }
+            }
             Check(!packed.SequenceEqual(new byte[packed.Length]), "nothing packed");
 
             // The writer keeps it under its own name, with the sides of the texture.

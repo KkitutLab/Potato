@@ -31,7 +31,7 @@ internal static class CacheWriter
     }
 
     // Only the player can decode this one. Copy its result before the upload releases it.
-    internal static unsafe void Add(Texture2D texture, string path, long length)
+    internal static unsafe void Add(Texture2D texture, string path, long length, TexturePrefetch.Image request = null)
     {
         if (!TextureCache.Enabled || !texture.isReadable || texture.mipmapCount != 1 ||
             texture.format is not (TextureFormat.ARGB32 or TextureFormat.RGBA32 or TextureFormat.RGB24 or TextureFormat.DXT5)) return;
@@ -46,7 +46,8 @@ internal static class CacheWriter
         {
             copied += raw.Length;
             Enqueue(new TexturePrefetch.Image { Path = path, Length = length, Time = file.LastWriteTimeUtc.Ticks,
-                Width = texture.width, Height = texture.height, Format = texture.format, Packed = packed, Pixels = pixels });
+                Width = texture.width, Height = texture.height, Format = texture.format, Packed = packed, Pixels = pixels,
+                Padded = packed && request is { Padded: true }, Use = request?.Use ?? default });
         }
     }
 
