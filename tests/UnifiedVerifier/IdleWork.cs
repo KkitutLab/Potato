@@ -1,4 +1,5 @@
 using System;
+using ADOFAI;
 using Potato;
 
 internal sealed partial class VirtualFixture
@@ -21,5 +22,30 @@ internal sealed partial class VirtualFixture
             FixedFrameOverhead.NewBlock(other, 5.02) && FixedFrameOverhead.NewBlock(title, 5.02) && FixedFrameOverhead.NewBlock(title, 0), "Audio blocks");
         FixedFrameOverhead.Forget();
         Console.WriteLine("Hidden title, resting joystick and audio blocks PASS");
+    }
+
+    // Mirrors and background filters keep the cameras apart only while they are on, which each frame decides.
+    internal static void MergedCameras()
+    {
+        static LevelEvent Event(LevelEventType type, string key = null, object value = null)
+        {
+            var e = new LevelEvent(1, type);
+            if (key != null) e[key] = value;
+            return e;
+        }
+        static bool Merges(LevelEvent action = null, LevelEvent image = null, string script = "")
+        {
+            var level = new LevelData { miscSettings = new LevelEvent(0, LevelEventType.MiscSettings, GCS.settingsInfo["MiscSettings"]) };
+            level.miscSettings["customClass"] = script;
+            if (action != null) level.levelEvents.Add(action);
+            if (image != null) level.decorations.Add(image);
+            return CameraChain.Stock(level);
+        }
+        Check(Merges() && Merges(Event(LevelEventType.HallOfMirrors)), "A level with mirrors merges its cameras");
+        Check(Merges(Event(LevelEventType.SetFilterAdvanced, "plane", FilterPlane.Background)), "A level with background filters merges its cameras");
+        Check(!Merges(Event(LevelEventType.AddComponent)) && !Merges(Event(LevelEventType.CallMethod)) && !Merges(script: "Script") &&
+            Merges(image: Event(LevelEventType.AddDecoration, "components", "")) &&
+            !Merges(image: Event(LevelEventType.AddDecoration, "components", "Script")), "Custom scripts keep the stock cameras");
+        Console.WriteLine("Merged cameras PASS");
     }
 }

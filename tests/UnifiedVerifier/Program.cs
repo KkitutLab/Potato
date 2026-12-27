@@ -94,6 +94,7 @@ static partial class Program
         FreeRoamCells.Check();
         ParticleOpacity52.Check();
         VirtualFixture.IdleWork();
+        VirtualFixture.MergedCameras();
         VerifyRendering.Run();
         VirtualFixture.FloorGpu45();
         VirtualFixture.DecoGpu45();
