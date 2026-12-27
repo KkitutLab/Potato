@@ -139,6 +139,7 @@ internal sealed partial class VirtualFixture
         Put(sample, "Valid", true);
         ((System.Collections.IDictionary)Get<object>("verified")).Add(0, sample);
         Put(batch, "packing", true);
+        Put(batch, "maxSide", 16384);
         Image Add(int w, int h, Use use, bool known = true)
         {
             var image = new Image { Path = $"{w} {h} {use} {known}", Owner = batch, Width = w, Height = h, Use = use, Known = known, Order = Get<List<Image>>("sized").Count };
@@ -146,7 +147,7 @@ internal sealed partial class VirtualFixture
             return image;
         }
         Image whole = Add(512, 512, Use.Other), own = Add(511, 510, Use.Own), swap = Add(511, 510, Use.Swap), both = Add(511, 512, Use.Own | Use.Swap),
-            tiled = Add(511, 510, Use.Own | Use.Other), small = Add(31, 510, Use.Own), thin = Add(9, 9001, Use.Own), unknown = Add(511, 510, Use.Own, false);
+            tiled = Add(511, 510, Use.Own | Use.Other), few = Add(255, 2001, Use.Other), huge = Add(16385, 300, Use.Other), small = Add(31, 510, Use.Own), thin = Add(9, 9001, Use.Own), unknown = Add(511, 510, Use.Own, false);
         typeof(TexturePrefetch).GetMethod("Arrange", Hidden).Invoke(batch, null);
         void Expect(Image image, bool packed, int wide, int high) =>
             Check(image.Packed == packed && image.Wide == wide && image.High == high, $"{image.Path}: packed {image.Packed}, {image.Wide}x{image.High}");
@@ -154,12 +155,18 @@ internal sealed partial class VirtualFixture
         Expect(own, true, 512, 512);
         Expect(swap, true, 516, 512);
         Expect(both, true, 512, 512);
-        Expect(tiled, false, 511, 510);
+        // Extra texels would show, so the image is resized.
+        Expect(tiled, true, 512, 512);
+        Check(tiled.Resized && !tiled.Padded && tiled.DecodeWidth == 511 && tiled.DecodeHeight == 510 && !own.Resized, "a repeated image keeps its texels");
+        Expect(few, false, 255, 2001);
+        Expect(huge, false, 16385, 300);
         Expect(small, false, 31, 510);
         Expect(thin, false, 9, 9001);
         Expect(unknown, false, 511, 510);
         swap.Format = TextureFormat.DXT5;
         Check(swap.Size == 516 * 512 && swap.Room == 516 * 512 * 5, "memory of a padded image");
+        tiled.Format = TextureFormat.DXT5;
+        Check(tiled.Room == 512 * 512 * 5 + 511 * 510 * 4, "memory of a resized image");
         typeof(TexturePrefetch).GetMethod("Fail", Hidden).Invoke(batch, new object[] { own });
         Check(own.Wide == 511 && !own.Padded, "an image left to the game stays padded");
     }
@@ -187,7 +194,7 @@ internal sealed partial class VirtualFixture
             File.WriteAllBytes(path, Png(w, h, 8, color, Pack(rows, CompressionLevel.Fastest), 65536));
             var image = new Image { Path = path, Use = use };
             Check(image.Probe() && image.Width == w && image.Height == h, "odd PNG header");
-            image.Source = image.Format = color == 2 ? TextureFormat.RGB24 : TextureFormat.RGBA32;
+            var plainFormat = image.Source = image.Format = color == 2 ? TextureFormat.RGB24 : TextureFormat.RGBA32;
             var plain = Bytes(image);
             image.Packed = image.Padded = true;
             image.Format = TextureFormat.DXT5;
@@ -207,6 +214,7 @@ internal sealed partial class VirtualFixture
                     "a padded image under the name of another form");
                 var owner = new TexturePrefetch();
                 typeof(TexturePrefetch).GetField("packing", Hidden).SetValue(owner, true);
+                typeof(TexturePrefetch).GetField("maxSide", Hidden).SetValue(owner, 16384);
                 var again = new Image { Path = path, Use = use, Owner = owner };
                 Check(again.Probe() && again.PackedEntry is { } entry && entry.Width == image.Wide && entry.Height == image.High, "padded image not found again");
                 var read = new byte[image.Size];
@@ -219,6 +227,20 @@ internal sealed partial class VirtualFixture
                 Check(again.Probe() && again.PackedEntry == null, "entry of another use");
                 again = new Image { Path = path, Use = Use.Other, Owner = owner };
                 Check(again.Probe() && again.PackedEntry == null, "entry for a repeated image");
+                // That one is resized and has an entry of its own.
+                (again.SourceWidth, again.SourceHeight, again.Width, again.Height) = (w, h, 700, 600);
+                again.Source = plainFormat;
+                again.Packed = true;
+                again.Format = TextureFormat.DXT5;
+                var resized = Bytes(again);
+                Check(resized.Length == 700 * 600 && !resized.SequenceEqual(new byte[resized.Length]), "nothing resized");
+                CacheWriter.Add(again);
+                CacheWriter.Start();
+                for (int i = 0; (bool)running.GetValue(null); i++) { Check(i < 3000, "cache writer finishes"); Thread.Sleep(10); }
+                again = new Image { Path = path, Use = Use.Other, Owner = owner };
+                Check(again.Probe() && again.PackedEntry is { Width: 700, Height: 600 } && again.Width == w, "resized image not found again");
+                again = new Image { Path = path, Use = use, Owner = owner };
+                Check(again.Probe() && again.PackedEntry.Width == image.Wide, "a padded image takes the resized entry");
             });
         }
 

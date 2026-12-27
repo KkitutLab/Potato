@@ -77,7 +77,7 @@ internal static class PaddedImages
         if (images.Count == 0 || image?.texture is not { } texture || !texture || !images.TryGetValue(texture.GetInstanceID(), out var padded)) return image;
         if (padded.Exact == null)
         {
-            var copy = TextureManager.LoadTexture(padded.Path, out _);
+            var copy = TexturePrefetch.LoadExact(padded.Path);
             // The file is gone. A thin line at the edge is better than no image.
             if (!copy) return image;
             padded.Exact = new TextureManager.CustomSprite(copy, image.fileLastModified, false, false);

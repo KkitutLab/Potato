@@ -570,7 +570,8 @@ internal sealed partial class VirtualFloorStore
         if (!paused)
         {
             var f = new Frame { Song = songTime, Unity = unityTime, Clock = this.tweenTime, Volume = volume };
-            // The first frame anchors tweens created by Seek. Holding there must not move it.
+            // The first frame anchors tweens created by Seek, and later frames anchor animations that started there.
+            // Holding at the same song time (e.g. during a dspTime snap-back) must not shift those start clocks.
             if (frames.Count != 0 && songTime <= scrubTime) return;
             // Frames can share a song time. Each keeps its volume, and the first one dates the tweens that start there.
             if (frames.Count == 0 || frames[frames.Count - 1].Song <= songTime) frames.Add(f);

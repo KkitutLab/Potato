@@ -16,6 +16,11 @@ static partial class Program
         var dsp = new HitsoundDsp();
         var block = new float[2048];
         var impulse = new HitsoundPcm(new[] { .5f }, 1, rate, rate);
+        var every = new HitsoundTimeline(rate, every: true);
+        for (int i = 0; i < 1024; i++) every.Add(impulse, i, 1);
+        every.Finish(512);
+        every.Convolver.Render(block, 2, 0);
+        Require(block.All(x => Math.Abs(x - .5f) < 1e-5f), "dense convolved stereo impulses");
         var plan = new HitsoundTimeline(rate);
         for (int i = 0; i < 32 * 1024; i += 97)
             plan.Add(impulse, HitsoundTimeline.Frame(10 + i / (double)rate, rate), 1);

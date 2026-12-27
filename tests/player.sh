@@ -13,7 +13,8 @@ if [[ ${POTATO_PROBE:-} = pixels ]]; then
     CaptureDir=$(realpath -m "${CaptureDir:?Set CaptureDir to a new directory}")
     [[ ! -e $CaptureDir ]]
 fi
-root=$(mktemp -d "${TMPDIR:-/tmp}/potato-player.XXXXXXXX")
+# PlayerCheck.Load only accepts isolated copies under /tmp.
+root=$(mktemp -d /tmp/potato-player.XXXXXXXX)
 trap 'rm -rf -- "$root"' EXIT
 sha256sum "$chart" > "$root/source.sha"
 mkdir -p "$root"/{home,chart,Mods/{Potato,Verify}}

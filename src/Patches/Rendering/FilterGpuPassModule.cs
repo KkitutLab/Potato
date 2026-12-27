@@ -58,6 +58,13 @@ public sealed class FilterGpuPassModule : IPotatoModule
             RenderGuard.Watch(method);
             harmony.Patch(method, prefix: Hook(nameof(Extra)));
         }
+        foreach (var type in new[] { typeof(CameraFilterPack_Blur_Movie), typeof(CameraFilterPack_Blur_Blurry) })
+        {
+            var method = Render(type);
+            if (!RenderGuard.Exclusive(method)) continue;
+            RenderGuard.Watch(method);
+            harmony.Patch(method, prefix: Hook(nameof(BeginDivisor)), finalizer: Hook(nameof(EndDivisor)));
+        }
     }
 
     public void OnResetCaches()
@@ -105,6 +112,17 @@ public sealed class FilterGpuPassModule : IPotatoModule
         FilterReflectionAndBlitFixModule.Blit(__instance, sourceTexture, destTexture, ___SCMaterial, ref ___TimeX,
             divisor, amount, a, b, c, __instance is CameraFilterPack_Glow_Glow_Color);
         return false;
+    }
+
+    private static void BeginDivisor(ref int ___FastFilter, out int __state)
+    {
+        __state = ___FastFilter;
+        if (___FastFilter < 1) ___FastFilter = 1;
+    }
+
+    private static void EndDivisor(ref int ___FastFilter, int __state)
+    {
+        if (__state < 1) ___FastFilter = __state;
     }
 
     private static bool UseIds() => Main.Settings.FilterPropertyIds && RenderGuard.Gameplay();

@@ -561,6 +561,12 @@ public static partial class PlayerCheck
         var label = root.GetComponentInChildren<UnityEngine.UI.Text>();
         Check(label.font && label.text.Contains(" FPS   |   Frame (ms): avg ") && label.text.Contains("GC 0/1/2: ") &&
             label.preferredWidth < label.rectTransform.rect.width, $"overlay text {label.preferredWidth} {label.text}");
+        string original = label.text;
+        TelemetryOverlay.Show(original + "   |   max 35180.48   |   GC 0/1/2: 12345/12345/12345");
+        Check(label.preferredWidth > 680 && label.rectTransform.rect.width >= label.preferredWidth + 24, "overlay expansion");
+        TelemetryOverlay.Show("60 FPS");
+        Check(label.rectTransform.rect.width == 680, "overlay minimum width");
+        TelemetryOverlay.Show(original);
         int writes = 0, updates = 0;
         string last = label.text;
         for (float end = Time.realtimeSinceStartup + 3; Time.realtimeSinceStartup < end; updates++)

@@ -26,25 +26,27 @@ internal static class CacheWriter
         if (!TextureCache.Enabled || image.Size < Smallest) return;
         lock (queue)
             Enqueue(new TexturePrefetch.Image { Path = image.Path, Length = image.Length, Time = image.Time,
-                Width = image.Width, Height = image.Height, Profile = image.Profile, Format = image.Format, Source = image.Source,
-                Packed = image.Packed, Padded = image.Padded, Use = image.Use });
+                Width = image.Width, Height = image.Height, SourceWidth = image.SourceWidth, SourceHeight = image.SourceHeight,
+                Profile = image.Profile, Format = image.Format, Source = image.Source, Packed = image.Packed, Padded = image.Padded, Use = image.Use });
     }
 
     // Only the player can decode this one. Copy its result before the upload releases it.
     internal static unsafe void Add(Texture2D texture, string path, long length)
     {
         if (!TextureCache.Enabled || !texture.isReadable || texture.mipmapCount != 1 ||
-            texture.format is not (TextureFormat.ARGB32 or TextureFormat.RGBA32 or TextureFormat.RGB24)) return;
+            texture.format is not (TextureFormat.ARGB32 or TextureFormat.RGBA32 or TextureFormat.RGB24 or TextureFormat.DXT5)) return;
         var file = new FileInfo(path);
         var raw = texture.GetRawTextureData<byte>();
-        if (raw.Length < Smallest || !file.Exists || file.Length != length || copied + raw.Length > Budget) return;
+        bool packed = texture.format == TextureFormat.DXT5;
+        long minimum = packed ? Smallest / 4 : Smallest;
+        if (raw.Length < minimum || !file.Exists || file.Length != length || copied + raw.Length > Budget) return;
         var pixels = Marshal.AllocHGlobal(raw.Length);
         Buffer.MemoryCopy(NativeArrayUnsafeUtility.GetUnsafeReadOnlyPtr(raw), (void*)pixels, raw.Length, raw.Length);
         lock (queue)
         {
             copied += raw.Length;
             Enqueue(new TexturePrefetch.Image { Path = path, Length = length, Time = file.LastWriteTimeUtc.Ticks,
-                Width = texture.width, Height = texture.height, Format = texture.format, Pixels = pixels });
+                Width = texture.width, Height = texture.height, Format = texture.format, Packed = packed, Pixels = pixels });
         }
     }
 
