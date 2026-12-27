@@ -93,6 +93,7 @@ static partial class Program
         VirtualFixture.EditorChecks();
         FreeRoamCells.Check();
         ParticleOpacity52.Check();
+        VirtualFixture.IdleWork();
         VerifyRendering.Run();
         VirtualFixture.FloorGpu45();
         VirtualFixture.DecoGpu45();
@@ -451,7 +452,8 @@ static partial class Program
             !Calls(typeof(TextureManager), "AddTexture", "GuardSprite") &&
             Calls(typeof(ffxSetFilterAdvancedPlus), "ResetFilters", "Resolve") &&
             Calls(typeof(scrConductor), "PropagateOnBeat", "Notify") &&
-            Calls(typeof(ffxMoveDecorationsPlus), "StartEffect", "Tagged"), "Missing scoped call rewrite");
+            Calls(typeof(ffxMoveDecorationsPlus), "StartEffect", "Tagged") &&
+            Calls(typeof(scrHUDText), "Update", "SetShown") && Calls(typeof(scrHUDText), "Update", "SetShadow"), "Missing scoped call rewrite");
         var iterator = AccessTools.EnumeratorMoveNext(AccessTools.Method(typeof(scrTextDecoration), "SetCollider", Type.EmptyTypes));
         Require(PatchProcessor.GetCurrentInstructions(iterator).Any(c => c.Calls(AccessTools.Method(
             typeof(DecorationRuntimeFastPathModule), "Acquire"))), "Text lease");
