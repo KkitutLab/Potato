@@ -95,6 +95,7 @@ static partial class Program
         ParticleOpacity52.Check();
         VirtualFixture.IdleWork();
         VirtualFixture.MergedCameras();
+        VirtualFixture.MotionBlur();
         VerifyRendering.Run();
         VirtualFixture.FloorGpu45();
         VirtualFixture.DecoGpu45();

@@ -17,6 +17,8 @@ internal static partial class DecoBatch
     private static Shader legacyProgram, modernProgram;
     // By DecorationBlendMode. Null where blended and masked rows must stay native.
     private static Shader[] blendPrograms;
+    // legacyProgram for draws with at most 1, 2, 4 and 8 images, then the same with the lookup of empty parts. Null when missing.
+    private static Shader[] smallPrograms;
     private static bool programChecked;
 
     private static bool ProgramReady()
@@ -29,6 +31,8 @@ internal static partial class DecoBatch
         modernProgram = shaders[1];
         blendPrograms = GpuPrograms.Load(DecoQuadProgram.Bundle, GpuPrograms.BlendDraws,
             "decolegacy", "decoblend1", "decoblend2", "decoblend3", "decoblend4", "decoblend5", "decoblend6");
+        smallPrograms = GpuPrograms.LoadDirect3D11(GpuPrograms.SmallDraws, "decoplain1", "decoplain2", "decoplain4", "decoplain8",
+            "decocells1", "decocells2", "decocells4", "decocells8");
         PrepareOcclusion();
         return modernProgram;
     }
@@ -389,6 +393,7 @@ internal static partial class DecoBatch
                         index = Bind(n++, run, ref used);
                     }
                     Runs[n - 1].End = to;
+                    Runs[n - 1].Used = Math.Max(Runs[n - 1].Used, index + 1);
                     Tag(start, Math.Min(run.End, to), index);
                 }
             }

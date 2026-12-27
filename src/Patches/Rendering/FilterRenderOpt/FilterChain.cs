@@ -17,12 +17,13 @@ internal static class FilterChain
 {
     private static readonly int invViewProj = Shader.PropertyToID("_InvViewProj"), prevViewProj = Shader.PropertyToID("_PrevViewProj"),
         toPrev = Shader.PropertyToID("_ToPrevViewProjCombined"), maxVelocityId = Shader.PropertyToID("_MaxVelocity"),
-        maxRadius = Shader.PropertyToID("_MaxRadiusOrKInPaper"), minVelocityId = Shader.PropertyToID("_MinVelocity"),
-        velocityScaleId = Shader.PropertyToID("_VelocityScale"), jitterId = Shader.PropertyToID("_Jitter"),
-        noise = Shader.PropertyToID("_NoiseTex"), velocity = Shader.PropertyToID("_VelTex"),
-        neighbours = Shader.PropertyToID("_NeighbourMaxTex"), tiles = Shader.PropertyToID("_TileTexDebug"),
-        softZ = Shader.PropertyToID("_SoftZDistance"),
+        minVelocityId = Shader.PropertyToID("_MinVelocity"), velocityScaleId = Shader.PropertyToID("_VelocityScale"),
+        tiles = Shader.PropertyToID("_TileTexDebug"),
         medium = Shader.PropertyToID("_MediumBloom"), large = Shader.PropertyToID("_LargeBloom"), param1 = Shader.PropertyToID("_Param1");
+    // MotionPasses uses the same names.
+    internal static readonly int MaxRadius = Shader.PropertyToID("_MaxRadiusOrKInPaper"), Jitter = Shader.PropertyToID("_Jitter"),
+        Noise = Shader.PropertyToID("_NoiseTex"), Velocity = Shader.PropertyToID("_VelTex"),
+        Neighbours = Shader.PropertyToID("_NeighbourMaxTex"), SoftZ = Shader.PropertyToID("_SoftZDistance");
 
     private static readonly AccessTools.FieldRef<CameraMotionBlur, Material> motionMaterial =
         AccessTools.FieldRefAccess<CameraMotionBlur, Material>("motionBlurMaterial");
@@ -188,26 +189,40 @@ internal static class FilterChain
         int down = fx.velocityDownsample, width = Divide(source.width, down), height = Divide(source.height, down);
         fx.maxVelocity = Mathf.Min(Mathf.Max(2f, fx.maxVelocity), 10f);
         int columns = Divide(width, (int)fx.maxVelocity), rows = Divide(height, (int)fx.maxVelocity);
-        float radius = width / columns;
-        RenderTexture speed = Rent(width, height, pair), tile = Rent(columns, rows, pair), near = Rent(columns, rows, pair);
+        float radius = width / columns, softness = Mathf.Max(0.00025f, fx.softZDistance);
+        var depth = MotionPasses.Depth(fx, motionCamera(fx), source);
+        var speed = depth ? MotionPasses.Prepare(width, height, columns, rows, (int)radius, pair) : null;
+        bool own = speed;
+        if (!own) speed = Rent(width, height, pair);
         if (fx.noiseTexture && fx.noiseTexture.filterMode != FilterMode.Point) fx.noiseTexture.filterMode = FilterMode.Point;
         if (source.wrapMode != TextureWrapMode.Clamp) source.wrapMode = TextureWrapMode.Clamp;
 
         Follow(fx);
         var inverse = Matrix4x4.Inverse(current(fx));
         ref var before = ref previous(fx);
+        var view = before * inverse;
+        material.SetMatrix(toPrev, view);
+        material.SetFloat(maxVelocityId, radius);
+        material.SetFloat(velocityScaleId, fx.velocityScale);
+        if (own)
+        {
+            Graphics.Blit(source, speed, material, 0);
+            Keep(fx);
+            if (source.filterMode != FilterMode.Bilinear) source.filterMode = FilterMode.Bilinear;
+            MotionPasses.Draw(source, output, depth, fx.noiseTexture, radius, fx.jitter, softness,
+                MotionPasses.Still(view, width, height, fx.velocityScale));
+            return false;
+        }
+        RenderTexture tile = Rent(columns, rows, pair), near = Rent(columns, rows, pair);
         material.SetMatrix(invViewProj, inverse);
         material.SetMatrix(prevViewProj, before);
-        material.SetMatrix(toPrev, before * inverse);
-        material.SetFloat(maxVelocityId, radius);
-        material.SetFloat(maxRadius, radius);
+        material.SetFloat(MaxRadius, radius);
         material.SetFloat(minVelocityId, fx.minVelocity);
-        material.SetFloat(velocityScaleId, fx.velocityScale);
-        material.SetFloat(jitterId, fx.jitter);
-        material.SetFloat(softZ, Mathf.Max(0.00025f, fx.softZDistance));
-        material.SetTexture(noise, fx.noiseTexture);
-        material.SetTexture(velocity, speed);
-        material.SetTexture(neighbours, near);
+        material.SetFloat(Jitter, fx.jitter);
+        material.SetFloat(SoftZ, softness);
+        material.SetTexture(Noise, fx.noiseTexture);
+        material.SetTexture(Velocity, speed);
+        material.SetTexture(Neighbours, near);
         material.SetTexture(tiles, tile);
         Graphics.Blit(source, speed, material, 0);
         Keep(fx);

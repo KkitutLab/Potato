@@ -60,6 +60,8 @@ public sealed class PotatoSettings : UnityModManager.ModSettings
     public bool FilterPropertyIds = true;
     // Leaves out the pass of a filter at a value that changes nothing.
     public bool RestIdleFilters = true;
+    // Direct3D 11 only: the motion blur reads less and gives the same picture.
+    public bool FastMotionBlur = true;
     public bool ExtraFilterLifetimeFix = true;
     // 1 = native. 0.75 and 0.5 reduce quality on camera Glow/Tilt intermediates.
     public float FilterResolutionScale = 1.0f;

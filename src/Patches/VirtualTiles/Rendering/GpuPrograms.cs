@@ -8,17 +8,23 @@ namespace Potato;
 // Loads the embedded programs for the running graphics API. Null means that the stock shaders stay in use.
 internal static class GpuPrograms
 {
-    internal static Shader[] Load(string glcore, Func<Shader, bool> draws, params string[] names)
-    {
-        var api = SystemInfo.graphicsDeviceType;
-        string source = api switch
+    internal static Shader[] Load(string glcore, Func<Shader, bool> draws, params string[] names) =>
+        Open(SystemInfo.graphicsDeviceType switch
         {
             GraphicsDeviceType.OpenGLCore => glcore,
             GraphicsDeviceType.Direct3D11 => PortablePrograms.Direct3D11,
             GraphicsDeviceType.Vulkan => PortablePrograms.Vulkan,
             GraphicsDeviceType.Metal => PortablePrograms.Metal,
             _ => null
-        };
+        }, draws, names);
+
+    // Programs that only Direct3D 11 has. In a bundle of their own, so that the older programs keep their bytes.
+    internal static Shader[] LoadDirect3D11(Func<Shader, bool> draws, params string[] names) =>
+        Open(SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D11 ? Direct3D11Programs.Bundle : null, draws, names);
+
+    private static Shader[] Open(string source, Func<Shader, bool> draws, string[] names)
+    {
+        var api = SystemInfo.graphicsDeviceType;
         if (source == null || QualitySettings.activeColorSpace != ColorSpace.Gamma || Application.unityVersion != "6000.3.25f1") return null;
         try
         {
@@ -64,6 +70,13 @@ internal static class GpuPrograms
 
     internal static bool DecoDraws(Shader shader) => DecoDraws(shader, 0, CompareFunction.Always, _ => paint);
 
+    // The last image that the program knows. Its name ends with their number.
+    internal static bool SmallDraws(Shader shader)
+    {
+        int last = shader.name[^1] - '1';
+        return DecoDraws(shader, 0, CompareFunction.Always, _ => paint, image: last) && (!shader.name.Contains("Cells") || CellDraws(shader, last));
+    }
+
     // Also covers the sprite mask test and, for a blended program, the orientation of the screen copy.
     internal static bool BlendDraws(Shader shader)
     {
@@ -95,14 +108,16 @@ internal static class GpuPrograms
     }
 
     // Column 3 marks the left half of the image as empty. The other columns must not be read.
-    internal static bool CellDraws(Shader shader)
+    internal static bool CellDraws(Shader shader) => CellDraws(shader, 7);
+
+    private static bool CellDraws(Shader shader, int image)
     {
         var cells = new Texture2D(256, 64, TextureFormat.RGBA32, false);
         try
         {
             cells.SetPixels32(Enumerable.Range(0, 256 * 64).Select(i => new Color32((byte)(i % 256 is >= 160 and < 192 ? 0 : 255), 0, 0, 255)).ToArray());
             cells.Apply(false);
-            return DecoDraws(shader, 0, CompareFunction.Always, i => i % 4 == 0 ? default : paint, cells: cells);
+            return DecoDraws(shader, 0, CompareFunction.Always, i => i % 4 == 0 ? default : paint, cells: cells, image: image);
         }
         finally { UnityEngine.Object.DestroyImmediate(cells); }
     }
@@ -119,7 +134,7 @@ internal static class GpuPrograms
     }
 
     private static bool DecoDraws(Shader shader, uint stencil, CompareFunction compare, Func<int, Color32> want,
-        int rank = 0, Material occluder = null, Texture2D cells = null)
+        int rank = 0, Material occluder = null, Texture2D cells = null, int image = 7)
     {
         var mesh = Quad();
         // Same layout as the live buffer: 16 floats per slot, then opacity, then texture index.
@@ -135,7 +150,7 @@ internal static class GpuPrograms
         data[27] = paint.g / 255f;
         data[31] = paint.b / 255f;
         data[33] = 1;
-        data[37] = 7;
+        data[37] = image;
         mesh.SetVertexBufferParams(4, new VertexAttributeDescriptor(VertexAttribute.Position, VertexAttributeFormat.Float32, 4, 0),
             new VertexAttributeDescriptor(VertexAttribute.TexCoord0, VertexAttributeFormat.Float32, 4, 1));
         mesh.SetVertexBufferData(Enumerable.Range(4, 4).Select(i => new Vector4(i, 8, 9, DecoBatch.RankDepth(rank))).ToArray(), 0, 0, 4, 0);
@@ -153,13 +168,11 @@ internal static class GpuPrograms
                 material.SetFloat("_StencilComp", (float)compare);
                 material.SetBuffer("_PotatoData", buffer);
                 material.SetVectorArray("_Params", Enumerable.Repeat(new Vector4(1, 1, 0, 0), 8).ToArray());
-                material.SetTexture("_MainTex", Texture2D.blackTexture);
-                for (int i = 1; i < 7; i++) material.SetTexture("_Tex" + i, Texture2D.blackTexture);
-                material.SetTexture("_Tex7", Texture2D.whiteTexture);
+                for (int i = 0; i < 8; i++) material.SetTexture(i == 0 ? "_MainTex" : "_Tex" + i, i == image ? Texture2D.whiteTexture : Texture2D.blackTexture);
                 if (occluder) material.SetFloat("_Depth", 1);
                 if (!cells) return;
                 material.SetTexture("_Cells", cells);
-                material.SetVectorArray("_Slots", Enumerable.Range(0, 8).Select(i => new Vector4(i == 7 ? 3 : 1, 0)).ToArray());
+                material.SetVectorArray("_Slots", Enumerable.Range(0, 8).Select(i => new Vector4(i == image ? 3 : 1, 0)).ToArray());
             }, want, stencil, occluder);
         }
         finally { UnityEngine.Object.DestroyImmediate(screen); }

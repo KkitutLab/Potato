@@ -23,6 +23,7 @@ internal sealed partial class VirtualFixture
             Uploads45(1, 32);
             Uploads45(4, 256);
             Records45();
+            SmallPrograms();
             Guard45();
             Uniforms45();
             FocusSize();
@@ -268,6 +269,7 @@ internal sealed partial class VirtualFixture
                     Check(run.Start >= end && run.End > run.Start && run.End <= count, "run order");
                     Check(n == 0 || !submitted[n - 1].Matches(run) || run.Start - submitted[n - 1].End >= DecoBatch.DecoPage.Skip, "adjacent equal runs");
                     end = run.End;
+                    int used = page.Runs[n].Used;
                     for (int i = run.Start; i < run.End; i++)
                     {
                         var g = gpu[i];
@@ -275,6 +277,7 @@ internal sealed partial class VirtualFixture
                         Check(area == model[i].Active, "hidden record area");
                         if (!area) continue;
                         Check(run.Matches(Key45(model[i])), "run key");
+                        Check(page.Index[i] < used && used <= DecoBatch.Run.Textures, "images of a draw");
                         var q = model[i].Quad;
                         var t = model[i].Tint;
                         Check(((Vector3)g.A).Equals(q.A) && ((Vector3)g.B).Equals(q.B) && ((Vector3)g.C).Equals(q.C) &&
@@ -340,6 +343,57 @@ internal sealed partial class VirtualFixture
                 Update();
                 Verify();
             }
+        }
+    }
+
+    private delegate int Small(in DecoBatch.Run run, int bound);
+
+    // A draw gets the smallest program with room for its images. One that is large enough stays.
+    private static void SmallPrograms()
+    {
+        var view = AccessTools.Inner(typeof(DecoBatch), "View");
+        var small = AccessTools.MethodDelegate<Small>(AccessTools.DeclaredMethod(view, "Small"));
+        var capacity = AccessTools.MethodDelegate<Func<int, int>>(AccessTools.DeclaredMethod(view, "Capacity"));
+        FieldInfo programs = AccessTools.Field(typeof(DecoBatch), "smallPrograms"), cells = AccessTools.Field(typeof(DecoBatch), "cells");
+        var slots = (Dictionary<Texture2D, int>)AccessTools.Field(typeof(DecoBatch), "cellSlots").GetValue(null);
+        // Every second image has known empty parts.
+        var textures = Enumerable.Range(0, 16).Select(i => New45<Texture2D>(i + 1)).ToArray();
+        for (int i = 0; i < textures.Length; i++) slots.Add(textures[i], i % 2 * (i + 1));
+        try
+        {
+            cells.SetValue(null, New45<RenderTexture>(1));
+            DecoBatch.Run Draw(int used, int empty)
+            {
+                var run = new DecoBatch.Run { Legacy = true, Used = used, Keys = new DecoBatch.Run[DecoBatch.Run.Textures] };
+                for (int i = 0; i < run.Keys.Length; i++)
+                    run.Keys[i] = new DecoBatch.Run { Texture = textures[i * 2 + (i == used - 1 ? empty : 1)], Legacy = true, Smooth = i < used, Tile = Vector2.one, End = 1 };
+                for (int i = 0; i < used - 1; i++) run.Keys[i].Texture = textures[i * 2];
+                return run;
+            }
+            Check(small(Draw(1, 0), 0) == 0, "image program without a bundle");
+            programs.SetValue(null, new Shader[8]);
+            for (int used = 1; used <= DecoBatch.Run.Textures; used++)
+                for (int empty = 0; empty < 2; empty++)
+                {
+                    var run = Draw(used, empty);
+                    int least = small(run, 0);
+                    Check(least != 0 && capacity(least) >= used && capacity(least) < used * 2 && least > 4 == (empty == 1), $"image program {least} for {used} {empty}");
+                    for (int bound = 1; bound <= 8; bound++)
+                    {
+                        bool fits = capacity(bound) >= used && (bound > 4 || empty == 0);
+                        Check(small(run, bound) == (fits ? bound : least), $"bound image program {bound} for {used} {empty}");
+                    }
+                    run.Keys[used - 1].Smooth = false;
+                    Check(small(run, 0) == 0 && small(run, 8) == 0, "point sampling needs the full program");
+                    run.Keys[used - 1].Smooth = true;
+                    Check(small(run with { Blend = DecorationBlendMode.Screen }, 8) == 0 && small(run with { Legacy = false }, 8) == 0, "other programs have one size");
+                }
+        }
+        finally
+        {
+            programs.SetValue(null, null);
+            cells.SetValue(null, null);
+            slots.Clear();
         }
     }
 

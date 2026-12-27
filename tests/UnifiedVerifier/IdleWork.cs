@@ -1,6 +1,7 @@
 using System;
 using ADOFAI;
 using Potato;
+using UnityEngine;
 
 internal sealed partial class VirtualFixture
 {
@@ -22,6 +23,44 @@ internal sealed partial class VirtualFixture
             FixedFrameOverhead.NewBlock(other, 5.02) && FixedFrameOverhead.NewBlock(title, 5.02) && FixedFrameOverhead.NewBlock(title, 0), "Audio blocks");
         FixedFrameOverhead.Forget();
         Console.WriteLine("Hidden title, resting joystick and audio blocks PASS");
+    }
+
+    // The quickest way through the motion blur reads one velocity per pixel, which is right only while no pixel moves by half its size.
+    internal static void MotionBlur()
+    {
+        var random = new System.Random(4);
+        float Any(float most) => (float)(random.NextDouble() * 2 - 1) * most;
+        int still = 0, moving = 0;
+        for (int n = 0; n < 20000; n++)
+        {
+            var (width, height) = n % 2 == 0 ? (1920f, 1080f) : (1366f, 768f);
+            float scale = n % 3 == 0 ? .375f : .1f + (float)random.NextDouble();
+            var view = Matrix4x4.identity;
+            float most = n % 5 == 0 ? .01f : .001f;
+            (view.m00, view.m01, view.m03) = (1 + Any(most), Any(most), Any(most));
+            (view.m10, view.m11, view.m13) = (Any(most), 1 + Any(most), Any(most));
+            double longest = 0;
+            for (int y = 0; y <= 8; y++)
+                for (int x = 0; x <= 8; x++)
+                {
+                    double u = x / 4.0 - 1, v = y / 4.0 - 1;
+                    double across = (u - (view.m00 * u + view.m01 * v + view.m03)) * width * scale / 2;
+                    double up = (v - (view.m10 * u + view.m11 * v + view.m13)) * height * scale / 2;
+                    longest = Math.Max(longest, Math.Sqrt(across * across + up * up));
+                }
+            bool says = MotionPasses.Still(view, width, height, scale);
+            Check(Math.Abs(longest - .49) < 1e-4 || says == longest < .49, $"Motion blur of a view that moves by {longest} pixels");
+            if (says) still++; else moving++;
+        }
+        Check(still > 1000 && moving > 1000, "Views that move and views that do not");
+        var turned = Matrix4x4.identity;
+        Check(MotionPasses.Still(turned, 1920, 1080, .375f), "A view at rest");
+        turned.m31 = 1e-6f;
+        Check(!MotionPasses.Still(turned, 1920, 1080, .375f), "A view with perspective");
+        turned.m31 = 0;
+        turned.m03 = float.NaN;
+        Check(!MotionPasses.Still(turned, 1920, 1080, .375f), "A broken view");
+        Console.WriteLine("Motion blur PASS");
     }
 
     // Mirrors and background filters keep the cameras apart only while they are on, which each frame decides.

@@ -90,6 +90,8 @@ internal static class FilterFusion
     private static void Prepare()
     {
         Forget();
+        try { MotionPasses.Load(); }
+        catch (Exception ex) { Main.Warn($"The motion blur keeps the game's own passes: {ex.Message}"); }
         if (tested) return;
         tested = true;
         try { Load(); }
@@ -132,12 +134,14 @@ internal static class FilterFusion
         slotCount = passCount = cursor = 0;
         Array.Clear(slots, 0, slots.Length);
         for (int i = 0; i < images.Length; i++) Release(ref images[i]);
+        MotionPasses.Release();
     }
 
     internal static void Shutdown()
     {
         Ready = tested = false;
         Forget();
+        MotionPasses.Shutdown();
         for (int i = 0; i < Programs; i++)
         {
             if (programs[i]) UnityEngine.Object.DestroyImmediate(programs[i]);

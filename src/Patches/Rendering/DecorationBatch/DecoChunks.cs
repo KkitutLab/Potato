@@ -133,6 +133,8 @@ internal static partial class DecoBatch
         // A record draw binds several keys. An entry with End 0 is empty.
         internal const int Textures = 8;
         internal Run[] Keys;
+        // The visible members use only the first keys.
+        internal int Used;
 
         // A draw has one shader, one stencil test and one render queue.
         internal bool SameProgram(in Run r) => Legacy == r.Legacy && Mask == r.Mask && Blend == r.Blend && Layer == r.Layer;
@@ -201,7 +203,8 @@ internal static partial class DecoBatch
         private readonly (int Page, int Offset)[] location = new (int, int)[rows.Length];
         private readonly int[] dirtyChunks = new int[pages.Length];
         private const int Programs = 5 + 7 * 3;
-        private readonly Material[] variants = new Material[Programs];
+        // By program, then by the size that Small returns.
+        private readonly Material[] variants = new Material[Programs * 9];
         // The same programs for the runs between native images.
         private readonly Dictionary<int, Material> layered = new();
         private readonly MaterialPropertyBlock block = new();
@@ -334,6 +337,13 @@ internal static partial class DecoBatch
                         ref var s = ref owner.At(pages[page][i]);
                         Variant(new Run { Legacy = s.Legacy, Smooth = s.Smooth, Blend = s.Blend, Mask = s.Mask, Layer = layers[i] }, buffer != null);
                     }
+            // Every size, so that Warm compiles it before Play.
+            if (buffer != null && smallPrograms != null)
+                foreach (var mask in new[] { MaskingType.None, MaskingType.VisibleInsideMask, MaskingType.VisibleOutsideMask })
+                {
+                    var run = new Run { Legacy = true, Mask = mask };
+                    for (int size = 1; size <= smallPrograms.Length && variants[Slot(run, true)] is not null; size++) Variant(run, true, size);
+                }
             int first = 0;
             for (int i = 0; i < pages.Length; i++)
             {
@@ -384,27 +394,50 @@ internal static partial class DecoBatch
             return places;
         }
 
-        private Material Variant(in Run run, bool records = false)
+        // The smallest program for the visible images of a draw: 1 to 4 for up to 1, 2, 4 and 8 of them, 5 to 8 with the lookup of
+        // empty parts, 0 when only the full program will do. The bound one stays while it fits, because a new one binds the whole page.
+        private static int Small(in Run run, int bound)
+        {
+            if (smallPrograms == null || !run.Legacy || run.Blend != DecorationBlendMode.None) return 0;
+            bool lookup = false;
+            for (int i = 0; i < run.Used; i++)
+            {
+                ref var key = ref run.Keys[i];
+                if (key.End == 0) continue;
+                if (!key.Smooth) return 0;
+                lookup |= EmptyCells(key.Texture, key.Tile) != 0;
+            }
+            if (run.Used <= Capacity(bound) && bound != 0 && (bound > 4 || !lookup)) return bound;
+            return (run.Used <= 1 ? 1 : run.Used == 2 ? 2 : run.Used <= 4 ? 3 : 4) + (lookup ? 4 : 0);
+        }
+
+        // How many images a program of this size draws.
+        private static int Capacity(int small) => small == 0 ? Run.Textures : 1 << (small - 1 & 3);
+
+        // Records carry the sampling mode, so one program covers both.
+        private static int Slot(in Run run, bool records) => !records ? !run.Legacy ? 2 : run.Smooth ? 1 : 0 : !run.Legacy ? 4 :
+            run.Blend == DecorationBlendMode.None && run.Mask == MaskingType.None ? 3 : 5 + (int)run.Blend * 3 +
+            (run.Mask == MaskingType.VisibleInsideMask ? 1 : run.Mask == MaskingType.VisibleOutsideMask ? 2 : 0);
+
+        private Material Variant(in Run run, bool records = false, int small = 0)
         {
             bool blend = run.Blend != DecorationBlendMode.None;
             if (blend && !records) return blends[(run.Blend, run.Smooth)];
-            // Records carry the sampling mode, so one program covers both.
-            int slot = !records ? !run.Legacy ? 2 : run.Smooth ? 1 : 0 : !run.Legacy ? 4 :
-                !blend && run.Mask == MaskingType.None ? 3 : 5 + (int)run.Blend * 3 +
-                (run.Mask == MaskingType.VisibleInsideMask ? 1 : run.Mask == MaskingType.VisibleOutsideMask ? 2 : 0);
+            int slot = small * Programs + Slot(run, records);
             if (run.Layer != 0)
             {
-                if (!layered.TryGetValue(run.Layer * Programs + slot, out var known))
+                if (!layered.TryGetValue(run.Layer * variants.Length + slot, out var known))
                 {
-                    known = new Material(Variant(run with { Layer = 0 }, records)) { hideFlags = HideFlags.HideAndDontSave, renderQueue = DecoStore.FirstLayer + run.Layer };
-                    if (records) known.SetBuffer("_PotatoData", buffer);
-                    layered.Add(run.Layer * Programs + slot, known);
+                    known = new Material(Variant(run with { Layer = 0 }, records, small)) { hideFlags = HideFlags.HideAndDontSave, renderQueue = DecoStore.FirstLayer + run.Layer };
+                    if (records) Connect(known);
+                    layered.Add(run.Layer * variants.Length + slot, known);
                 }
                 return known;
             }
             if (variants[slot] is null)
             {
-                var m = new Material(records ? blend ? blendPrograms[(int)run.Blend] : run.Legacy ? legacyProgram : modernProgram : run.Legacy ? legacy : modern)
+                var m = new Material(small != 0 ? smallPrograms[small - 1] : records ? blend ? blendPrograms[(int)run.Blend] :
+                    run.Legacy ? legacyProgram : modernProgram : run.Legacy ? legacy : modern)
                     { hideFlags = HideFlags.HideAndDontSave };
                 // Stock draws the blended rows of a depth after all its normal rows.
                 if (blend) m.renderQueue = 3001;
@@ -412,13 +445,20 @@ internal static partial class DecoBatch
                     ? CompareFunction.LessEqual : CompareFunction.Greater));
                 if (records)
                 {
-                    m.SetBuffer("_PotatoData", buffer);
+                    Connect(m);
                     if (cells) m.SetTexture("_Cells", cells);
                 }
                 else if (run.Legacy) m.SetPointSamplingVariant(!run.Smooth);
                 variants[slot] = m;
             }
             return variants[slot];
+        }
+
+        // A smaller program between native images gets its material only when a draw first needs it, so occluders can be on already.
+        private void Connect(Material m)
+        {
+            m.SetBuffer("_PotatoData", buffer);
+            m.SetFloat("_Depth", occluding ? 1 : 0);
         }
 
         internal void Warm(Action<Material> add)
@@ -639,6 +679,8 @@ internal static partial class DecoBatch
             private readonly MaskingType[] masks;
             private readonly int[] layers;
             private int layer = -1, submitted;
+            // The size of the program that each draw has.
+            private int[] small = Array.Empty<int>();
             private bool grabs;
             private Bounds extent;
 
@@ -828,11 +870,17 @@ internal static partial class DecoBatch
                 // Unity logs a warning when a range overlaps one that is still stale.
                 for (int i = 0; i < submitted; i++)
                     if (i >= count || (page.Changes[i] & DecoPage.RangeChanged) != 0) Clear(i);
+                if (small.Length < count) Array.Resize(ref small, page.Runs.Length);
                 for (int i = 0; i < count; i++)
                 {
                     int change = page.Changes[i];
-                    if (i < submitted) rebind |= !ReferenceEquals(materials[i], v.Variant(page.Runs[i], true));
-                    if (resized || (change & DecoPage.RangeChanged) != 0) Submesh(i, page.Runs[i], bounds);
+                    ref var run = ref page.Runs[i];
+                    if (i < submitted)
+                    {
+                        if ((change & DecoPage.KeyChanged) != 0 || run.Used > Capacity(small[i])) small[i] = Small(run, small[i]);
+                        rebind |= !ReferenceEquals(materials[i], v.Variant(run, true, small[i]));
+                    }
+                    if (resized || (change & DecoPage.RangeChanged) != 0) Submesh(i, run, bounds);
                 }
                 if (grabbing) mesh.SetSubMesh(count, new SubMeshDescriptor(members.Length * 6, 3) { vertexCount = 4, bounds = bounds }, Flags);
                 submitted = total;
@@ -840,7 +888,7 @@ internal static partial class DecoBatch
                 if (rebind)
                 {
                     materials.Clear();
-                    for (int i = 0; i < count; i++) materials.Add(v.Variant(page.Runs[i], true));
+                    for (int i = 0; i < count; i++) materials.Add(v.Variant(page.Runs[i], true, small[i] = Small(page.Runs[i], 0)));
                     if (grabbing) materials.Add(grab);
                     Renderer.SetSharedMaterials(materials);
                 }
