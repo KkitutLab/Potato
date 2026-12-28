@@ -57,6 +57,8 @@ public sealed class PotatoSettings : UnityModManager.ModSettings
     public bool RestIdleFilters = true;
     // Builds the programs of a chart's filters before it starts instead of at their first use.
     public bool PrewarmFilters = true;
+    // Compiles the code of effects outside of play instead of at its first call.
+    public bool PrewarmCode = true;
     // Direct3D 11 only: the motion blur reads less and gives the same picture.
     public bool FastMotionBlur = true;
     public bool ExtraFilterLifetimeFix = true;

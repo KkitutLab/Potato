@@ -117,6 +117,7 @@ public static class Main
             Context.Registry.AttachRenderer();
             LevelLifecycle.RefreshOwners();
         }
+        JitPrewarm.Tick(controller());
         if (!Settings.EnableTelemetry) { TelemetryOverlay.Clear(); return; }
         PotatoStats.Sample(Time.unscaledDeltaTime);
         if (Settings.EnableTelemetryOverlay)
@@ -220,6 +221,7 @@ public static class Main
 
         if (Toggle("Stutter & GC Control", out on, stackalloc[] { s.GcAndResourceSweepOpt, s.EnableGcLoadingSlice }))
             s.GcAndResourceSweepOpt = s.EnableGcLoadingSlice = on;
+        s.PrewarmCode = GUILayout.Toggle(s.PrewarmCode, "Prepare code outside of play — Fewer stalls in the first play after the game starts.");
 
         GUI.enabled = enabled && !(VirtualTileRuntime.Active || VirtualEditor.Busy);
         if (Toggle("Virtual Tiles", out on, s.VirtualTileMode == VirtualTileMode.On))
