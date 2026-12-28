@@ -948,6 +948,101 @@ internal sealed partial class VirtualFixture
             var patched = ((IEnumerable<CodeInstruction>)specialMethod.Invoke(null, new object[] { il, target, gen })).ToList();
             Check(!patched.Any(op => op.Calls(cultureStarts)), $"Special left culture StartsWith on {target.Name}");
         }
+
+        // 8. VirtualTween.Sample and VirtualDecorationScheduler Factor.Evaluate all-Ease parity (including Flash & Unset) vs live DOTween.
+        var dtInit = AccessTools.Field(typeof(DG.Tweening.DOTween), "initialized");
+        var dtTo = AccessTools.Method(typeof(DG.Tweening.DOTween), "To", new[]
+        {
+            typeof(DG.Tweening.Core.DOGetter<float>), typeof(DG.Tweening.Core.DOSetter<float>), typeof(float), typeof(float)
+        });
+        var dtEase = Array.Find(typeof(DG.Tweening.TweenSettingsExtensions).GetMethods(), m => m.Name == "SetEase" &&
+            m.GetParameters().Length == 2 && m.GetParameters()[1].ParameterType == typeof(DG.Tweening.Ease)).MakeGenericMethod(typeof(DG.Tweening.Tween));
+        bool oldDt = (bool)dtInit.GetValue(null);
+        dtInit.SetValue(null, true);
+        try
+        {
+            var eStore = new DecoStore(1);
+            var eLanes = new VirtualTween[width];
+            var ePend = new int[1];
+            var eLive = new int[1];
+            var eJoints = Array.CreateInstance(schedType.GetNestedType("Joint", BindingFlags.NonPublic), 1);
+            SetF("logical", eStore); SetF("live", eLive); SetF("pending", ePend); SetF("lanes", eLanes); SetF("joints", eJoints);
+            foreach (DG.Tweening.Ease ease in Enum.GetValues(typeof(DG.Tweening.Ease)))
+            {
+                if (ease is DG.Tweening.Ease.INTERNAL_Zero or DG.Tweening.Ease.INTERNAL_Custom) continue;
+                float value = 0f;
+                var tween = (DG.Tweening.Tween)dtTo.Invoke(null, new object[]
+                {
+                    (DG.Tweening.Core.DOGetter<float>)(() => value), (DG.Tweening.Core.DOSetter<float>)(x => value = x), 10f, 1f
+                });
+                dtEase.Invoke(null, new object[] { tween, ease });
+                var vt = new VirtualTween { From = Vector4.zero, To = new Vector4(10f, 0, 0, 0), Start = 0, Duration = 1f, Ease = ease };
+                eLanes[10] = vt;
+                foreach (float t in new[] { 0.25f, 0.5f, 0.65f, 0.75f, 0.999f })
+                {
+                    DG.Tweening.TweenExtensions.Goto(tween, t);
+                    float sample = vt.Sample(t, out _).x;
+                    Check(Math.Abs(sample - value) < 1e-5f, $"VirtualTween.Sample {ease}@{t}: {sample} != {value}");
+                    eLive[0] = 0; ePend[0] = opBit; SetF("count", 1);
+                    eStore.At(0).Opacity = -1f;
+                    sched.Tick(t);
+                    Check(Math.Abs(eStore.At(0).Opacity - value) < 1e-5f, $"Factor.Evaluate {ease}@{t}: {eStore.At(0).Opacity} != {value}");
+                }
+                DG.Tweening.TweenExtensions.Kill(tween);
+            }
+        }
+        finally { dtInit.SetValue(null, oldDt); }
+
+        // 9. Closed-form Label.ScaleAt parity against iterative DOPunchScale reference.
+        var label = new DOTweenBatchAndHudHandlesModule.Label();
+        var scale0 = new Vector3(1.1f, 0.9f, 1f);
+        var punch0 = new Vector3(0.35f, 0.25f, 0.1f);
+        foreach (int vibrato in new[] { 2, 5, 10, 17 })
+        foreach (float dur in new[] { 0.15f, 0.35f, 0.5f, 1f })
+        foreach (float el in new[] { 0f, 0.5f, 1f })
+        {
+            int steps = Math.Max(2, (int)(vibrato * dur));
+            float sum = 0f;
+            for (int i = 1; i <= steps; i++) sum += dur * ((float)i / steps);
+            float interval = dur / sum;
+            label.scale = scale0; label.punch = punch0; label.duration = dur;
+            label.steps = steps; label.elasticity = el; label.scaleU = (float)((double)steps * (steps + 1) / dur);
+            for (int s = 0; s <= 40; s++)
+            {
+                float elapsed = dur * s / 40f;
+                Vector3 got = label.ScaleAt(elapsed);
+                Vector3 want = scale0;
+                if (elapsed < dur)
+                {
+                    float total = 0f, amp = punch0.magnitude, dec = amp / steps;
+                    Vector3 from = scale0;
+                    for (int i = 0; i < steps; i++)
+                    {
+                        float len = dur * ((float)(i + 1) / steps) * interval;
+                        Vector3 to = scale0 + (i == steps - 1 ? Vector3.zero : i == 0 ? punch0 :
+                            (i & 1) != 0 ? -Vector3.ClampMagnitude(punch0, amp * el) : Vector3.ClampMagnitude(punch0, amp));
+                        if (elapsed <= total + len)
+                        {
+                            float t = (elapsed - total) / len;
+                            want = from + (to - from) * (-t * (t - 2f));
+                            break;
+                        }
+                        from = to; total += len; amp -= dec;
+                    }
+                }
+                Check((got - want).magnitude < 2e-6f, $"ScaleAt v={vibrato} d={dur} e={el} t={elapsed}: {got} != {want}");
+            }
+        }
+        label.duration = 0f; label.scaleU = 0f;
+        Check(label.ScaleAt(0f) == scale0 && label.ScaleAt(-1f) == scale0 && label.ScaleAt(1f) == scale0, "ScaleAt edge");
+
+        // 10. DOTweenBatchAndHudHandlesModule.groups KeyComparer parity (string value equality, object reference equality).
+        var keyCmp = (IEqualityComparer<object>)AccessTools.Field(
+            typeof(DOTweenBatchAndHudHandlesModule).GetNestedType("KeyComparer", BindingFlags.NonPublic), "Instance").GetValue(null);
+        string sa = new string(new[] { 't', 'i', 'c', 'k' }), sb = new string(new[] { 't', 'i', 'c', 'k' });
+        object oa = new(), ob = new();
+        Check(keyCmp.Equals(sa, sb) && keyCmp.GetHashCode(sa) == keyCmp.GetHashCode(sb), "KeyComparer string");
+        Check(keyCmp.Equals(oa, oa) && !keyCmp.Equals(oa, ob) && !keyCmp.Equals(sa, oa), "KeyComparer object");
     }
 
     // A registry holding the given modules, without Unity or Harmony setup.
