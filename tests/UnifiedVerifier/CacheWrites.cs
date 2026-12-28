@@ -180,6 +180,19 @@ internal sealed partial class VirtualFixture
                 AccessTools.Field(typeof(UnityEngine.Object), "m_CachedPtr").SetValue(level, IntPtr.Zero);
             }
 
+            // One writer uses the same memory for all of its files.
+            Fresh();
+            byte[] blocks = null;
+            var flat = Marshal.AllocHGlobal(raw);
+            try
+            {
+                Check(TextureCache.Write(TextureCache.Load, "one", "", 1, 1, side, side, TextureFormat.RGBA32, flat, raw, ref blocks), "first write");
+                var held = blocks;
+                Check(TextureCache.Write(TextureCache.Load, "two", "", 1, 1, side, side, TextureFormat.RGBA32, flat, raw, ref blocks) &&
+                    held != null && ReferenceEquals(held, blocks), "memory of a writer");
+            }
+            finally { Marshal.FreeHGlobal(flat); }
+
             // Several threads, with images that two loads missed.
             CacheWriter.Threads = 4;
             Fresh();

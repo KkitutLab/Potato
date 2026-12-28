@@ -105,7 +105,7 @@ internal static class CacheWriter
 
     private static void Run()
     {
-        byte[] buffer = null;
+        byte[] buffer = null, blocks = null;
         while (true)
         {
             while (Playing || TexturePrefetch.Loading) Thread.Sleep(100);
@@ -129,7 +129,7 @@ internal static class CacheWriter
                     if (!image.Fill(ref buffer)) continue;
                 }
                 if (!TextureCache.Write(image.Load, image.Path, image.Form, image.Length, image.Time, image.Wide, image.High, image.Format,
-                    image.Pixels, size)) Drop(image.Load);
+                    image.Pixels, size, ref blocks)) Drop(image.Load);
             }
             // The next load decodes this file again.
             catch (Exception) { }
