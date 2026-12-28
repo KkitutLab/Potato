@@ -16,7 +16,7 @@ internal static class Scalar
         PackChannel(c.r), PackChannel(c.g), PackChannel(c.b), PackChannel(c.a));
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static byte PackChannel(float v) =>
+    internal static byte PackChannel(float v) =>
         !(v > 0f) ? (byte)0 : v >= 1f ? (byte)255 : (byte)Math.Round((float)(v * 255f));
 }
 

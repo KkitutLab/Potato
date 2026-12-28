@@ -193,10 +193,7 @@ internal sealed class FloorObject
             Paint(fx.trackColorTypeUsed ? fx.trackColorType : Look.Mode, first, fx.secondaryTrackColorUsed ? fx.secondaryTrackColor : Look.Second,
                 fx.trackColorAnimDurationUsed ? Length(fx.trackColorAnimDuration) : Look.Period);
             if (Look.Mode == FloorDecorationColorType.Single)
-            {
-                var current = Color;
-                Tint = DOTween.To(() => current, x => current = x, first, fx.duration).OnUpdate(() => Color = current).SetEase(fx.ease);
-            }
+                Tint = DOTween.To(() => Color, x => Color = x, first, fx.duration).SetEase(fx.ease);
         }
         if (fx.trackStyleUsed) Look.Style = fx.trackStyle;
         if (fx.trackRedSwirlUsed) Look.RedSwirl = fx.trackRedSwirl;
@@ -377,7 +374,9 @@ internal sealed class FloorObject
     // Finished tweens go back to DOTween, so a kept reference must not be killed later.
     private void Stop()
     {
-        foreach (var tween in new[] { Tint, Turn, IconTurn }) if (tween is { active: true }) tween.Kill();
+        if (Tint is { active: true }) Tint.Kill();
+        if (Turn is { active: true }) Turn.Kill();
+        if (IconTurn is { active: true }) IconTurn.Kill();
         Tint = Turn = IconTurn = null;
     }
 

@@ -2,21 +2,16 @@ using System;
 using System.Collections.Generic;
 using HarmonyLib;
 using UnityEngine;
-using UnityEngine.Rendering;
 using UnityEngine.UI;
 
 namespace Potato;
 
-// The marks of the error meter fade on every frame, and only their color changes. The game rebuilds each mark's mesh for it.
+// The marks of the error meter fade on every frame, and only their color changes. Cache a white mesh once and tint via CanvasRenderer.
 internal static class TickColors
 {
-    private const MeshUpdateFlags ColorOnly = MeshUpdateFlags.DontNotifyMeshUsers |
-        MeshUpdateFlags.DontRecalculateBounds | MeshUpdateFlags.DontValidateIndices;
-
     private sealed class Mark
     {
         internal Mesh Mesh;
-        internal Color32[] Colors;
         internal Sprite Sprite;
         internal Rect Rect;
         internal Color32 Packed;
@@ -32,42 +27,53 @@ internal static class TickColors
 
     internal static void Set(Image image, Color color) => Set(image, color, Scalar.PackColor32(in color));
 
-    internal static void Set(Image image, Color color, Color32 packed)
+    internal static void Set(Image image, Color color, Color32 packed, bool rebind = false)
     {
         if (!image) return;
         ref var current = ref shown(image);
-        if (current.r == color.r && current.g == color.g && current.b == color.b && current.a == color.a) return;
+        if (!rebind && current.r == color.r && current.g == color.g && current.b == color.b && current.a == color.a) return;
         var rect = image.rectTransform.rect;
         if (!marks.TryGetValue(image, out var mark))
             marks.Add(image, mark = new Mark { Plain = image.GetType() == typeof(Image) && image.GetComponent<IMeshModifier>() == null });
-        if (!mark.Plain || stale(image) || !image.isActiveAndEnabled || rect.width <= 0 || rect.height <= 0)
+        var cr = image.canvasRenderer;
+        if (!mark.Plain || stale(image) || !image.isActiveAndEnabled || rect.width <= 0 || rect.height <= 0 ||
+            !mark.Applied && cr.GetColor() != Color.white)
         {
-            mark.Applied = false;
+            if (mark.Applied)
+            {
+                cr.SetColor(Color.white);
+                mark.Applied = false;
+            }
             image.color = color;
             return;
         }
-        current = color;
         var sprite = image.overrideSprite;
         if (mark.Mesh is null || !ReferenceEquals(mark.Sprite, sprite) || mark.Rect != rect)
         {
-            populate(image, helper);
-            if (mark.Mesh is null)
-            {
-                mark.Mesh = new Mesh { hideFlags = HideFlags.HideAndDontSave };
-                mark.Mesh.MarkDynamic();
-            }
+            current = Color.white;
+            try { populate(image, helper); }
+            finally { current = color; }
+            if (mark.Mesh is null) mark.Mesh = new Mesh { hideFlags = HideFlags.HideAndDontSave };
             helper.FillMesh(mark.Mesh);
-            (mark.Sprite, mark.Rect, mark.Colors) = (sprite, rect, new Color32[mark.Mesh.vertexCount]);
-            mark.Applied = false;
+            (mark.Sprite, mark.Rect) = (sprite, rect);
+            cr.SetMesh(mark.Mesh);
+            cr.SetColor(color);
+            mark.Packed = packed;
+            mark.Applied = true;
+            return;
         }
-        else if (mark.Applied && mark.Packed.r == packed.r && mark.Packed.g == packed.g &&
-            mark.Packed.b == packed.b && mark.Packed.a == packed.a) return;
-        var colors = mark.Colors;
-        for (int i = 0; i < colors.Length; i++) colors[i] = packed;
-        mark.Mesh.SetColors(colors, 0, colors.Length, ColorOnly);
-        image.canvasRenderer.SetMesh(mark.Mesh);
+        current = color;
+        if (rebind || !mark.Applied)
+        {
+            cr.SetMesh(mark.Mesh);
+            cr.SetColor(color);
+            mark.Packed = packed;
+            mark.Applied = true;
+            return;
+        }
+        if (mark.Packed.r == packed.r && mark.Packed.g == packed.g && mark.Packed.b == packed.b && mark.Packed.a == packed.a) return;
+        cr.SetColor(color);
         mark.Packed = packed;
-        mark.Applied = true;
     }
 
     internal static void Clear()
@@ -75,7 +81,11 @@ internal static class TickColors
         if (marks.Count == 0) return;
         foreach (var pair in marks)
         {
-            if (pair.Key) pair.Key.SetVerticesDirty();
+            if (pair.Key)
+            {
+                if (pair.Value.Applied) pair.Key.canvasRenderer.SetColor(Color.white);
+                pair.Key.SetVerticesDirty();
+            }
             if (pair.Value.Mesh) UnityEngine.Object.Destroy(pair.Value.Mesh);
         }
         marks.Clear();

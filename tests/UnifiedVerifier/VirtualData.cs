@@ -631,7 +631,7 @@ internal sealed partial class VirtualFixture
         {
             foreach (Ease ease in Enum.GetValues(typeof(Ease)))
             {
-                if (ease is Ease.INTERNAL_Zero or Ease.INTERNAL_Custom or Ease.Unset) continue;
+                if (ease is Ease.INTERNAL_Zero or Ease.INTERNAL_Custom) continue;
                 using var s = Track(TrackAnimationType.None, TrackAnimationType2.None, 1,
                     Range(E.MoveTrack, 0, 2, new() { ["opacity"] = 0f }, ease));
                 s.Seek(0, 0, new VirtualFixture(), 0);

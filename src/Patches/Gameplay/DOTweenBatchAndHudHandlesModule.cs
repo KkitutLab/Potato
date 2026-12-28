@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
 using ADOFAI;
 using DG.Tweening;
 using DG.Tweening.Core;
@@ -61,7 +62,15 @@ public sealed partial class DOTweenBatchAndHudHandlesModule : IPotatoModule
         internal int nextPrune = 8;
     }
 
-    private static readonly Dictionary<object, Group> groups = new();
+    private sealed class KeyComparer : IEqualityComparer<object>
+    {
+        internal static readonly KeyComparer Instance = new();
+        public new bool Equals(object a, object b) =>
+            a is string sa ? b is string sb && string.Equals(sa, sb, StringComparison.Ordinal) : ReferenceEquals(a, b);
+        public int GetHashCode(object x) => x is string s ? s.GetHashCode() : RuntimeHelpers.GetHashCode(x);
+    }
+
+    private static readonly Dictionary<object, Group> groups = new(KeyComparer.Instance);
     private static readonly Dictionary<(SystemLanguage, HitMarginPerfectTextPreset, int, HitMargin, bool), string> labels = new();
     private static int cursor;
     private static int level;
