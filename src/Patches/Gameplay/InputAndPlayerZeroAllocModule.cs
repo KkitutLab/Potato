@@ -139,11 +139,25 @@ public sealed class InputAndPlayerZeroAllocModule : IPotatoModule
     private static readonly Func<KeyLabel, ButtonState, bool> AsyncCheck = (Func<KeyLabel, ButtonState, bool>)Delegate.CreateDelegate(
         typeof(Func<KeyLabel, ButtonState, bool>), Method<RDInputType_AsyncKeyboard>("CheckKeyState", typeof(KeyLabel), typeof(ButtonState)));
     private static ConditionalWeakTable<KeyCode[], Mapping> mappings = new();
-    private static bool fastWentDown;
+    private static bool fastWentDown, fastSpecial;
+
+    private static void RefreshInputGuards()
+    {
+        fastWentDown = RenderGuard.Exclusive(UnityCheck.Method) &&
+            RenderGuard.Exclusive(AccessTools.PropertyGetter(typeof(Input), nameof(Input.anyKeyDown))) &&
+            RenderGuard.Exclusive(AccessTools.Method(typeof(Input), nameof(Input.GetKeyDown), new[] { typeof(KeyCode) }));
+        fastSpecial = fastWentDown &&
+            RenderGuard.Exclusive(Method<RDInputType_Keyboard>("CountSpecialInput")) &&
+            RenderGuard.Exclusive(Method<RDInputType_Keyboard>("Cancel", typeof(ButtonState))) &&
+            RenderGuard.Exclusive(Method<RDInputType_Keyboard>("Left", typeof(ButtonState))) &&
+            RenderGuard.Exclusive(Method<RDInputType_Keyboard>("Right", typeof(ButtonState)));
+    }
+
     public void OnResetCaches()
     {
         mappings = new();
         hitboxes = null;
+        RefreshInputGuards();
     }
 
     public void Apply(Harmony harmony, PotatoContext ctx)
@@ -179,13 +193,7 @@ public sealed class InputAndPlayerZeroAllocModule : IPotatoModule
                 harmony.Patch(Method<scrController>(name), transpiler: Patch(nameof(PlayerLoops)));
         harmony.Patch(Method<RDInputType_Keyboard>("CheckAnyKeyState", typeof(KeyCode[]), typeof(ButtonState)), prefix: Patch(nameof(AnyUnity)));
         harmony.Patch(Method<RDInputType_AsyncKeyboard>("CheckAnyKeyState", typeof(KeyLabel[]), typeof(ButtonState)), prefix: Patch(nameof(AnyAsync)));
-        fastWentDown = RenderGuard.Exclusive(UnityCheck.Method) &&
-            RenderGuard.Exclusive(AccessTools.PropertyGetter(typeof(Input), nameof(Input.anyKeyDown))) &&
-            RenderGuard.Exclusive(AccessTools.Method(typeof(Input), nameof(Input.GetKeyDown), new[] { typeof(KeyCode) }));
-        bool fastSpecial = fastWentDown &&
-            RenderGuard.Exclusive(Method<RDInputType_Keyboard>("Cancel", typeof(ButtonState))) &&
-            RenderGuard.Exclusive(Method<RDInputType_Keyboard>("Left", typeof(ButtonState))) &&
-            RenderGuard.Exclusive(Method<RDInputType_Keyboard>("Right", typeof(ButtonState)));
+        RefreshInputGuards();
         harmony.Patch(Method<RDInputType_Keyboard>("CountSpecialInput"),
             prefix: fastSpecial ? Patch(nameof(NoSpecialDown)) : null, transpiler: Patch(nameof(Special)));
         harmony.Patch(Method<RDInputType_AsyncKeyboard>("GetSpecialInput", typeof(List<AsyncKeyCode>)), transpiler: Patch(nameof(Special)));
@@ -480,7 +488,7 @@ public sealed class InputAndPlayerZeroAllocModule : IPotatoModule
 
     private static bool NoSpecialDown(List<KeyCode> ___specialInputBuffer, ref List<KeyCode> __result)
     {
-        if (Input.anyKeyDown) return true;
+        if (!fastSpecial || Input.anyKeyDown) return true;
         ___specialInputBuffer.Clear();
         __result = ___specialInputBuffer;
         return false;
