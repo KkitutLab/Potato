@@ -1168,6 +1168,19 @@ internal sealed partial class VirtualFloorStore
         }
     }
 
+    // Stock advances running tweens before a planet lands, and starts new ones after it. False once SetFrame ran in this frame.
+    internal bool EvalLanding(int id, float unityTime, float tweenTime, out TilePose pose)
+    {
+        pose = default;
+        if (frames.Count == 0 || unityTime == this.unityTime) return false;
+        float clock = this.tweenTime;
+        this.tweenTime = tweenTime - clockOrigin;
+        FrameVersion++;
+        try { Eval(id, frameSong, out pose); }
+        finally { this.tweenTime = clock; FrameVersion++; }
+        return true;
+    }
+
     internal void Eval(int id, double songTime, out TilePose pose)
     {
         if ((uint)id >= Count) throw new ArgumentOutOfRangeException(nameof(id));

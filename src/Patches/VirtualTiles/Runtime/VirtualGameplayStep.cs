@@ -456,6 +456,14 @@ internal static class VirtualGameplayStep
         return false;
     }
 
+    // A planet that sticks to its tile lands at the angle the tile has turned to, and the camera follows that point.
+    internal static void Arrive(scrFloor __0)
+    {
+        if (!Live || !Running || Store.StaticTrack || !__0 || !__0.stickToFloor || !Pool.Owns(__0) ||
+            !Store.EvalLanding(__0.seqID, Time.time, Time.time, out var pose) || __0.tweenRot.Equals(pose.Euler)) return;
+        __0.thisTransform.eulerAngles = __0.tweenRot = pose.Euler;
+    }
+
     internal static void Landed(scrFloor __0)
     {
         if (!Live || !Running || !Pool.Owns(__0)) return;
