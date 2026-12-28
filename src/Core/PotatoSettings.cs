@@ -65,6 +65,8 @@ public sealed class PotatoSettings : UnityModManager.ModSettings
     public bool ExtraFilterLifetimeFix = true;
     // 1 = native. 0.75 and 0.5 reduce quality on camera Glow/Tilt intermediates.
     public float FilterResolutionScale = 1.0f;
+    // 1 = native. 0.75 and 0.5 draw the level smaller and stretch it. Less sharp, much less work for the graphics card.
+    public float RenderScale = 1.0f;
     // Requires evidence of a safe late boundary and equivalent camera inputs.
     public bool SuppressDuplicateCameraPasses = false;
     // Batch/cull only when the renderer owner proves eligibility.

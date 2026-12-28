@@ -34,6 +34,7 @@ public static class Main
             PotatoHitsoundPremixer.PremixerEnabled = Settings.UseHitsoundPremixer;
             PotatoHitsoundPremixer.PlayEveryEnabled = Settings.PlayEveryHitsound;
             Settings.FilterResolutionScale = FilterGpuPassModule.NormalizeScale(Settings.FilterResolutionScale);
+            Settings.RenderScale = FilterGpuPassModule.NormalizeScale(Settings.RenderScale);
             ShaderPropertyIds.Initialize();
             Context.Registry.RegisterAllModules();
             entry.OnToggle = OnToggle;
@@ -231,12 +232,8 @@ public static class Main
         GUI.enabled = enabled;
         if (VirtualTileRuntime.Status is string status) GUILayout.Label(status);
 
-        GUILayout.BeginHorizontal();
-        GUILayout.Label("Filter Resolution");
-        ScaleButton(1f, "100% (Native)", "[100% (Native)]");
-        ScaleButton(0.75f, "75%", "[75%]");
-        ScaleButton(0.5f, "50%", "[50%]");
-        GUILayout.EndHorizontal();
+        ScaleButtons("Filter Resolution", ref s.FilterResolutionScale);
+        ScaleButtons("Level Resolution — Less sharp, but much faster on a slow graphics card. The interface stays sharp.", ref s.RenderScale);
 
         if (Toggle("Performance Stats", out on, stackalloc[] { s.EnableTelemetry, s.RenderTelemetry, s.RecordHitchTiles }))
         {
@@ -270,12 +267,18 @@ public static class Main
         else if (pendingChanges && Playing) GUILayout.Label("Patch changes will apply when playback stops.");
     }
 
-    private static void ScaleButton(float scale, string label, string selectedLabel)
+    private static void ScaleButtons(string label, ref float current)
     {
-        bool selected = Settings.FilterResolutionScale == scale;
-        if (!GUILayout.Button(selected ? selectedLabel : label) || selected) return;
-        Settings.FilterResolutionScale = scale;
-        pendingChanges = true;
+        GUILayout.BeginHorizontal();
+        GUILayout.Label(label);
+        foreach (var (scale, text) in new[] { (1f, "100% (Native)"), (0.75f, "75%"), (0.5f, "50%") })
+        {
+            bool selected = current == scale;
+            if (!GUILayout.Button(selected ? "[" + text + "]" : text) || selected) continue;
+            current = scale;
+            pendingChanges = true;
+        }
+        GUILayout.EndHorizontal();
     }
 
     private static void ResetSampling()

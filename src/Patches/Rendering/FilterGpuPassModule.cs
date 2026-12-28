@@ -13,7 +13,7 @@ public sealed class FilterGpuPassModule : IPotatoModule
     public string Id => nameof(PotatoSettings.FilterPropertyIds);
     public string DisplayName => "Filter IDs, temporary lifetimes and resolution";
     public string Category => "Rendering & Decos";
-    public bool IsEnabled(PotatoSettings s) => s.FilterPropertyIds || s.ExtraFilterLifetimeFix ||
+    public bool IsEnabled(PotatoSettings s) => s.FilterPropertyIds || s.ExtraFilterLifetimeFix || NormalizeScale(s.RenderScale) < 1f ||
         (s.FilterReflectionAndBlitFix && NormalizeScale(s.FilterResolutionScale) < 1f);
 
     internal static MethodInfo Render(Type type) =>
@@ -35,6 +35,7 @@ public sealed class FilterGpuPassModule : IPotatoModule
     public void Apply(Harmony harmony, PotatoContext ctx)
     {
         RenderGuard.Install(harmony);
+        RenderScale.Install(harmony);
         HarmonyMethod Hook(string name) => new(typeof(FilterGpuPassModule), name);
         if (ctx.Settings.FilterPropertyIds)
             foreach (var type in signatures.Keys)

@@ -113,6 +113,7 @@ static partial class Program
             settings.BulkEditorPicking = settings.PrewarmRecolorMeshes =
             settings.EnableTelemetryOverlay = settings.ExperimentalDeferGcInPlay = settings.DisableRewired = true;
         settings.FilterResolutionScale = 0.5f;
+        settings.RenderScale = 0.75f;
         settings.VirtualTileMode = VirtualTileMode.On;
         Require(typeof(PotatoSettings).GetFields().Where(f => f.FieldType == typeof(bool) && !f.IsStatic)
             .All(f => (bool)f.GetValue(settings)), "Incomplete all-ON profile");
@@ -139,6 +140,7 @@ static partial class Program
         Console.WriteLine("VirtualTileMode.Off bypass: 24/24 PASS");
         foreach (var field in typeof(PotatoSettings).GetFields().Where(f => f.FieldType == typeof(bool) && !f.IsStatic))
             field.SetValue(settings, false);
+        settings.RenderScale = 1f;
         settings.FastJsonAndDecode = settings.CachePropertyEnums = true;
         Toggle(true);
         Require(registry.Failures.Count == 0 && registry.Applied.Count == 2 &&
