@@ -708,6 +708,7 @@ internal static partial class DecoBatch
             DecoGpuStats.Begin(DecoGpuStats.Stage.Occlude);
             Occlude();
             DecoGpuStats.End(DecoGpuStats.Stage.Occlude);
+            ShareGrabs();
             dirtyCount = 0;
         }
 

@@ -55,6 +55,27 @@ for cells, name in enumerate(("DecoPlain", "DecoCells")):
         changed = source.replace("#define BLEND 0\n", f"#define BLEND 0\n#define TEXTURES {textures}\n#define CELLS {cells}\n")
         assert source != legacy and changed != source
         shaders[f"{name}{textures}"] = changed
+# Hardware linear blend shaders without GrabPass, and GrabPass blend shaders with empty-cell discard.
+for name, blend_op, textures, cells, extra in (
+    ("DecoHwAdd1", "Blend One One, One OneMinusSrcAlpha", 1, 0, ""),
+    ("DecoHwAdd8", "Blend One One, One OneMinusSrcAlpha", 8, 0, ""),
+    ("DecoHwAddCells1", "Blend One One, One OneMinusSrcAlpha", 1, 1, ""),
+    ("DecoHwAddCells8", "Blend One One, One OneMinusSrcAlpha", 8, 1, ""),
+    ("DecoHwScreen8", "Blend One OneMinusSrcColor, One OneMinusSrcAlpha", 8, 0, ""),
+    ("DecoHwScreenCells8", "Blend One OneMinusSrcColor, One OneMinusSrcAlpha", 8, 1, ""),
+    ("DecoHwMul8", "Blend DstColor Zero, One OneMinusSrcAlpha", 8, 0, "#define HWMUL 1\n"),
+    ("DecoHwMulCells8", "Blend DstColor Zero, One OneMinusSrcAlpha", 8, 1, "#define HWMUL 1\n"),
+):
+    source = legacy.replace("Hidden/Potato/DecoLegacy", f"Hidden/Potato/{name}").replace("Blend One OneMinusSrcAlpha", blend_op)
+    changed = source.replace("#define BLEND 0\n", f"#define BLEND 0\n#define TEXTURES {textures}\n#define CELLS {cells}\n#define POINTS 1\n{extra}")
+    assert source != legacy and changed != source
+    shaders[name] = changed
+for mode in range(1, 7):
+    name = f"DecoBlendCells{mode}"
+    source = legacy.replace("Hidden/Potato/DecoLegacy", f"Hidden/Potato/{name}")
+    changed = source.replace("#define BLEND 0\n", f"#define BLEND {mode}\n#define TEXTURES 8\n#define CELLS 1\n#define POINTS 1\n")
+    assert source != legacy and changed != source
+    shaders[name] = changed
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
     project = Path(folder)
     for name in ("Assets/Editor", "Packages"):

@@ -82,19 +82,38 @@ internal static class GpuPrograms
     {
         int mode = shader.name[^1] - '0';
         Func<int, Color32> want = mode is >= 1 and <= 6 ? i => Blended(mode, Behind(i)) : _ => paint;
-        return DecoDraws(shader, 1, CompareFunction.LessEqual, want) && DecoDraws(shader, 0, CompareFunction.Greater, want) &&
+        bool ok = DecoDraws(shader, 1, CompareFunction.LessEqual, want) && DecoDraws(shader, 0, CompareFunction.Greater, want) &&
             DecoDraws(shader, 0, CompareFunction.LessEqual, _ => default) && DecoDraws(shader, 1, CompareFunction.Greater, _ => default);
+        return ok && (!shader.name.Contains("Cells") || CellDraws(shader, 7, want));
+    }
+
+    // Hardware linear blend shaders (LinearDodge, Screen, Multiply) draw directly onto the existing target without _GrabTexture.
+    internal static bool HwBlendDraws(Shader shader)
+    {
+        int last = shader.name[^1] - '1';
+        int mode = shader.name.Contains("Add") ? (int)DecorationBlendMode.LinearDodge :
+            shader.name.Contains("Screen") ? (int)DecorationBlendMode.Screen : (int)DecorationBlendMode.Multiply;
+        var tint = new Color32(paint.r, paint.g, paint.b, 204);
+        Color32 Want(int i) => BlendedAlpha(mode, Behind(i), tint);
+        bool ok = DecoDraws(shader, 1, CompareFunction.LessEqual, Want, image: last, tint: tint, prefill: true) &&
+            DecoDraws(shader, 0, CompareFunction.Greater, Want, image: last, tint: tint, prefill: true) &&
+            DecoDraws(shader, 0, CompareFunction.LessEqual, Behind, image: last, tint: tint, prefill: true) &&
+            DecoDraws(shader, 1, CompareFunction.Greater, Behind, image: last, tint: tint, prefill: true);
+        return ok && (!shader.name.Contains("Cells") || CellDraws(shader, last, Want, Behind, tint, prefill: true));
     }
 
     // Every texel differs, so a flipped or shifted copy fails.
     private static Color32 Behind(int i) => new((byte)(20 + i * 14), (byte)(240 - i * 13), (byte)(60 + i * 5), 255);
 
-    private static Color32 Blended(int mode, Color32 behind)
+    private static Color32 Blended(int mode, Color32 behind) => BlendedAlpha(mode, behind, paint);
+
+    private static Color32 BlendedAlpha(int mode, Color32 behind, Color32 src)
     {
+        float a = src.a / 255f;
         float One(byte source, byte under)
         {
             float s = source / 255f, b = under / 255f;
-            return (DecorationBlendMode)mode switch
+            float blended = (DecorationBlendMode)mode switch
             {
                 DecorationBlendMode.Screen => 1 - (1 - b) * (1 - s),
                 DecorationBlendMode.LinearDodge => s + b,
@@ -103,21 +122,27 @@ internal static class GpuPrograms
                 DecorationBlendMode.Difference => Math.Abs(b - s),
                 _ => b * s
             };
+            return Mathf.Clamp01(Mathf.Clamp01(blended * a) + b * (1 - a));
         }
-        return (Color32)new Color(One(paint.r, behind.r), One(paint.g, behind.g), One(paint.b, behind.b));
+        return (Color32)new Color(One(src.r, behind.r), One(src.g, behind.g), One(src.b, behind.b),
+            Mathf.Clamp01(a + behind.a / 255f * (1 - a)));
     }
 
     // Column 3 marks the left half of the image as empty. The other columns must not be read.
     internal static bool CellDraws(Shader shader) => CellDraws(shader, 7);
 
-    private static bool CellDraws(Shader shader, int image)
+    private static bool CellDraws(Shader shader, int image, Func<int, Color32> drawn = null,
+        Func<int, Color32> skipped = null, Color32? tint = null, bool prefill = false)
     {
         var cells = new Texture2D(256, 64, TextureFormat.RGBA32, false);
         try
         {
             cells.SetPixels32(Enumerable.Range(0, 256 * 64).Select(i => new Color32((byte)(i % 256 is >= 160 and < 192 ? 0 : 255), 0, 0, 255)).ToArray());
             cells.Apply(false);
-            return DecoDraws(shader, 0, CompareFunction.Always, i => i % 4 == 0 ? default : paint, cells: cells, image: image);
+            drawn ??= _ => paint;
+            skipped ??= _ => default;
+            return DecoDraws(shader, 0, CompareFunction.Always, i => i % 4 == 0 ? skipped(i) : drawn(i),
+                cells: cells, image: image, tint: tint, prefill: prefill);
         }
         finally { UnityEngine.Object.DestroyImmediate(cells); }
     }
@@ -134,8 +159,9 @@ internal static class GpuPrograms
     }
 
     private static bool DecoDraws(Shader shader, uint stencil, CompareFunction compare, Func<int, Color32> want,
-        int rank = 0, Material occluder = null, Texture2D cells = null, int image = 7)
+        int rank = 0, Material occluder = null, Texture2D cells = null, int image = 7, Color32? tint = null, bool prefill = false)
     {
+        var c = tint ?? paint;
         var mesh = Quad();
         // Same layout as the live buffer: 16 floats per slot, then texture index.
         var data = new float[36];
@@ -145,10 +171,10 @@ internal static class GpuPrograms
             data[16 + i * 4] = corner.x;
             data[17 + i * 4] = corner.y;
         }
-        data[19] = 1;
-        data[23] = paint.r / 255f;
-        data[27] = paint.g / 255f;
-        data[31] = paint.b / 255f;
+        data[19] = c.a / 255f;
+        data[23] = c.r / 255f;
+        data[27] = c.g / 255f;
+        data[31] = c.b / 255f;
         data[33] = image;
         mesh.SetVertexBufferParams(4, new VertexAttributeDescriptor(VertexAttribute.Position, VertexAttributeFormat.Float32, 4, 0),
             new VertexAttributeDescriptor(VertexAttribute.TexCoord0, VertexAttributeFormat.Float32, 4, 1));
@@ -163,7 +189,7 @@ internal static class GpuPrograms
         {
             return Draws(shader, mesh, material =>
             {
-                material.SetTexture("_GrabTexture", screen);
+                if (!prefill) material.SetTexture("_GrabTexture", screen);
                 material.SetFloat("_StencilComp", (float)compare);
                 material.SetBuffer("_PotatoData", buffer);
                 material.SetVectorArray("_Params", Enumerable.Repeat(new Vector4(1, 1, 0, 0), 8).ToArray());
@@ -172,7 +198,7 @@ internal static class GpuPrograms
                 if (!cells) return;
                 material.SetTexture("_Cells", cells);
                 material.SetVectorArray("_Slots", Enumerable.Range(0, 8).Select(i => new Vector4(i == image ? 3 : 1, 0)).ToArray());
-            }, want, stencil, occluder);
+            }, want, stencil, occluder, prefill ? screen : null);
         }
         finally { UnityEngine.Object.DestroyImmediate(screen); }
     }
@@ -184,7 +210,8 @@ internal static class GpuPrograms
     };
 
     // The object matrix puts the quad on the left half of a 4x4 target.
-    private static bool Draws(Shader shader, Mesh mesh, Action<Material> bind, Func<int, Color32> want, uint stencil, Material occluder = null)
+    private static bool Draws(Shader shader, Mesh mesh, Action<Material> bind, Func<int, Color32> want, uint stencil,
+        Material occluder = null, Texture2D backdrop = null)
     {
         var active = RenderTexture.active;
         var target = RenderTexture.GetTemporary(4, 4, 24, RenderTextureFormat.ARGB32);
@@ -195,8 +222,17 @@ internal static class GpuPrograms
         try
         {
             bind(material);
-            commands.SetRenderTarget(target);
-            commands.ClearRenderTarget(RTClearFlags.All, Color.clear, 1, stencil);
+            if (backdrop)
+            {
+                commands.Blit(backdrop, target);
+                commands.SetRenderTarget(target);
+                commands.ClearRenderTarget(RTClearFlags.DepthStencil, Color.clear, 1, stencil);
+            }
+            else
+            {
+                commands.SetRenderTarget(target);
+                commands.ClearRenderTarget(RTClearFlags.All, Color.clear, 1, stencil);
+            }
             commands.SetViewProjectionMatrices(Matrix4x4.identity, Matrix4x4.Ortho(-1, 1, -1, 1, -1, 1));
             if (occluder)
                 commands.DrawMesh(cover, Matrix4x4.TRS(new Vector3(-.75f, 0, 2 * DecoBatch.OccluderDepth(5) - 1), Quaternion.identity,
@@ -208,7 +244,7 @@ internal static class GpuPrograms
             var got = pixels.GetPixels32();
             for (int i = 0; i < got.Length; i++)
             {
-                Color32 a = got[i], b = i % 4 < 2 ? want(i) : default;
+                Color32 a = got[i], b = i % 4 < 2 ? want(i) : backdrop ? Behind(i) : default;
                 if (Math.Abs(a.r - b.r) > 1 || Math.Abs(a.g - b.g) > 1 || Math.Abs(a.b - b.b) > 1 || Math.Abs(a.a - b.a) > 1) return false;
             }
             return true;

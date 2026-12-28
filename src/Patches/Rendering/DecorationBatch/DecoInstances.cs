@@ -17,6 +17,8 @@ internal static partial class DecoBatch
     private static Shader legacyProgram;
     // By DecorationBlendMode. Null where blended and masked rows must stay native.
     private static Shader[] blendPrograms;
+    // Direct3D 11 GrabPass blends with empty-cell discard (indexed by Blend - 1), and hardware linear blends without GrabPass.
+    private static Shader[] blendCellPrograms, hwBlendPrograms;
     // legacyProgram for draws with at most 1, 2, 4 and 8 images, then the same with the lookup of empty parts. Null when missing.
     private static Shader[] smallPrograms;
     private static bool programChecked;
@@ -33,6 +35,13 @@ internal static partial class DecoBatch
         smallPrograms = GpuPrograms.LoadDirect3D11(GpuPrograms.SmallDraws, "decoplain1", "decoplain2", "decoplain4", "decoplain8",
             "decocells1", "decocells2", "decocells4", "decocells8");
         PrepareOcclusion();
+        if (blendPrograms != null && emptyCells)
+            blendCellPrograms = GpuPrograms.LoadDirect3D11(GpuPrograms.BlendDraws,
+                "decoblendcells1", "decoblendcells2", "decoblendcells3", "decoblendcells4", "decoblendcells5", "decoblendcells6");
+        if (blendPrograms != null)
+            hwBlendPrograms = GpuPrograms.LoadDirect3D11(GpuPrograms.HwBlendDraws,
+                "decohwadd1", "decohwadd8", "decohwaddcells1", "decohwaddcells8",
+                "decohwscreen8", "decohwscreencells8", "decohwmul8", "decohwmulcells8");
         return legacyProgram;
     }
 
@@ -213,6 +222,8 @@ internal static partial class DecoBatch
         }
 
         internal bool IsActive(int offset) => (active[offset >> 5] & (1u << (offset & 31))) != 0;
+
+        internal uint ActiveWord(int word) => active[word];
 
         internal void Write(int offset, in Vector3 a, in Vector3 b, in Vector3 c, in Vector3 d, in Color tint)
         {

@@ -14,6 +14,7 @@ internal static partial class DecoBatch
     private static int[] runCapacity;
     // The layers of the members of a page that shares its depth with native images.
     private static int[][] pageLayers;
+    private static bool[] nativeAtSlot;
     private static Dictionary<long, (int Page, int Offset)> offsets;
     private static int[] lastSlot;
     private static (int Page, int Offset)[] lastOffset;
@@ -57,7 +58,22 @@ internal static partial class DecoBatch
         pageSlots = kept.ToArray();
         runCapacity = new int[pages.Length];
         pageLayers = new int[pages.Length][];
-        for (int page = 0; page < pages.Length; page++) pageLayers[page] = store.Layers(pageSlots[page], pages[page]);
+        nativeAtSlot = new bool[pages.Length];
+        for (int page = 0; page < pages.Length; page++)
+        {
+            pageLayers[page] = store.Layers(pageSlots[page], pages[page]);
+            if (slots.TryGetValue(pageSlots[page], out var all))
+                foreach (int id in all)
+                {
+                    if (rows[id].Owned) continue;
+                    ref var ns = ref store.At(id);
+                    if (ns.Mask == MaskingType.Mask) continue;
+                    var t = ns.Source?.eventType;
+                    if (t is ADOFAI.LevelEventType.AddParticle or ADOFAI.LevelEventType.AddText) continue;
+                    nativeAtSlot[page] = true;
+                    break;
+                }
+        }
         for (int page = 0; page < pages.Length; page++)
         {
             // Hiding arbitrary members cannot add runs to a fixed sequence. Count
@@ -121,7 +137,8 @@ internal static partial class DecoBatch
                 for (int i = 0; i < Keys.Length; i++) if (Keys[i].End != 0 && Keys[i].Matches(r)) return true;
                 return false;
             }
-            return ReferenceEquals(Texture, r.Texture) && Blend == r.Blend && Smooth == r.Smooth && Tile.x == r.Tile.x && Tile.y == r.Tile.y;
+            return ReferenceEquals(Texture, r.Texture) && Blend == r.Blend && Smooth == r.Smooth &&
+                (Blend != DecorationBlendMode.None || Tile.x == r.Tile.x && Tile.y == r.Tile.y);
         }
 
         // DecoQuad.glsl reads tiling in xy and, for point sampling only, the texture size in zw.
@@ -140,17 +157,19 @@ internal static partial class DecoBatch
             block.Clear();
             if (Keys != null)
             {
+                bool blended = Blend != DecorationBlendMode.None;
                 for (int i = 0; i < Keys.Length; i++)
                 {
                     ref var key = ref Keys[i];
                     if (key.End == 0) continue;
                     block.SetTexture(Table.Textures[i], key.Texture);
                     bool point = !key.Smooth;
-                    Table.Values[i] = new Vector4(key.Tile.x, key.Tile.y, point ? key.Texture.width : 0, point ? key.Texture.height : 0);
-                    Table.Columns[i] = new Vector4(Blend == DecorationBlendMode.None ? EmptyCells(key.Texture, key.Tile) : 0, 0);
+                    var tile = blended ? Vector2.one : key.Tile;
+                    Table.Values[i] = new Vector4(tile.x, tile.y, point ? key.Texture.width : 0, point ? key.Texture.height : 0);
+                    Table.Columns[i] = new Vector4(EmptyCells(key.Texture, tile), 0);
                 }
                 block.SetVectorArray(Table.Params, Table.Values);
-                if (Blend == DecorationBlendMode.None) block.SetVectorArray(Table.Slots, Table.Columns);
+                block.SetVectorArray(Table.Slots, Table.Columns);
                 return;
             }
             block.SetTexture(scrDecorationManager.ShaderProperty_MainTex, Texture);
@@ -279,6 +298,8 @@ internal static partial class DecoBatch
         // The slot of every page member. Rows that start to move together are neighbours.
         private readonly int[] places;
         private readonly Slots[] direct = new Slots[pages.Length];
+        private readonly Slots[] blendedPages;
+        private readonly Vector4[] drawnBoxes = new Vector4[64];
         private readonly bool depthSort;
         private bool planar;
         private int touched;
@@ -347,16 +368,31 @@ internal static partial class DecoBatch
                     var run = new Run { Mask = mask };
                     for (int size = 1; size <= smallPrograms.Length && variants[Slot(run, true)] is not null; size++) Variant(run, true, size);
                 }
+            if (buffer != null && (blendCellPrograms != null || hwBlendPrograms != null))
+                foreach (var mask in new[] { MaskingType.None, MaskingType.VisibleInsideMask, MaskingType.VisibleOutsideMask })
+                    for (int b = 1; b <= 6; b++)
+                    {
+                        var run = new Run { Blend = (DecorationBlendMode)b, Mask = mask };
+                        if (variants[Slot(run, true)] is null) continue;
+                        if (blendCellPrograms != null) Variant(run, true, 1);
+                        if (hwBlendPrograms != null && IsLinearBlend(run.Blend))
+                        {
+                            if (run.Blend == DecorationBlendMode.LinearDodge) { Variant(run, true, 2); Variant(run, true, 3); }
+                            Variant(run, true, 4); Variant(run, true, 5);
+                        }
+                    }
             int first = 0;
+            var blendedList = new List<Slots>();
             for (int i = 0; i < pages.Length; i++)
             {
                 if (buffer != null && Fixed(pages[i]))
                 {
-                    var page = new Slots(pages[i], pageLayers[i], runCapacity[i], first, ranks == null ? 0 : RankDepth(ranks[i]));
+                    var page = new Slots(i, pages[i], pageLayers[i], runCapacity[i], first, ranks == null ? 0 : RankDepth(ranks[i]));
                     try
                     {
                         page.Create(this);
                         chunks[i] = direct[i] = page;
+                        if (page.HasBlended) blendedList.Add(page);
                     }
                     catch (Exception ex)
                     {
@@ -367,6 +403,7 @@ internal static partial class DecoBatch
                 }
                 chunks[i] ??= new Chunk(pages[i], pageLayers[i], runCapacity[i]);
             }
+            blendedPages = blendedList.ToArray();
             CreateOccluders();
         }
 
@@ -396,11 +433,41 @@ internal static partial class DecoBatch
             return places;
         }
 
-        // The smallest program for the visible images of a draw: 1 to 4 for up to 1, 2, 4 and 8 of them, 5 to 8 with the lookup of
-        // empty parts, 0 when only the full program will do. The bound one stays while it fits, because a new one binds the whole page.
-        private static int Small(in Run run, int bound)
+        private static bool IsLinearBlend(DecorationBlendMode blend) =>
+            blend is DecorationBlendMode.LinearDodge or DecorationBlendMode.Screen or DecorationBlendMode.Multiply;
+
+        private static Shader HwBlendShader(DecorationBlendMode blend, int small) => blend switch
         {
-            if (smallPrograms == null || run.Blend != DecorationBlendMode.None) return 0;
+            DecorationBlendMode.LinearDodge => hwBlendPrograms[small == 2 ? 0 : small == 3 ? 2 : small == 4 ? 1 : 3],
+            DecorationBlendMode.Screen => hwBlendPrograms[small is 3 or 5 ? 5 : 4],
+            _ => hwBlendPrograms[small is 3 or 5 ? 7 : 6]
+        };
+
+        // The smallest program for the visible images of a draw: for None, 1..4 (plain) and 5..8 (cells);
+        // for Blend != None, 0 (grab), 1 (grab+cells), 2..5 (hardware linear blend 1/8-tex without/with cells).
+        private static int Small(in Run run, int bound, bool hwBlend)
+        {
+            if (run.Blend != DecorationBlendMode.None)
+            {
+                bool hasCells = false;
+                for (int i = 0; i < run.Used; i++)
+                {
+                    ref var key = ref run.Keys[i];
+                    if (key.End != 0 && EmptyCells(key.Texture, Vector2.one) != 0) { hasCells = true; break; }
+                }
+                if (hwBlend)
+                {
+                    if (run.Blend == DecorationBlendMode.LinearDodge)
+                    {
+                        if (bound is >= 2 and <= 5 && run.Used <= Capacity(bound, run.Blend) && (bound is 3 or 5 || !hasCells)) return bound;
+                        return run.Used <= 1 ? (hasCells ? 3 : 2) : (hasCells ? 5 : 4);
+                    }
+                    if (bound is 4 or 5 && (bound == 5 || !hasCells)) return bound;
+                    return hasCells ? 5 : 4;
+                }
+                return hasCells && blendCellPrograms != null ? 1 : 0;
+            }
+            if (smallPrograms == null) return 0;
             bool lookup = false;
             for (int i = 0; i < run.Used; i++)
             {
@@ -409,12 +476,14 @@ internal static partial class DecoBatch
                 if (!key.Smooth) return 0;
                 lookup |= EmptyCells(key.Texture, key.Tile) != 0;
             }
-            if (run.Used <= Capacity(bound) && bound != 0 && (bound > 4 || !lookup)) return bound;
+            if (run.Used <= Capacity(bound, run.Blend) && bound != 0 && (bound > 4 || !lookup)) return bound;
             return (run.Used <= 1 ? 1 : run.Used == 2 ? 2 : run.Used <= 4 ? 3 : 4) + (lookup ? 4 : 0);
         }
 
         // How many images a program of this size draws.
-        private static int Capacity(int small) => small == 0 ? Run.Textures : 1 << (small - 1 & 3);
+        private static int Capacity(int small, DecorationBlendMode blend) =>
+            blend != DecorationBlendMode.None ? (small is 2 or 3 && blend == DecorationBlendMode.LinearDodge ? 1 : Run.Textures) :
+            small == 0 ? Run.Textures : 1 << (small - 1 & 3);
 
         // Records carry the sampling mode, so one program covers both.
         private static int Slot(in Run run, bool records) => !records ? run.Smooth ? 1 : 0 :
@@ -438,9 +507,12 @@ internal static partial class DecoBatch
             }
             if (variants[slot] is null)
             {
-                var m = new Material(small != 0 ? smallPrograms[small - 1] : records ? blend ? blendPrograms[(int)run.Blend] :
-                    legacyProgram : legacy)
-                    { hideFlags = HideFlags.HideAndDontSave };
+                Shader shader = !records ? legacy :
+                    !blend ? (small != 0 ? smallPrograms[small - 1] : legacyProgram) :
+                    small == 0 ? blendPrograms[(int)run.Blend] :
+                    small == 1 ? blendCellPrograms[(int)run.Blend - 1] :
+                    HwBlendShader(run.Blend, small);
+                var m = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
                 // Stock draws the blended rows of a depth after all its normal rows.
                 if (blend) m.renderQueue = 3001;
                 if (run.Mask != MaskingType.None) m.SetFloat("_StencilComp", (float)(run.Mask == MaskingType.VisibleInsideMask
@@ -544,6 +616,12 @@ internal static partial class DecoBatch
         {
             for (int i = 0; i < touched; i++) chunks[dirtyChunks[i]].Update(this);
             touched = 0;
+            if (hwBlendPrograms != null)
+                for (int i = 0; i < blendedPages.Length; i++)
+                {
+                    var p = blendedPages[i];
+                    if (p.Visible && p.ConsumeMoved()) p.SyncBlend(this);
+                }
             if (buffer == null || !recordEdits.Any(turn) && !indexEdits.Any(turn)) return;
             DecoGpuStats.Begin(DecoGpuStats.Stage.Upload);
             buffer = ring[turn];
@@ -572,9 +650,98 @@ internal static partial class DecoBatch
             DecoGpuStats.Uploads += edits.Stale.Count;
         }
 
+        // Reuse an earlier page's _GrabTexture when no intervening draw or barrier overlaps this page's blended rows.
+        private void ShareGrabs()
+        {
+            if (blendedPages.Length < 2) return;
+            int grabbers = 0, minRank = int.MaxValue, maxRank = -1;
+            if (planar && ranks != null && rankOrder != null && barrierBefore != null)
+                for (int i = 0; i < blendedPages.Length; i++)
+                {
+                    var p = blendedPages[i];
+                    if (!p.WantsGrab) continue;
+                    grabbers++;
+                    int rk = ranks[p.PageIndex];
+                    if (rk < minRank) minRank = rk;
+                    if (rk > maxRank) maxRank = rk;
+                }
+            Matrix4x4 vp = default;
+            bool ok = grabbers >= 2;
+            if (ok)
+            {
+                vp = Camera.projectionMatrix * Camera.worldToCameraMatrix;
+                ok = vp.m30 == 0 && vp.m31 == 0 && vp.m32 == 0 && vp.m33 == 1;
+            }
+            if (!ok)
+            {
+                for (int i = 0; i < blendedPages.Length; i++) blendedPages[i].SetGrabShared(this, false);
+                return;
+            }
+            bool hasGrab = false;
+            int drawnCount = 0;
+            for (int r = minRank; r <= maxRank; r++)
+            {
+                if (barrierBefore[r]) { hasGrab = false; drawnCount = 0; }
+                var chunk = chunks[rankOrder[r]];
+                if (!chunk.Drawn) continue;
+                if (chunk is not Slots s) { hasGrab = false; drawnCount = 0; continue; }
+                if (s.Layer < 0 || (mask & 1 << s.Layer) == 0)
+                {
+                    if (s.WantsGrab) s.SetGrabShared(this, false);
+                    continue;
+                }
+                if (!hasGrab && !s.WantsGrab) continue;
+                bool hasBox = false;
+                float ax0 = 0, ay0 = 0, ax1 = 0, ay1 = 0;
+                if (s.WantsGrab)
+                {
+                    bool share = false;
+                    if (hasGrab && drawnCount < drawnBoxes.Length && s.BlendedXyBounds(out float bx0, out float by0, out float bx1, out float by1))
+                    {
+                        share = true;
+                        for (int k = 0; k < drawnCount; k++)
+                        {
+                            var d = drawnBoxes[k];
+                            if (bx0 <= d.z && bx1 >= d.x && by0 <= d.w && by1 >= d.y) { share = false; break; }
+                        }
+                    }
+                    s.SetGrabShared(this, share);
+                    if (r == maxRank) break;
+                    if (!share)
+                    {
+                        hasBox = s.ActiveXyBounds(out ax0, out ay0, out ax1, out ay1);
+                        // Only an on-screen page is guaranteed not to be frustum-culled before its grab submesh runs.
+                        hasGrab = hasBox && OnScreen(in vp, ax0, ay0, ax1, ay1);
+                        drawnCount = 0;
+                    }
+                }
+                if (hasGrab)
+                {
+                    if (drawnCount >= drawnBoxes.Length) { hasGrab = false; continue; }
+                    if (!hasBox) hasBox = s.ActiveXyBounds(out ax0, out ay0, out ax1, out ay1);
+                    if (hasBox) drawnBoxes[drawnCount++] = new Vector4(ax0, ay0, ax1, ay1);
+                    else hasGrab = false;
+                }
+            }
+        }
+
+        private static bool OnScreen(in Matrix4x4 vp, float x0, float y0, float x1, float y1)
+        {
+            float nx0 = float.PositiveInfinity, ny0 = float.PositiveInfinity;
+            float nx1 = float.NegativeInfinity, ny1 = float.NegativeInfinity;
+            for (int c = 0; c < 4; c++)
+            {
+                float x = (c & 1) == 0 ? x0 : x1, y = (c & 2) == 0 ? y0 : y1;
+                float px = vp.m00 * x + vp.m01 * y + vp.m03, py = vp.m10 * x + vp.m11 * y + vp.m13;
+                if (px < nx0) nx0 = px; if (px > nx1) nx1 = px;
+                if (py < ny0) ny0 = py; if (py > ny1) ny1 = py;
+            }
+            return nx1 >= -.995f && nx0 <= .995f && ny1 >= -.995f && ny0 <= .995f;
+        }
+
         internal void Enable(bool value)
         {
-            foreach (var chunk in chunks) if (chunk.Visible) chunk.Renderer.enabled = value;
+            foreach (var chunk in chunks) if (chunk.Drawn) chunk.Renderer.enabled = value;
             if (occluding) occluders.enabled = value;
         }
 
@@ -596,9 +763,17 @@ internal static partial class DecoBatch
             protected const MeshUpdateFlags Flags = MeshUpdateFlags.DontRecalculateBounds | MeshUpdateFlags.DontValidateIndices;
             internal readonly Mesh mesh = new() { hideFlags = HideFlags.HideAndDontSave };
             internal readonly MeshRenderer Renderer;
-            internal bool Dirty, Visible;
+            internal bool Dirty, Visible, Occluded;
+            internal bool Drawn => Visible && !Occluded;
             protected readonly int[] members;
             protected readonly List<Material> materials = new();
+
+            internal void SetOccluded(bool value)
+            {
+                if (Occluded == value) return;
+                Occluded = value;
+                if (Visible) Renderer.enabled = !value;
+            }
 
             protected Page(int[] members)
             {
@@ -677,18 +852,27 @@ internal static partial class DecoBatch
             private readonly DecoPage page;
             private readonly Shape[] images;
             private readonly Vector4[] uv;
-            private readonly int first;
+            private readonly int pageIndex, first;
             private readonly float depth;
             private readonly MaskingType[] masks;
             private readonly int[] layers;
             private int layer = -1, submitted;
             // The size of the program that each draw has.
             private int[] small = Array.Empty<int>();
-            private bool grabs;
+            private bool grabs, hwBlend, wantsGrab, grabShared, hasActiveBox, hasBlendedBox;
+            private volatile bool moved, boxDirty = true;
+            private float boxX0, boxY0, boxX1, boxY1, blendX0, blendY0, blendX1, blendY1;
             private Bounds extent;
 
-            internal Slots(int[] members, int[] layers, int maxRuns, int first, float depth) : base(members)
+            internal readonly bool HasBlended, HasLinearBlend;
+            internal int PageIndex => pageIndex;
+            internal int Layer => layer;
+            internal bool WantsGrab => Drawn && wantsGrab;
+            internal bool ConsumeMoved() { if (!moved) return false; moved = false; return true; }
+
+            internal Slots(int pageIndex, int[] members, int[] layers, int maxRuns, int first, float depth) : base(members)
             {
+                this.pageIndex = pageIndex;
                 this.layers = layers;
                 this.first = first;
                 this.depth = depth;
@@ -698,7 +882,13 @@ internal static partial class DecoBatch
                 masks = new MaskingType[size];
                 for (int i = 0; i < size; i++)
                 {
-                    masks[i] = owner.At(members[i]).Mask;
+                    ref var st = ref owner.At(members[i]);
+                    if (st.Blend != DecorationBlendMode.None)
+                    {
+                        HasBlended = true;
+                        if (IsLinearBlend(st.Blend)) HasLinearBlend = true;
+                    }
+                    masks[i] = st.Mask;
                     images[i] = rows[members[i]].Image;
                     Texture(i);
                 }
@@ -788,10 +978,16 @@ internal static partial class DecoBatch
                     }
                 }
                 if (compile) Compile();
+                boxDirty = true;
                 DecoGpuStats.End(DecoGpuStats.Stage.Record);
                 Queue(v);
-                if (Visible != (page.Active != 0)) Renderer.enabled = Visible = page.Active != 0;
-                if (!Visible) return;
+                bool nextVisible = page.Active != 0;
+                if (Visible != nextVisible)
+                {
+                    Visible = nextVisible;
+                    Renderer.enabled = nextVisible && !Occluded;
+                }
+                if (!Visible) { wantsGrab = false; grabShared = false; return; }
                 DecoGpuStats.Begin(DecoGpuStats.Stage.Submit);
                 Submit(v);
                 DecoGpuStats.End(DecoGpuStats.Stage.Submit);
@@ -805,11 +1001,159 @@ internal static partial class DecoBatch
                 var hit = images[offset].Alternate ? page.Rewrite(offset, q.B, q.C, q.D, q.A, tint)
                     : page.Rewrite(offset, q.A, q.B, q.C, q.D, tint);
                 place = v.places[first + offset];
-                if (hit == Hit.Written) v.recordPtr[place] = page.Records[offset];
+                if (hit == Hit.Written)
+                {
+                    v.recordPtr[place] = page.Records[offset];
+                    boxDirty = true;
+                    if (HasLinearBlend) moved = true;
+                }
                 return hit;
             }
 
             internal void Loosen() => page.MoveAll();
+
+            // Hardware linear blend is pixel-exact whenever no native sprite/object shares the depth and
+            // no active blended member overlaps any other active member of this same depth.
+            private unsafe bool CanUseHwBlend(int count)
+            {
+                if (hwBlendPrograms == null || nativeAtSlot[pageIndex] || count == 0) return false;
+                for (int i = count - 1; i >= 0; i--)
+                {
+                    var b = page.Runs[i].Blend;
+                    if (b == DecorationBlendMode.None) break;
+                    if (!IsLinearBlend(b)) return false;
+                }
+                if (page.Active <= 1) return true;
+                if (page.Active > 64) return false;
+                float* x0 = stackalloc float[64], y0 = stackalloc float[64], x1 = stackalloc float[64], y1 = stackalloc float[64];
+                byte* isBlend = stackalloc byte[64];
+                int n = 0;
+                for (int w = 0; w < page.Words; w++)
+                {
+                    uint bits = page.ActiveWord(w);
+                    while (bits != 0)
+                    {
+                        int offset = w * 32 + Pop(ref bits);
+                        ref var r = ref page.Records[offset];
+                        float lx = r.A.x, hx = lx, ly = r.A.y, hy = ly;
+                        if (r.B.x < lx) lx = r.B.x; else if (r.B.x > hx) hx = r.B.x;
+                        if (r.C.x < lx) lx = r.C.x; else if (r.C.x > hx) hx = r.C.x;
+                        if (r.D.x < lx) lx = r.D.x; else if (r.D.x > hx) hx = r.D.x;
+                        if (r.B.y < ly) ly = r.B.y; else if (r.B.y > hy) hy = r.B.y;
+                        if (r.C.y < ly) ly = r.C.y; else if (r.C.y > hy) hy = r.C.y;
+                        if (r.D.y < ly) ly = r.D.y; else if (r.D.y > hy) hy = r.D.y;
+                        x0[n] = lx - 1e-4f; x1[n] = hx + 1e-4f;
+                        y0[n] = ly - 1e-4f; y1[n] = hy + 1e-4f;
+                        isBlend[n] = owner.At(members[offset]).Blend != DecorationBlendMode.None ? (byte)1 : (byte)0;
+                        n++;
+                    }
+                }
+                for (int a = 0; a < n; a++)
+                {
+                    if (isBlend[a] == 0) continue;
+                    float ax0 = x0[a], ax1 = x1[a], ay0 = y0[a], ay1 = y1[a];
+                    for (int b = 0; b < n; b++)
+                        if (b != a && ax0 <= x1[b] && ax1 >= x0[b] && ay0 <= y1[b] && ay1 >= y0[b]) return false;
+                }
+                return true;
+            }
+
+            internal bool ActiveXyBounds(out float x0, out float y0, out float x1, out float y1)
+            {
+                if (boxDirty) ComputeBoxes();
+                x0 = boxX0; y0 = boxY0; x1 = boxX1; y1 = boxY1;
+                return hasActiveBox;
+            }
+
+            internal bool BlendedXyBounds(out float x0, out float y0, out float x1, out float y1)
+            {
+                if (boxDirty) ComputeBoxes();
+                x0 = blendX0; y0 = blendY0; x1 = blendX1; y1 = blendY1;
+                return hasBlendedBox;
+            }
+
+            private void ComputeBoxes()
+            {
+                boxDirty = false;
+                float ax0 = float.PositiveInfinity, ay0 = float.PositiveInfinity, ax1 = float.NegativeInfinity, ay1 = float.NegativeInfinity;
+                float bx0 = float.PositiveInfinity, by0 = float.PositiveInfinity, bx1 = float.NegativeInfinity, by1 = float.NegativeInfinity;
+                bool anyA = false, anyB = false;
+                for (int w = 0; w < page.Words; w++)
+                {
+                    uint bits = page.ActiveWord(w);
+                    while (bits != 0)
+                    {
+                        int offset = w * 32 + Pop(ref bits);
+                        ref var r = ref page.Records[offset];
+                        float lx = r.A.x, hx = lx, ly = r.A.y, hy = ly;
+                        if (r.B.x < lx) lx = r.B.x; else if (r.B.x > hx) hx = r.B.x;
+                        if (r.C.x < lx) lx = r.C.x; else if (r.C.x > hx) hx = r.C.x;
+                        if (r.D.x < lx) lx = r.D.x; else if (r.D.x > hx) hx = r.D.x;
+                        if (r.B.y < ly) ly = r.B.y; else if (r.B.y > hy) hy = r.B.y;
+                        if (r.C.y < ly) ly = r.C.y; else if (r.C.y > hy) hy = r.C.y;
+                        if (r.D.y < ly) ly = r.D.y; else if (r.D.y > hy) hy = r.D.y;
+                        anyA = true;
+                        if (lx < ax0) ax0 = lx; if (hx > ax1) ax1 = hx;
+                        if (ly < ay0) ay0 = ly; if (hy > ay1) ay1 = hy;
+                        if (HasBlended && owner.At(members[offset]).Blend != DecorationBlendMode.None)
+                        {
+                            anyB = true;
+                            if (lx < bx0) bx0 = lx; if (hx > bx1) bx1 = hx;
+                            if (ly < by0) by0 = ly; if (hy > by1) by1 = hy;
+                        }
+                    }
+                }
+                hasActiveBox = anyA;
+                boxX0 = ax0 - 1e-4f; boxY0 = ay0 - 1e-4f; boxX1 = ax1 + 1e-4f; boxY1 = ay1 + 1e-4f;
+                hasBlendedBox = anyB;
+                blendX0 = bx0 - 1e-4f; blendY0 = by0 - 1e-4f; blendX1 = bx1 + 1e-4f; blendY1 = by1 + 1e-4f;
+            }
+
+            internal void SyncBlend(View v)
+            {
+                int count = page.RunCount;
+                bool hasBlend = count != 0 && page.Runs[count - 1].Blend != DecorationBlendMode.None;
+                if (!hasBlend) return;
+                bool nextHw = CanUseHwBlend(count);
+                if (nextHw == hwBlend) return;
+                hwBlend = nextHw;
+                wantsGrab = !nextHw;
+                if (!wantsGrab) grabShared = false;
+                ApplyGrabAndMaterials(v, count, wantsGrab && !grabShared, extent);
+            }
+
+            internal void SetGrabShared(View v, bool shared)
+            {
+                if (grabShared == shared) return;
+                grabShared = shared;
+                if (!Visible || !wantsGrab) return;
+                ApplyGrabAndMaterials(v, page.RunCount, !shared, extent);
+            }
+
+            private void ApplyGrabAndMaterials(View v, int count, bool grabbing, in Bounds bounds)
+            {
+                int total = grabbing ? count + 1 : count;
+                if (total > mesh.subMeshCount)
+                {
+                    mesh.subMeshCount = total;
+                    mesh.bounds = extent;
+                }
+                for (int i = total; i < submitted; i++) Clear(i);
+                if (grabbing) mesh.SetSubMesh(count, new SubMeshDescriptor(members.Length * 6, 3) { vertexCount = 4, bounds = bounds }, Flags);
+                submitted = total;
+                grabs = grabbing;
+                if (small.Length < count) Array.Resize(ref small, page.Runs.Length);
+                materials.Clear();
+                for (int i = 0; i < count; i++) materials.Add(v.Variant(page.Runs[i], true, small[i] = Small(page.Runs[i], 0, hwBlend)));
+                if (grabbing) materials.Add(grab);
+                Renderer.SetSharedMaterials(materials);
+                for (int i = 0; i < count; i++)
+                {
+                    DecoGpuStats.Blocks++;
+                    page.Runs[i].Apply(v.block);
+                    Renderer.SetPropertyBlock(v.block, i);
+                }
+            }
 
             private unsafe void Queue(View v)
             {
@@ -834,8 +1178,14 @@ internal static partial class DecoBatch
             {
                 bool layout = page.Layout();
                 int count = page.RunCount;
-                // CompileSlots puts the blended members last. One more submesh copies the screen for all of them.
-                bool grabbing = count != 0 && page.Runs[count - 1].Blend != DecorationBlendMode.None;
+                // CompileSlots puts the blended members last.
+                bool hasBlend = count != 0 && page.Runs[count - 1].Blend != DecorationBlendMode.None;
+                bool nextHw = hasBlend && CanUseHwBlend(count);
+                bool modeChanged = nextHw != hwBlend;
+                hwBlend = nextHw;
+                wantsGrab = hasBlend && !nextHw;
+                if (!wantsGrab) grabShared = false;
+                bool grabbing = wantsGrab && !grabShared;
                 int total = grabbing ? count + 1 : count;
                 // Growing the submesh list makes Unity recompute bounds from slot numbers.
                 bool resized = total > mesh.subMeshCount;
@@ -845,7 +1195,8 @@ internal static partial class DecoBatch
                 // A renderer culls and sorts by the mesh bounds. Submesh bounds follow layout changes only,
                 // because every SetSubMesh call costs more than the rest of a one-quad update.
                 if (resized || !extent.Equals(bounds)) mesh.bounds = extent = bounds;
-                if (!layout) return;
+                moved = false;
+                if (!layout && !modeChanged && grabbing == grabs) return;
                 if (page.IndexRange.End != 0)
                 {
                     var r = page.IndexRange;
@@ -859,18 +1210,19 @@ internal static partial class DecoBatch
                         v.indexEdits.Add(v.turn, place);
                     }
                 }
-                bool rebind = total != submitted || grabbing != grabs;
+                bool rebind = total != submitted || grabbing != grabs || modeChanged;
                 // Unity logs a warning when a range overlaps one that is still stale.
                 for (int i = 0; i < submitted; i++)
-                    if (i >= count || (page.Changes[i] & DecoPage.RangeChanged) != 0) Clear(i);
+                    if (i >= count || layout && (page.Changes[i] & DecoPage.RangeChanged) != 0) Clear(i);
                 if (small.Length < count) Array.Resize(ref small, page.Runs.Length);
                 for (int i = 0; i < count; i++)
                 {
-                    int change = page.Changes[i];
+                    int change = layout ? page.Changes[i] : 0;
                     ref var run = ref page.Runs[i];
                     if (i < submitted)
                     {
-                        if ((change & DecoPage.KeyChanged) != 0 || run.Used > Capacity(small[i])) small[i] = Small(run, small[i]);
+                        if (modeChanged || (change & DecoPage.KeyChanged) != 0 || run.Used > Capacity(small[i], run.Blend))
+                            small[i] = Small(run, modeChanged ? 0 : small[i], hwBlend);
                         rebind |= !ReferenceEquals(materials[i], v.Variant(run, true, small[i]));
                     }
                     if (resized || (change & DecoPage.RangeChanged) != 0) Submesh(i, run, bounds);
@@ -881,13 +1233,13 @@ internal static partial class DecoBatch
                 if (rebind)
                 {
                     materials.Clear();
-                    for (int i = 0; i < count; i++) materials.Add(v.Variant(page.Runs[i], true, small[i] = Small(page.Runs[i], 0)));
+                    for (int i = 0; i < count; i++) materials.Add(v.Variant(page.Runs[i], true, small[i] = Small(page.Runs[i], 0, hwBlend)));
                     if (grabbing) materials.Add(grab);
                     Renderer.SetSharedMaterials(materials);
                 }
                 for (int i = 0; i < count; i++)
                 {
-                    if (!rebind && (page.Changes[i] & DecoPage.KeyChanged) == 0) continue;
+                    if (!rebind && (!layout || (page.Changes[i] & DecoPage.KeyChanged) == 0)) continue;
                     DecoGpuStats.Blocks++;
                     page.Runs[i].Apply(v.block);
                     Renderer.SetPropertyBlock(v.block, i);
@@ -1030,8 +1382,13 @@ internal static partial class DecoBatch
                     }
                 }
                 topology = false;
-                if (Visible != (n != 0)) Renderer.enabled = Visible = n != 0;
-                if (n == 0) return;
+                bool nextVisible = n != 0;
+                if (Visible != nextVisible)
+                {
+                    Visible = nextVisible;
+                    Renderer.enabled = nextVisible && !Occluded;
+                }
+                if (!Visible) return;
                 pos.Upload(mesh, positions, 0);
                 color.Upload(mesh, colors, 1);
                 tex.Upload(mesh, uv, 2);

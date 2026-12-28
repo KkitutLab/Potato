@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -7,7 +8,6 @@ namespace Potato;
 
 // Marks the cells of each image that hold only transparent texels. DecoQuad looks there first and reads the large image
 // only where something can show. The result is what the stock shader writes for a transparent texel, so no pixel changes.
-// The quads keep their size: other corners would round the texture coordinates of the remaining pixels differently.
 internal static partial class DecoBatch
 {
     // One column of 64x64 cells per image, in a texture one column high.
@@ -15,9 +15,18 @@ internal static partial class DecoBatch
     private static bool emptyCells;
     private static int cellColumns;
     private static RenderTexture cells;
+
+    private struct CellMeta
+    {
+        internal bool Ready, AllEmpty, HasTrim;
+        internal RectInt Trim;
+        internal RectInt[] Opaque;
+    }
+
     // By instance ID, because a reference from here would keep textures that the game has dropped. The editor scans the images
     // of a chart once, and Play finds them here.
     private static readonly Dictionary<int, int> cellSlots = new();
+    private static readonly Dictionary<int, CellMeta> cellMeta = new();
     private static int cellRequests;
 
     private static void CreateCells(DecoStore store)
@@ -57,6 +66,7 @@ internal static partial class DecoBatch
     internal static void ReleaseCells()
     {
         cellSlots.Clear();
+        cellMeta.Clear();
         cellColumns = 0;
         if (cells)
         {
@@ -64,6 +74,26 @@ internal static partial class DecoBatch
             Object.Destroy(cells);
         }
         cells = null;
+    }
+
+    private static void ApplyCellInfo(DecoStore store)
+    {
+        if (DecoStore.Editing || !cells) return;
+        var point = new HashSet<Texture2D>();
+        for (int id = 0; id < store.Count; id++)
+            if (rows[id].Owned && rows[id].Image is { } img && !store.At(id).Smooth) point.Add(img.Texture);
+        foreach (var shape in shapes.Values)
+        {
+            if (!cellMeta.TryGetValue(shape.Texture.GetInstanceID(), out var info) || !info.Ready) continue;
+            if (info.Opaque != null && shape.Opaque == null)
+                shape.Opaque = new OpaqueParts { Requested = true, Rects = info.Opaque };
+            if (info.AllEmpty) { shape.AllEmpty = true; continue; }
+            if (info.HasTrim && shape.Extent.Equals(Vector2.one) && !point.Contains(shape.Texture) &&
+                (!repeats.TryGetValue(shape.Texture, out int bits) || bits == 0))
+                shape.ApplyTrim(info.Trim);
+        }
+        for (int id = 0; id < rows.Length; id++)
+            if (rows[id].Owned && rows[id].Image is { AllEmpty: true }) Dirty(id, DecoDirty.Image);
     }
 
     // The column of an image, from 1, or 0 when all of its pixels must be sampled.
@@ -85,10 +115,38 @@ internal static partial class DecoBatch
             cellRequests--;
             RenderTexture.ReleaseTemporary(target);
             if (request.hasError || !ReferenceEquals(sheet, cells)) return;
-            int empty = 0;
-            foreach (var cell in request.GetData<Color32>()) if (cell.r != 0) empty++;
-            // The lookup costs time in the other pixels, so it must pay off.
+            var data = request.GetData<Color32>();
+            if (data.Length != OpaqueCells * OpaqueCells) return;
+            int empty = 0, opaque = 0, minX = OpaqueCells, minY = OpaqueCells, maxX = -1, maxY = -1;
+            for (int i = 0; i < data.Length; i++)
+            {
+                var c = data[i];
+                if (c.r != 0) empty++;
+                else
+                {
+                    int x = i % OpaqueCells, y = i / OpaqueCells;
+                    if (x < minX) minX = x; if (x > maxX) maxX = x;
+                    if (y < minY) minY = y; if (y > maxY) maxY = y;
+                }
+                if (c.a == 255) opaque++;
+            }
+            RectInt[] opaqueRects = Array.Empty<RectInt>();
+            if (opaque >= OpaqueCells * OpaqueCells / 100)
+            {
+                var parts = new OpaqueParts();
+                parts.Find(i => data[i].a == 255);
+                opaqueRects = parts.Rects;
+            }
+            var trim = maxX >= minX ? new RectInt(minX, minY, maxX - minX + 1, maxY - minY + 1) : default;
             if (empty >= OpaqueCells * OpaqueCells / 4) cellSlots[key] = column + 1;
+            cellMeta[key] = new CellMeta
+            {
+                Ready = true,
+                AllEmpty = empty == OpaqueCells * OpaqueCells,
+                HasTrim = maxX >= minX && trim.width * trim.height < OpaqueCells * OpaqueCells * 3 / 4,
+                Trim = trim,
+                Opaque = opaqueRects
+            };
         });
         return 0;
     }

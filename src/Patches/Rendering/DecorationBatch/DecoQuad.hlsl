@@ -5,7 +5,9 @@
 #ifdef TEXTURES
 // A smaller program from BuildDirect3D11.py, for draws with at most TEXTURES images and without point sampling. CELLS adds the
 // lookup of empty parts. Without precise the AMD driver multiplies in another order here, and single pixels change by 1.
+#ifndef POINTS
 #define POINTS 0
+#endif
 #define EXACT precise
 #else
 #define TEXTURES 8
@@ -198,7 +200,11 @@ float4 frag(Varyings i) : SV_Target0 {
 #else
     color = color * i.color;
 #endif
+#ifdef HWMUL
+    EXACT float4 result = float4(color.www * color.xyz + (1.0 - color.www), color.w);
+#else
     EXACT float4 result = float4(color.www * color.xyz, color.w);
+#endif
     return result;
 #endif
 }

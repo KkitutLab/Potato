@@ -24,6 +24,7 @@ internal sealed partial class VirtualFixture
             Uploads45(4, 256);
             Records45();
             SmallPrograms();
+            OverdrawOpt45();
             Guard45();
             Uniforms45();
             FocusSize();
@@ -334,15 +335,17 @@ internal sealed partial class VirtualFixture
         }
     }
 
-    private delegate int Small(in DecoBatch.Run run, int bound);
+    private delegate int Small(in DecoBatch.Run run, int bound, bool hwBlend);
 
     // A draw gets the smallest program with room for its images. One that is large enough stays.
     private static void SmallPrograms()
     {
         var view = AccessTools.Inner(typeof(DecoBatch), "View");
         var small = AccessTools.MethodDelegate<Small>(AccessTools.DeclaredMethod(view, "Small"));
-        var capacity = AccessTools.MethodDelegate<Func<int, int>>(AccessTools.DeclaredMethod(view, "Capacity"));
-        FieldInfo programs = AccessTools.Field(typeof(DecoBatch), "smallPrograms"), cells = AccessTools.Field(typeof(DecoBatch), "cells");
+        var capacity = AccessTools.MethodDelegate<Func<int, DecorationBlendMode, int>>(AccessTools.DeclaredMethod(view, "Capacity"));
+        FieldInfo programs = AccessTools.Field(typeof(DecoBatch), "smallPrograms"),
+            blendCells = AccessTools.Field(typeof(DecoBatch), "blendCellPrograms"),
+            cells = AccessTools.Field(typeof(DecoBatch), "cells");
         var slots = (Dictionary<int, int>)AccessTools.Field(typeof(DecoBatch), "cellSlots").GetValue(null);
         // Every second image has known empty parts.
         // The native side of a texture begins with its ID here.
@@ -361,32 +364,62 @@ internal sealed partial class VirtualFixture
                 for (int i = 0; i < used - 1; i++) run.Keys[i].Texture = textures[i * 2];
                 return run;
             }
-            Check(small(Draw(1, 0), 0) == 0, "image program without a bundle");
+            Check(small(Draw(1, 0), 0, false) == 0, "image program without a bundle");
             programs.SetValue(null, new Shader[8]);
+            blendCells.SetValue(null, new Shader[6]);
             for (int used = 1; used <= DecoBatch.Run.Textures; used++)
                 for (int empty = 0; empty < 2; empty++)
                 {
                     var run = Draw(used, empty);
-                    int least = small(run, 0);
-                    Check(least != 0 && capacity(least) >= used && capacity(least) < used * 2 && least > 4 == (empty == 1), $"image program {least} for {used} {empty}");
+                    int least = small(run, 0, false);
+                    Check(least != 0 && capacity(least, DecorationBlendMode.None) >= used && capacity(least, DecorationBlendMode.None) < used * 2 && least > 4 == (empty == 1), $"image program {least} for {used} {empty}");
                     for (int bound = 1; bound <= 8; bound++)
                     {
-                        bool fits = capacity(bound) >= used && (bound > 4 || empty == 0);
-                        Check(small(run, bound) == (fits ? bound : least), $"bound image program {bound} for {used} {empty}");
+                        bool fits = capacity(bound, DecorationBlendMode.None) >= used && (bound > 4 || empty == 0);
+                        Check(small(run, bound, false) == (fits ? bound : least), $"bound image program {bound} for {used} {empty}");
                     }
                     run.Keys[used - 1].Smooth = false;
-                    Check(small(run, 0) == 0 && small(run, 8) == 0, "point sampling needs the full program");
+                    Check(small(run, 0, false) == 0 && small(run, 8, false) == 0, "point sampling needs the full program");
                     run.Keys[used - 1].Smooth = true;
-                    Check(small(run with { Blend = DecorationBlendMode.Screen }, 8) == 0, "other programs have one size");
+                    Check(small(run with { Blend = DecorationBlendMode.Screen }, 0, false) == empty, "grab blend cells selection");
+                    Check(small(run with { Blend = DecorationBlendMode.LinearDodge }, 0, true) == (used == 1 ? (empty == 1 ? 3 : 2) : (empty == 1 ? 5 : 4)), "hw add program selection");
+                    Check(small(run with { Blend = DecorationBlendMode.Screen }, 0, true) == (empty == 1 ? 5 : 4), "hw screen program selection");
                 }
         }
         finally
         {
             programs.SetValue(null, null);
+            blendCells.SetValue(null, null);
             cells.SetValue(null, null);
             slots.Clear();
             Marshal.FreeHGlobal(natives);
         }
+    }
+
+    private static void OverdrawOpt45()
+    {
+        var shape = new DecoBatch.Shape
+        {
+            Local = new DecoBatch.Quad { A = new(-2, -1), B = new(-2, 1), C = new(2, 1), D = new(2, -1) },
+            A = new(0, 0), B = new(0, 1), C = new(1, 1), D = new(1, 0)
+        };
+        shape.ApplyTrim(new RectInt(16, 32, 32, 16));
+        Check(shape.Trimmed && shape.TrimOrigin == new Vector2(.25f, .5f) && shape.TrimScale == new Vector2(.5f, .25f), "dyadic trim metadata");
+        Check(shape.Local.A == new Vector3(-1, 0, 0) && shape.Local.C == new Vector3(1, .5f, 0), "dyadic trim local corners");
+        Check(shape.A == new Vector2(.25f, .5f) && shape.C == new Vector2(.75f, .75f), "dyadic trim uv");
+        shape.ApplyTrim(new RectInt(0, 0, 1, 1));
+        Check(shape.Local.A == new Vector3(-1, 0, 0), "trim is idempotent");
+
+        var view = AccessTools.Inner(typeof(DecoBatch), "View");
+        var covers = AccessTools.DeclaredMethod(view, "CoversViewport");
+        bool full = (bool)covers.Invoke(null, new object[] { -2f, -2f, 4f, 0f, 0f, 4f, 1f / 16f, .1f, .9f, .1f, .9f });
+        bool partial = (bool)covers.Invoke(null, new object[] { -2f, -2f, 4f, 0f, 0f, 4f, 1f / 16f, .1f, .6f, .1f, .9f });
+        Check(full && !partial, "viewport cover detection");
+
+        var page = new DecoBatch.DecoPage(64, 1);
+        page.Set(3, true);
+        page.Set(35, true);
+        Check(page.ActiveWord(0) == (1u << 3) && page.ActiveWord(1) == (1u << 3), "active word masks");
     }
 
     private static void Guard45()

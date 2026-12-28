@@ -27,9 +27,9 @@ internal static partial class DecoBatch
         if ((state.Blend != DecorationBlendMode.None || state.Mask != MaskingType.None) &&
             (!ProgramReady() || blendPrograms == null)) return false;
         if (state.Blend == DecorationBlendMode.None) return true;
-        if (!state.Tile.Equals(Vector2.one)) return false;
         var key = (state.Blend, state.Smooth);
-        if (blends.TryGetValue(key, out var existing)) return existing;
+        if (blends.TryGetValue(key, out var existing))
+            return existing && (state.Tile.Equals(Vector2.one) || !existing.HasProperty("RepeatX") && !existing.HasProperty("RepeatY"));
         blends[key] = null;
         var go = UnityEngine.Object.Instantiate(manager.prefab_visualDecoration, manager.transform);
         try
@@ -54,7 +54,7 @@ internal static partial class DecoBatch
             // Copy the initialized stock variant, including stencil, keywords and pass state.
             blends[key] = new Material(original) { hideFlags = HideFlags.HideAndDontSave };
             if (!grab) grab = new Material(original) { hideFlags = HideFlags.HideAndDontSave, renderQueue = 2999 };
-            return true;
+            return state.Tile.Equals(Vector2.one) || !original.HasProperty("RepeatX") && !original.HasProperty("RepeatY");
         }
         finally
         {
@@ -91,8 +91,23 @@ internal static partial class DecoBatch
         internal Vector2 A, B, C, D;
         // The part of the texture that the image covers. See PaddedImages.
         internal Vector2 Extent = Vector2.one;
-        internal bool Alternate;
+        internal Vector2 TrimOrigin, TrimScale = Vector2.one;
+        internal bool Alternate, AllEmpty, Trimmed;
         internal OpaqueParts Opaque;
+
+        internal void ApplyTrim(in RectInt rect)
+        {
+            if (Trimmed) return;
+            Trimmed = true;
+            float u0 = rect.xMin * (1f / OpaqueCells), u1 = rect.xMax * (1f / OpaqueCells);
+            float v0 = rect.yMin * (1f / OpaqueCells), v1 = rect.yMax * (1f / OpaqueCells);
+            float lx0 = Local.A.x, ly0 = Local.A.y, dx = Local.C.x - lx0, dy = Local.C.y - ly0;
+            float nx0 = lx0 + dx * u0, nx1 = lx0 + dx * u1, ny0 = ly0 + dy * v0, ny1 = ly0 + dy * v1;
+            Local = new Quad { A = new(nx0, ny0), B = new(nx0, ny1), C = new(nx1, ny1), D = new(nx1, ny0) };
+            A = new(u0, v0); B = new(u0, v1); C = new(u1, v1); D = new(u1, v0);
+            TrimOrigin = new(u0, v0);
+            TrimScale = new(u1 - u0, v1 - v0);
+        }
     }
 
     // TextureManager uses centered, full-texture FullRect sprites. Read actual
@@ -204,6 +219,7 @@ internal static partial class DecoBatch
         RefreshWrap();
         CompileSlots(store);
         CreateCells(store);
+        ApplyCellInfo(store);
         foreach (var camera in Camera.allCameras) Warm(camera);
         Warm(ADOBase.controller.camy.camobj);
         Warm(ADOBase.controller.camy.BGcam);
@@ -284,7 +300,7 @@ internal static partial class DecoBatch
         ref var s = ref owner.At(id);
         if ((dirty & DecoDirty.Image) != 0) row.Image = Image(s.Sprite);
         if ((dirty & DecoDirty.Order) != 0) row.LayerValue = SortingLayer.GetLayerValueFromID(s.SortingLayer);
-        bool next = row.Image != null && Visible(s), previous = Effective(id);
+        bool next = row.Image != null && !row.Image.AllEmpty && Visible(s), previous = Effective(id);
         if (!next && !previous) return;
         if (next != previous) { SetLive(id, next); dirty = DecoDirty.All; }
         if (marks[id] == 0) pending[count++] = id;
@@ -296,7 +312,7 @@ internal static partial class DecoBatch
     {
         shown = false;
         if (!ReferenceEquals(owner, store) || !rows[id].Owned || (dirty & ~(DecoDirty.Pose | DecoDirty.Color)) != 0) return false;
-        shown = rows[id].Image != null && Visible(s);
+        shown = rows[id].Image != null && !rows[id].Image.AllEmpty && Visible(s);
         return shown == Effective(id);
     }
 
@@ -389,6 +405,9 @@ internal static partial class DecoBatch
         grab = null;
         pages = null;
         ranks = null;
+        rankOrder = null;
+        barrierBefore = null;
+        nativeAtSlot = null;
         runCapacity = null;
         offsets = null;
         lastSlot = null;
