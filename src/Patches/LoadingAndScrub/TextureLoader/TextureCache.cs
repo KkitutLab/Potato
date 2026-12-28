@@ -10,9 +10,7 @@ namespace Potato;
 // every block has a checksum. Any problem here only costs a normal decode.
 internal static unsafe class TextureCache
 {
-    // Heavy charts take 0.2 to 0.4 GB each. Without room for the ones in use, every change of chart decodes all images again.
-    internal static long Cap { get; private set; } = 1L << 30;
-    internal static long Limit(long free) => Math.Clamp(free / 8, 1L << 30, 4L << 30);
+    private const long Cap = 1L << 30;
     // The size of all entries, or -1 when the folder has to be counted again.
     private static long counted = -1;
     // Whole pixels for both 3 and 4 byte formats, and small enough to share one large image between workers.
@@ -53,8 +51,6 @@ internal static unsafe class TextureCache
             File.WriteAllBytes(probe, new byte[1]);
             File.Delete(probe);
             directory = path;
-            try { Cap = Limit(new DriveInfo(Path.GetPathRoot(path)).AvailableFreeSpace); }
-            catch (Exception) { }
         }
         catch (Exception ex) { Main.Warn($"Decoded images will not be kept on disk: {ex.Message}"); }
     }
