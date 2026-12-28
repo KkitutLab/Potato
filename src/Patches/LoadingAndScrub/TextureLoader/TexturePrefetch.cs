@@ -1239,15 +1239,17 @@ internal sealed class TexturePrefetch
 
         private static readonly uint[] crcs = Crcs();
 
+        // Row k holds the sum of a byte that k zero bytes follow.
         private static uint[] Crcs()
         {
-            var table = new uint[256];
+            var table = new uint[8 * 256];
             for (uint i = 0; i < 256; i++)
             {
                 uint c = i;
                 for (int k = 0; k < 8; k++) c = (c & 1) != 0 ? 0xedb88320 ^ (c >> 1) : c >> 1;
                 table[i] = c;
             }
+            for (int i = 256; i < table.Length; i++) table[i] = table[(byte)table[i - 256]] ^ table[i - 256] >> 8;
             return table;
         }
 
@@ -1260,7 +1262,18 @@ internal sealed class TexturePrefetch
                 }
                 catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException) { Zlib.Available = false; }
             uint c = uint.MaxValue;
-            for (int i = chunk + 4, end = chunk + 8 + length; i < end; i++) c = crcs[(byte)(c ^ Bytes[i])] ^ (c >> 8);
+            fixed (byte* data = Bytes)
+            fixed (uint* table = crcs)
+            {
+                byte* p = data + chunk + 4, end = p + length + 4;
+                for (; end - p >= 8; p += 8)
+                {
+                    uint a = *(uint*)p ^ c, b = *(uint*)(p + 4);
+                    c = table[7 * 256 + (byte)a] ^ table[6 * 256 + (byte)(a >> 8)] ^ table[5 * 256 + (byte)(a >> 16)] ^ table[4 * 256 + (a >> 24)] ^
+                        table[3 * 256 + (byte)b] ^ table[2 * 256 + (byte)(b >> 8)] ^ table[256 + (byte)(b >> 16)] ^ table[b >> 24];
+                }
+                for (; p < end; p++) c = table[(byte)(c ^ *p)] ^ c >> 8;
+            }
             return ~c == (uint)Big(Bytes, chunk + 8 + length);
         }
 
@@ -1326,7 +1339,15 @@ internal sealed class TexturePrefetch
                         for (int i = 0; check && i <= stride;)
                         {
                             // The most bytes whose sums fit 32 bits.
-                            for (int end = Math.Min(i + 5552, stride + 1); i < end; i++) b += a += line[i];
+                            int end = Math.Min(i + 5552, stride + 1);
+                            for (; i <= end - 8; i += 8)
+                            {
+                                // The even and the odd bytes, each in 16 bits. A product adds its four lanes up in the top one.
+                                ulong v = *(ulong*)(line + i), even = v & 0x00ff00ff00ff00ff, odd = v >> 8 & 0x00ff00ff00ff00ff;
+                                b += 8 * a + (uint)(even * 0x0008000600040002 >> 48) + (uint)(odd * 0x0007000500030001 >> 48);
+                                a += (uint)((even + odd) * 0x0001000100010001 >> 48);
+                            }
+                            for (; i < end; i++) b += a += line[i];
                             a %= 65521;
                             b %= 65521;
                         }
