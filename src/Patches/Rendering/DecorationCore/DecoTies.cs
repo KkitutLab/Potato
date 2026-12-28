@@ -16,7 +16,8 @@ internal sealed partial class DecoStore
 
     // Native images and the batch runs around them take turns in the queues above FirstLayer. What stock draws before the images
     // of a depth goes below: particles, the screen copy for its blended images, and floor objects at FirstLayer itself.
-    internal const int ParticleQueue = 2501, CopyQueue = 2502, FirstLayer = 2503, LastLayer = 2999;
+    // A mask starts and ends in front of everything at the depths of its ends.
+    internal const int MaskQueue = 2501, ParticleQueue = 2502, CopyQueue = 2503, FirstLayer = 2504, LastLayer = 2999;
     // Images whose own material can take one of these queues, and images with a blend mode. Both by source, native or not.
     private bool[] layered, blending;
     private int[] layers;
