@@ -8,8 +8,41 @@ using E = ADOFAI.LevelEventType;
 
 static partial class Program
 {
+    // Patches must not change while a chart plays, also when the editor plays it.
+    static void Playing()
+    {
+        using var objects = new UnityObjects();
+        var controller = HarmonyLib.AccessTools.Field(typeof(scrController), "_instance");
+        var conductor = HarmonyLib.AccessTools.Field(typeof(scrConductor), "_instance");
+        var paused = HarmonyLib.AccessTools.Field(typeof(scrController), "_paused");
+        var previous = (controller.GetValue(null), conductor.GetValue(null), scnEditor.instance);
+        var c = objects.Live<scrController>();
+        var song = objects.Live<scrConductor>();
+        bool Now() => (bool)HarmonyLib.AccessTools.PropertyGetter(typeof(Potato.Main), "Playing").Invoke(null, null);
+        try
+        {
+            controller.SetValue(null, c);
+            conductor.SetValue(null, song);
+            scnEditor.instance = objects.Live<scnEditor>();
+            Require(Now(), "editor play");
+            paused.SetValue(c, true);
+            c.currentState = States.PlayerControl;
+            song.hasSongStarted = true;
+            Require(!Now(), "editing after a play");
+            scnEditor.instance = null;
+            Require(Now(), "play in the game");
+        }
+        finally
+        {
+            controller.SetValue(null, previous.Item1);
+            conductor.SetValue(null, previous.Item2);
+            scnEditor.instance = previous.Item3;
+        }
+    }
+
     static void Verify41()
     {
+        Playing();
         Require(Enum.GetNames(typeof(VirtualTileMode)).SequenceEqual(new[] { "Off", "On" }) &&
             (int)VirtualTileMode.Off == 0 && (int)VirtualTileMode.On == 1, "VT enum");
         var serializer = new XmlSerializer(typeof(PotatoSettings));
