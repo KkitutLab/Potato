@@ -685,6 +685,15 @@ internal sealed class TexturePrefetch
     }
 
     private static bool sprite, exact;
+    // What a sprite request just read about its file. Its call of LoadTexture follows at once and need not ask the disk again.
+    private static (string Path, FileInfo File) asked;
+
+    internal static FileInfo Ask(string path, bool sprite)
+    {
+        var file = new FileInfo(path);
+        if (sprite) asked = (path, file);
+        return file;
+    }
 
     // LoadTexture without a change of the sides, for the copy that replaces a padded texture.
     internal static Texture2D LoadExact(string path)
@@ -699,7 +708,7 @@ internal sealed class TexturePrefetch
     {
         sprite = true;
         try { return TextureManager.LoadTexture(path, out status, maxSide); }
-        finally { sprite = false; }
+        finally { sprite = false; asked = default; }
     }
 
     // Null leaves the request to the game. The caller owns the result.
@@ -737,7 +746,8 @@ internal sealed class TexturePrefetch
             maxSideSize != -1 || string.IsNullOrEmpty(filePath) || GCS.internalLevelName != null || ADOBase.isBundleLevel) return true;
         var image = batch.Take(filePath);
         if (image == null) return true;
-        var file = new FileInfo(filePath);
+        var (path, file) = asked;
+        if (!sprite || path != filePath) file = new FileInfo(filePath);
         if (!image.Texture || !file.Exists || file.Length != image.Length || file.LastWriteTimeUtc.Ticks != image.Time || image.Padded && !sprite)
         {
             image.Dispose();
