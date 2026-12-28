@@ -130,14 +130,9 @@ internal sealed partial class VirtualFixture
     private static void Choice()
     {
         var batch = new TexturePrefetch();
-        var sample = Activator.CreateInstance(typeof(TexturePrefetch).GetNestedType("Sample", Hidden), true);
         void Put(object o, string name, object value) => o.GetType().GetField(name, Hidden).SetValue(o, value);
         T Get<T>(string name) => (T)typeof(TexturePrefetch).GetField(name, Hidden).GetValue(batch);
-        var kind = new Image { Width = 8, Height = 8 };
-        Put(sample, "Image", kind);
-        Put(sample, "Known", true);
-        Put(sample, "Valid", true);
-        ((System.Collections.IDictionary)Get<object>("verified")).Add(0, sample);
+        Get<Dictionary<int, TextureFormat>>("verified").Add(0, TextureFormat.RGBA32);
         Put(batch, "packing", true);
         Put(batch, "maxSide", 16384);
         Image Add(int w, int h, Use use, bool known = true)

@@ -70,6 +70,7 @@ internal sealed partial class VirtualFixture
                 b.Free();
             }
         }
+        MoreKinds(dir, random);
         Check(same > 100 && refused > 100, $"native decoder: {same} same, {refused} refused");
         Console.WriteLine($"Native image decoder PASS, {same} files, {refused} damaged");
 
@@ -80,32 +81,115 @@ internal sealed partial class VirtualFixture
             var formats = new[] { TextureFormat.RGBA32, TextureFormat.RGB24, TextureFormat.DXT5 };
             foreach (var format in formats)
             {
-                byte[] slow = Read(false), fast = Read(true);
+                byte[] slow = Read(path, format, false), fast = Read(path, format, true);
                 Check(slow == null == (fast == null) && (slow == null || slow.SequenceEqual(fast)), $"native PNG as {format}: {slow?.Length} and {fast?.Length} bytes");
                 Check(!good || slow != null || format == TextureFormat.RGB24, "a good PNG is refused");
                 if (slow == null) refused++;
                 else same++;
-
-                byte[] Read(bool native)
-                {
-                    NativeCodec.Enabled = native;
-                    byte[] buffer = null;
-                    var image = new Image { Path = path, Use = TexturePrefetch.Use.Own };
-                    if (!image.Probe() || format == TextureFormat.RGB24 && image.Alpha) return null;
-                    bool packed = format == TextureFormat.DXT5;
-                    image.Format = format;
-                    if (packed) (image.Packed, image.Padded, image.Source) = (true, !image.Whole, TextureFormat.RGBA32);
-                    var result = new byte[image.Size];
-                    var pin = GCHandle.Alloc(result, GCHandleType.Pinned);
-                    image.Pixels = pin.AddrOfPinnedObject();
-                    try { return image.Fill(ref buffer) ? result : null; }
-                    finally
-                    {
-                        pin.Free();
-                        NativeCodec.Enabled = true;
-                    }
-                }
             }
+        }
+    }
+
+    // The pixels of an image file as the workers make them, or null.
+    private static byte[] Read(string path, TextureFormat format, bool native)
+    {
+        NativeCodec.Enabled = native;
+        byte[] buffer = null;
+        try
+        {
+            var image = new Image { Path = path, Use = TexturePrefetch.Use.Own };
+            if (!image.Probe() || format == TextureFormat.RGB24 && image.Alpha) return null;
+            image.Format = format;
+            if (format == TextureFormat.DXT5) (image.Packed, image.Padded, image.Source) = (true, !image.Whole, TextureFormat.RGBA32);
+            var result = new byte[image.Size];
+            var pin = GCHandle.Alloc(result, GCHandleType.Pinned);
+            image.Pixels = pin.AddrOfPinnedObject();
+            try { return image.Fill(ref buffer) ? result : null; }
+            finally { pin.Free(); }
+        }
+        finally { NativeCodec.Enabled = true; }
+    }
+
+    // The kinds that only the native library reads, against the pixels they were made from.
+    private static void MoreKinds(string dir, System.Random random)
+    {
+        string path = Path.Combine(dir, "kind.png");
+        var colors = new byte[768];
+        random.NextBytes(colors);
+        int good = 0;
+        foreach (var (color, depth) in new[] { (0, 1), (0, 2), (0, 4), (0, 8), (2, 8), (3, 1), (3, 2), (3, 4), (3, 8), (4, 8), (6, 8) })
+        foreach (bool interlaced in new[] { false, true })
+        foreach (var (w, h) in new[] { (1, 1), (3, 5), (4, 4), (9, 2), (17, 33), (35, 21), (64, 64), (131, 70), (2050, 9) })
+        {
+            // A palette that is full, or short by some colors, with the alpha of its first color or without.
+            int count = Math.Max(2, (1 << depth) - random.Next(1 << depth) / 2);
+            bool clear = random.Next(2) == 0;
+            var head = color != 3 ? new byte[0] : Head(count, clear);
+            var file = Miniature.Png(depth, color, interlaced, head, w, h);
+            File.WriteAllBytes(path, file);
+            string name = $"color {color}, {depth} bits, interlaced {interlaced}, {w}x{h}";
+            var whole = new byte[w * h * 4];
+            for (int i = 0; i < whole.Length; i++)
+            {
+                int x = i / 4 % w, y = h - 1 - i / 4 / w, c = i % 4;
+                int At(int channel) => Miniature.Value(x, y, channel);
+                whole[i] = (byte)(color switch
+                {
+                    3 => c < 3 ? colors[(At(0) >> 8) % count * 3 + c] : clear && (At(0) >> 8) % count == 0 ? 90 : 255,
+                    0 => c == 3 ? 255 : (At(0) >> 16 - depth) * 255 / ((1 << depth) - 1),
+                    4 => At(c / 3) >> 8,
+                    _ => c == 3 && color == 2 ? 255 : At(c) >> 8
+                });
+            }
+            Check(Read(path, TextureFormat.RGBA32, true).SequenceEqual(whole), "native PNG, " + name);
+            bool alpha = color >= 4 || color == 3 && clear;
+            var plain = Read(path, TextureFormat.RGB24, true);
+            Check(alpha ? plain == null : plain.SequenceEqual(whole.Where((_, i) => i % 4 != 3)), "native PNG as RGB24, " + name);
+            int wide = (w + 3) & ~3, high = (h + 3) & ~3;
+            var padded = new byte[wide * high * 4];
+            for (int i = 0; i < padded.Length; i++) padded[i] = whole[(Math.Min(i / 4 / wide, h - 1) * w + Math.Min(i / 4 % wide, w - 1)) * 4 + i % 4];
+            var blocks = new byte[wide * high];
+            GCHandle from = GCHandle.Alloc(padded, GCHandleType.Pinned), to = GCHandle.Alloc(blocks, GCHandleType.Pinned);
+            BlockCodec.Encode(from.AddrOfPinnedObject(), wide, 4, to.AddrOfPinnedObject(), 0, high / 4);
+            from.Free();
+            to.Free();
+            Check(Read(path, TextureFormat.DXT5, true).SequenceEqual(blocks), "native PNG as BC3, " + name);
+            good++;
+            for (int i = 0; i < 8; i++)
+            {
+                var broken = (byte[])file.Clone();
+                if (i < 5) broken[random.Next(broken.Length)] ^= (byte)(1 << random.Next(8));
+                else Array.Resize(ref broken, random.Next(45, broken.Length));
+                File.WriteAllBytes(path, broken);
+                // One changed bit never passes the checksums.
+                Check(Read(path, TextureFormat.RGBA32, true) == null || i >= 5, "a damaged PNG is accepted, " + name);
+                Read(path, TextureFormat.DXT5, true);
+            }
+        }
+        // A pixel without a color.
+        var longer = Miniature.Png(4, 3, false, Head(16, false));
+        File.WriteAllBytes(path, longer.Take(33).Concat(Head(9, false)).Concat(longer.Skip(33 + 60)).ToArray());
+        Check(Read(path, TextureFormat.RGBA32, true) == null, "a color outside the palette");
+        // Whole and halved chroma, and gray, as libjpeg-turbo decodes them.
+        path = Path.Combine(dir, "kind.jpg");
+        foreach (var (sampling, sum) in new[] { (0x22, "UUAKVfvV8cYx"), (0x11, "Q+fIWAAx0vKa"), (0x21, "U+rprN260OEF"), (0x12, "Ih51531fHKuT"), (0, "wBsxAEVowA7X") })
+        {
+            File.WriteAllBytes(path, Miniature.Jpeg(new byte[0], sampling));
+            foreach (bool native in new[] { false, true })
+            {
+                var pixels = Read(path, TextureFormat.RGB24, native);
+                string found = pixels == null ? "nothing" : Convert.ToBase64String(System.Security.Cryptography.SHA256.Create().ComputeHash(pixels), 0, 9);
+                Check(found == sum, $"JPEG with sampling {sampling:x}, native {native}: {found}");
+            }
+        }
+        Console.WriteLine($"Native decoder, further kinds PASS, {good} images");
+
+        byte[] Head(int count, bool clear)
+        {
+            var chunks = new List<byte>();
+            Chunk(chunks, "PLTE", colors.Take(count * 3).ToArray());
+            if (clear) Chunk(chunks, "tRNS", new byte[] { 90 });
+            return chunks.ToArray();
         }
     }
 

@@ -35,8 +35,8 @@ internal sealed class TexturePrefetch
     private readonly Dictionary<string, Image> images = new(StringComparer.Ordinal);
     private readonly Queue<Image> probes = new(), work = new();
     private readonly List<Image> sized = new(), finished = new(), stock = new();
-    // The player's own result for the smallest file of each kind, and whether ours matched it.
-    private readonly Dictionary<int, Sample> verified = new();
+    // The format that the player gives each kind of image, or 0 if it makes other pixels of it than the decoders here.
+    private readonly Dictionary<int, TextureFormat> verified = new();
     // Reserved memory is being filled or uploaded. Held memory belongs to finished textures the game has not asked for.
     // The budget bounds the first, the limit both together.
     private long budget, reserved, limit = long.MaxValue, held;
@@ -62,15 +62,6 @@ internal sealed class TexturePrefetch
     // Tests decode without a player, into plain memory.
     private bool direct, stopped;
     private int workers, probing, active;
-
-    private sealed class Sample
-    {
-        internal Image Image;
-        internal Texture2D Stock;
-        // What a file of this kind decodes to. The image's own format changes once its texture is packed.
-        internal TextureFormat Format = TextureFormat.RGBA32;
-        internal bool Known, Valid;
-    }
 
     internal static void Start(string chart, ChartDraft draft)
     {
@@ -394,8 +385,6 @@ internal sealed class TexturePrefetch
             while (active > 0) Monitor.Wait(work);
         }
         foreach (var image in images.Values) image.Dispose();
-        foreach (var sample in verified.Values)
-            if (sample.Stock) UnityEngine.Object.Destroy(sample.Stock);
         images.Clear();
     }
 
@@ -478,41 +467,39 @@ internal sealed class TexturePrefetch
                 done = finished.ToArray();
                 finished.Clear();
             }
-        bool progress = false;
-        foreach (var image in done) progress |= Publish(image);
-        // Until every file is known, the smallest of each kind is not.
+        bool progress = done.Length != 0;
+        foreach (var image in done) Publish(image);
         lock (work)
         {
             if (probing > 0 || sized.Count == 0) return progress;
         }
         // The workers leave the list alone from here: nothing is left to probe.
-        bool first = added;
-        if (first) Arrange();
+        if (added) Arrange();
         else if (!Fits(smallest) && wanted?.Step != Step.Sized) return progress;
         int kept = 0;
         smallest = long.MaxValue;
         for (int i = 0; i < sized.Count; i++)
         {
             var image = sized[i];
-            bool known = verified.TryGetValue(image.Profile, out var sample);
+            verified.TryGetValue(image.Profile, out var format);
             if (Math.Max(image.Wide, image.High) > maxSide ||
-                image.Cached == null && (sample.Known && !sample.Valid || image.Alpha && sample.Format == TextureFormat.RGB24))
+                image.Cached == null && (format == 0 || image.Alpha && format == TextureFormat.RGB24))
             {
                 lock (work) Fail(image);
                 continue;
             }
             if (image.Cached == null)
             {
-                image.Source = sample.Format;
+                image.Source = format;
                 image.Format = image.Packed ? TextureFormat.DXT5 : image.Source;
             }
             // In chart order, a later image must not take the room an earlier one waits for.
-            if (image != wanted && !(known && sample.Image == image) && (ordered && kept != 0 || !Fits(image.Room)))
+            if (image != wanted && (ordered && kept != 0 || !Fits(image.Room)))
             {
                 if (!ordered || kept == 0) smallest = Math.Min(smallest, image.Room);
-                if (ordered && !first && wanted?.Step != Step.Sized)
+                if (ordered && wanted?.Step != Step.Sized)
                 {
-                    // Nothing behind this one can start. Only the first pass has samples to look for.
+                    // Nothing behind this one can start.
                     sized.RemoveRange(kept, i - kept);
                     return progress;
                 }
@@ -529,7 +516,7 @@ internal sealed class TexturePrefetch
     private bool Fits(long size) => (reserved == 0 || reserved + size <= budget) &&
         (reserved + held == 0 || reserved + held + size <= limit);
 
-    // Once for each set of probed files: picks the sample of every new kind, then the order of the work.
+    // Once for each set of probed files: asks the player about every new kind, then picks the order of the work.
     private void Arrange()
     {
         added = false;
@@ -553,22 +540,9 @@ internal sealed class TexturePrefetch
             kept.Add(image.Cached);
         }
         TextureCache.Keep(kept);
-        for (int i = sized.Count - 1; i >= 0; i--)
-        {
-            var image = sized[i];
-            if (image.Cached != null || verified.ContainsKey(image.Profile)) continue;
-            if (image.Deep)
-            {
-                verified.Add(image.Profile, new Sample { Image = image, Known = true, Valid = Image.Narrowing(image.Profile) != 0 });
-                continue;
-            }
-            // The check decodes the file twice, which only pays off for a kind with several files.
-            if (sized.FindIndex(other => other != image && other.Cached == null && other.Profile == image.Profile) >= 0) TakeSample(image);
-            else verified.Add(image.Profile, new Sample { Image = image, Known = true });
-        }
+        foreach (var image in sized)
+            if (image.Cached == null && !verified.ContainsKey(image.Profile)) verified.Add(image.Profile, image.Kind());
         // Largest first keeps the workers evenly busy. With too little room for everything, the next request matters more.
-        foreach (var pair in verified)
-            if (pair.Value.Image.Step == Step.Sized) pair.Value.Image.Packed = pair.Value.Image.Padded = false;
         foreach (var image in sized)
             if (image.Packed && !image.Padded && !image.Whole)
             {
@@ -579,27 +553,6 @@ internal sealed class TexturePrefetch
             }
         ordered = total > limit;
         if (ordered) sized.Sort((a, b) => a.Order.CompareTo(b.Order));
-    }
-
-    // Decode the smallest file of a kind with the player as well: its orientation, channels and gamma decide.
-    private void TakeSample(Image image)
-    {
-        var sample = new Sample { Image = image };
-        verified.Add(image.Profile, sample);
-        var texture = sample.Stock = new Texture2D(2, 2, TextureFormat.RGBA32, false);
-        image.Format = TextureFormat.RGBA32;
-        try
-        {
-            if (texture.LoadImage(File.ReadAllBytes(image.Path)) && texture.width == image.Width && texture.height == image.Height &&
-                texture.isReadable && texture.mipmapCount == 1 &&
-                texture.format is TextureFormat.RGBA32 or TextureFormat.ARGB32 or TextureFormat.RGB24)
-            {
-                if (texture.format == TextureFormat.RGB24) image.Format = sample.Format = TextureFormat.RGB24;
-                return;
-            }
-        }
-        catch (IOException) { }
-        sample.Known = true;
     }
 
     // Zero if the texture has another size than the image.
@@ -617,7 +570,6 @@ internal sealed class TexturePrefetch
         if (image.Pixels == IntPtr.Zero)
         {
             image.Release();
-            if (image.Cached == null) verified[image.Profile].Known = true;
             lock (work) Fail(image);
             return;
         }
@@ -630,48 +582,22 @@ internal sealed class TexturePrefetch
         }
     }
 
-    private bool Publish(Image image)
+    private void Publish(Image image)
     {
-        if (image.Cached == null)
-        {
-            var sample = verified[image.Profile];
-            if (sample.Image == image && !sample.Known)
-            {
-                sample.Known = true;
-                sample.Valid = !image.Failed && Same(sample.Stock, image);
-                UnityEngine.Object.Destroy(sample.Stock);
-            }
-            if (!sample.Known)
-            {
-                lock (work) finished.Add(image);
-                return false;
-            }
-            image.Failed |= !sample.Valid;
-        }
         if (image.Failed)
         {
             reserved -= image.Room;
             image.Release();
             lock (work) Fail(image);
-            return true;
+            return;
         }
-        long room = image.Room;
-        // The sample of a kind was decoded as it is, to compare it.
-        bool packed = packing && image.Cached == null && !image.Packed && TryPackStock(image.Texture, image);
-        if (packed)
-        {
-            image.Format = TextureFormat.DXT5;
-            if (!image.Padded) (image.Width, image.Height) = (image.Texture.width, image.Texture.height);
-            CacheWriter.Add(image.Texture, image.Path, image.Length, image);
-        }
-        reserved -= room - image.Size;
+        reserved -= image.Room - image.Size;
         uploading.Enqueue((Time.frameCount, image.Size));
         Upload(image);
         uploaded = image.Texture;
-        if (image.Cached == null && !packed) CacheWriter.Add(image);
+        if (image.Cached == null) CacheWriter.Add(image);
         image.Step = Step.Ready;
         held += image.Held = image.Size;
-        return true;
     }
 
     // What the end of LoadTexture does.
@@ -684,7 +610,7 @@ internal sealed class TexturePrefetch
     }
 
     // RGBA holds the same bytes as the player's ARGB in another order. Drivers take it without converting.
-    internal static unsafe bool Same(Texture2D stock, Image image)
+    private static unsafe bool Same(Texture2D stock, Image image)
     {
         var raw = stock.GetRawTextureData<byte>();
         if (stock.width != image.Width || stock.height != image.Height || raw.Length != image.Size) return false;
@@ -943,13 +869,21 @@ internal sealed class TexturePrefetch
         internal IntPtr Pixels;
         private byte[] Bytes;
         private int Count;
-        // JPEG 4, progressive 1, other metadata 2. PNG sRGB 1, sRGB gamma 2, no alpha 8, color profile 16, other gamma 32,
-        // 16-bit channels 64, interlaced 128, palette 256, significant bits 512.
+        // Where the metadata ends.
+        private int Head;
+        // JPEG 4, progressive 1, other metadata 2, chroma << 10: halved both ways 0, whole 1, half the width 2, half the
+        // height 3, none 4. PNG sRGB 1, sRGB gamma 2, no alpha 8, color profile 16, other gamma 32, 16-bit channels 64,
+        // interlaced 128, palette 256, significant bits 512, gray 1024, bits per channel << 11: eight 0, four 1, two 2, one 3.
         private bool Photo => (Profile & 4) != 0;
         private int Channels => (Profile & 8) != 0 ? 3 : 4;
         private bool Indexed => (Profile & 256) != 0;
         internal bool Alpha => (Profile & 12) == 0;
         internal bool Deep => (Profile & 64) != 0;
+        private bool Interlace => (Profile & 128) != 0;
+        private int Depth => Deep ? 16 : 8 >> (Profile >> 11 & 3);
+        private int Color => Indexed ? 3 : (Channels == 3 ? 2 : 6) - ((Profile & 1024) != 0 ? 2 : 0);
+        // Only the native library reads these.
+        private bool Rare => !Photo && !Deep && (Profile & (128 | 1024 | 3 << 11)) != 0;
         internal int DecodeWidth => SourceWidth != 0 ? SourceWidth : Width;
         internal int DecodeHeight => SourceHeight != 0 ? SourceHeight : Height;
         internal bool Resized => SourceWidth != 0 && (SourceWidth != Width || SourceHeight != Height);
@@ -1020,11 +954,14 @@ internal sealed class TexturePrefetch
             Height = Big(b, 20);
             if (Big(b, 0) != unchecked((int)0x89504e47) || Big(b, 4) != 0x0d0a1a0a ||
                 Big(b, 8) != 13 || Big(b, 12) != 0x49484452 || Width is <= 0 or > 16384 ||
-                Height is <= 0 or > 16384 || b[25] is not (2 or 3 or 6) || b[26] != 0 || b[27] != 0 || b[28] > 1) return false;
-            if (b[24] == 16 && b[25] == 6) Profile = 64 | b[28] << 7;
-            else if (b[24] != 8 || b[28] != 0) return false;
-            if (b[25] == 2) Profile = 8; // Truecolor without alpha has a separate stock format gate.
-            if (b[25] == 3) Profile = 256 | 8; // Until a chunk with the alpha of the palette follows.
+                Height is <= 0 or > 16384 || b[26] != 0 || b[27] != 0 || b[28] > 1) return false;
+            int depth = b[24], color = b[25];
+            if (!(depth == 8 && color is 0 or 2 or 3 or 4 or 6 || depth == 16 && color == 6 || depth is 1 or 2 or 4 && color is 0 or 3)) return false;
+            Profile = b[28] << 7 | (depth switch { 16 => 64, 4 => 1 << 11, 2 => 2 << 11, 1 => 3 << 11, _ => 0 });
+            if (color is 0 or 4) Profile |= 1024;
+            if (color is 0 or 2) Profile |= 8;
+            if (color == 3) Profile |= 256 | 8; // Until a chunk with the alpha of the palette follows.
+            if (Rare && !NativeCodec.Available) return false;
             // The chunks that select a profile come before the pixels.
             var chunk = new byte[12];
             for (long at = 33; ; at += 12L + Big(chunk, 0))
@@ -1032,7 +969,11 @@ internal sealed class TexturePrefetch
                 input.Position = at;
                 if (input.Read(chunk, 0, 12) != 12 || Big(chunk, 0) < 0) return false;
                 // The check of 16-bit channels covers plain files only.
-                if (Big(chunk, 4) == 0x49444154) return !Deep || (Profile & 63) == 0;
+                if (Big(chunk, 4) == 0x49444154)
+                {
+                    Head = (int)Math.Min(at, int.MaxValue);
+                    return !Deep || (Profile & 63) == 0;
+                }
                 if (!Ancillary(Big(chunk, 4), Big(chunk, 0), Big(chunk, 8))) return false;
             }
         }
@@ -1056,8 +997,6 @@ internal sealed class TexturePrefetch
             }
         }
 
-        // Limit acceleration to JFIF / 8-bit 4:2:0. Other sampling and differing
-        // Unity RGB24 rounding stay on the stock decoder.
         private bool JpegHeader(Stream input)
         {
             input.Position = 2;
@@ -1065,16 +1004,24 @@ internal sealed class TexturePrefetch
             {
                 int marker = input.ReadByte(), length = input.ReadByte() * 256 + input.ReadByte();
                 if (length < 2) return false;
-                if (marker is 0xc0 or 0xc2 && length == 17 && input.ReadByte() == 8)
+                if (Head == 0 && marker is not (0xfe or >= 0xe0 and < 0xf0)) Head = (int)input.Position - 4;
+                if (marker is 0xc0 or 0xc2 && length is 11 or 17 && input.ReadByte() == 8)
                 {
                     if (marker == 0xc2) Profile |= 1;
                     Height = input.ReadByte() * 256 + input.ReadByte();
                     Width = input.ReadByte() * 256 + input.ReadByte();
-                    return Width is > 0 and <= 16384 && Height is > 0 and <= 16384 && input.ReadByte() == 3;
+                    if (Width is <= 0 or > 16384 || Height is <= 0 or > 16384 || input.ReadByte() * 3 + 8 != length) return false;
+                    input.ReadByte();
+                    int chroma = Array.IndexOf(samplings, length == 11 ? 0 : input.ReadByte());
+                    Profile |= chroma << 10;
+                    return chroma >= 0;
                 }
-                if (marker is 0xdd or 0xfe or > 0xe0 and < 0xee) Profile |= 2;
+                if (marker is 0xdd or 0xfe or > 0xe0 and < 0xef) Profile |= 2;
                 else if (marker is not (0xe0 or 0xdb or 0xc4)) return false;
-                input.Position += length - 2;
+                long next = input.Position + length - 2;
+                // Adobe's marker names the color space. 1 is YCbCr.
+                if (marker == 0xee && ((input.Position += 11) >= next || input.ReadByte() != 1)) return false;
+                input.Position = next;
             }
             return false;
         }
@@ -1088,9 +1035,12 @@ internal sealed class TexturePrefetch
 
         private static bool turbo = true;
 
+        // Of the first component, in the order of the profile.
+        private static readonly int[] samplings = { 0x22, 0x11, 0x21, 0x12, 0 };
+
         private unsafe bool Jpeg(byte* data)
         {
-            if (Libraries && turbo)
+            if (Libraries && turbo && Profile >> 10 == 0)
                 try { return Turbo(data); }
                 catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException) { turbo = false; }
             return NativeCodec.Jpeg(data, Count, Width, Height, Pixels) || JpegDecoder.Decode(data, Count, Pixels, Width, Height);
@@ -1115,7 +1065,7 @@ internal sealed class TexturePrefetch
         {
             if (Count < 45 || Big(Bytes, 0) != unchecked((int)0x89504e47) || Big(Bytes, 4) != 0x0d0a1a0a ||
                 Big(Bytes, 8) != 13 || Big(Bytes, 12) != 0x49484452 || Big(Bytes, 16) != Width || Big(Bytes, 20) != Height ||
-                Bytes[24] != (Deep ? 16 : 8) || Bytes[25] != (Indexed ? 3 : Channels == 3 ? 2 : 6) || Bytes[26] != 0 || Bytes[27] != 0 ||
+                Bytes[24] != Depth || Bytes[25] != Color || Bytes[26] != 0 || Bytes[27] != 0 ||
                 Bytes[28] != (Profile >> 7 & 1)) return false;
             int profile = Profile;
             if (Indexed) Profile |= 8;
@@ -1179,25 +1129,27 @@ internal sealed class TexturePrefetch
                 }
             }
             Bytes = buffer;
-            try
-            {
-                if (Photo)
-                    fixed (byte* data = Bytes) return Jpeg(data);
-                if (!Standard()) return false;
-                if (!Deep)
-                    fixed (byte* data = Bytes)
-                    {
-                        var (target, step, wide, high) = packed == null ? (Pixels, PixelSize(Format), 0, 0) : (packed.Pixels, 0, packed.Wide, packed.High);
-                        if (NativeCodec.Png(data, Count, Width, Height, data[25], step, target, wide, high)) return true;
-                    }
-                if (packed != null) return false;
-                // libpng converts colors for these. The player does not.
-                if (Libraries && (Profile & (48 | 64)) == 0)
-                    try { return Png16(); }
-                    catch (DllNotFoundException) { Libraries = false; }
-                return Inflate();
-            }
+            try { return Decode(packed); }
             finally { Bytes = null; }
+        }
+
+        private unsafe bool Decode(Image packed)
+        {
+            if (Photo)
+                fixed (byte* data = Bytes) return Jpeg(data);
+            if (!Standard()) return false;
+            if (!Deep)
+                fixed (byte* data = Bytes)
+                {
+                    var (target, step, wide, high) = packed == null ? (Pixels, PixelSize(Format), 0, 0) : (packed.Pixels, 0, packed.Wide, packed.High);
+                    if (NativeCodec.Png(data, Count, Width, Height, Color | Depth << 8 | data[28] << 16, step, target, wide, high)) return true;
+                }
+            if (packed != null || Rare) return false;
+            // libpng converts colors for these. The player does not.
+            if (Libraries && (Profile & (48 | 64)) == 0)
+                try { return Png16(); }
+                catch (DllNotFoundException) { Libraries = false; }
+            return Inflate();
         }
 
         private unsafe bool Png16()
@@ -1217,34 +1169,45 @@ internal sealed class TexturePrefetch
             }
         }
 
-        // 9 x 9 pixels with 16-bit channels, plain and interlaced. The player's decoder decides how they become 8-bit:
-        // 0 not like either way here, 1 drops the low byte, 2 rounds.
-        internal static readonly string[] DeepSamples =
-        {
-            "iVBORw0KGgoAAAANSUhEUgAAAAkAAAAJEAYAAACwAdpTAAACnElEQVR42gGRAm79AAAAQpGFIsezFG9XAJmR3CIo3mtvrgDwkT1Nf97CbwUAUbyUTdbeGW9mK6i8600t3nqavSv/vEJNjwnRmhQrVryjeOYJKJprKwAm9WmGrBfuqDxlfvbBhwQYUdWUZtb3GYhnRanW7Gcu+Hy1v0YB10RokiXUthdHWdinleomLLdvSL0F/5ZCJ4S40nUVBleXmigATeqQe9MMFZ1kW6bs6X0sDnrMvV3/7kJ/kT3TzhZfWPCnruo/LNBvYb4fALBDQYXS1JAXIVmynEPrAS2ScCOytAFyRAOGlMklAHTft3D6ATySjFHO4hFzVASjw+ZUKOVrdrs1/cZAV4Lo0qcVOFfJmlrqGSyqbzuxzAGLRByGrck+GP1bjp4f4LAwb3MAtZH4IgCb1N5lIPZjh7RH9tg5aXv6zLoPS1HclG3lLSe+ak+s4P2gQDGCwsVTFhNYpJs13cYuhnEXs6j2OUb5iYrMGw6sX2yh/eSOJx8AwskFWkfrinzcPR7OYV+j8PWxOEJ6071kDyVRtpRH1tgomWsqrbvwTEINhJ7HLwnAW4GeEuCjIzR09beG+hc8qI5p0PoTi1YcAOm+LE9u4LFxBDNGxIlVy+YeqGE5o8rmWzkde66+PwDQU5KWI9i0G0VuB7CY8yk1uoh8yw0NnlAvovHlgigTaqS9Zv/3QoiFGQAQs1NEldXYZiwpbrqxS/PcR5+KMMzBD1JjFaWm6DcqyH6LwRwDrUY+mgHckh8jYbS1d/gIOpl9KtDtE35WD5ig7GMu9HGFtBYAN6h6ObzK/1tUH5aw2UEb0nCWsyf1uDhJjQ3PnhIvVMCphOwVLqZxN8X7CIxLHY2u4nIlA2eUqiX+6UF6hAvGnBtgXfGgguMTQaY7mseXk6QAAAAASUVORK5CYII=",
-            "iVBORw0KGgoAAAANSUhEUgAAAAkAAAAJEAYAAAHHBurFAAACpklEQVR42gGbAmT9AAAAQpGFIsezo3jmCSiaaysAN6h6ObzK/1sbYF3xoILjEwBRvJRN1t4ZbwCphOwVLqZxNwCb1N5lIPZjh/2gQDGCwsVTX2yh/eSOJx8AKN5rb64A8JF6mr0r/7xCTQDMug9LUdyUbS6GcRezqPY5AHCWsyf1uDhJ4nIlA2eUqiUATeqQe9MMFZ16zL1d/+5Cf6eu6j8s0G9h1JAXIVmynEMBckQDhpTJJQDpvixPbuCxcR6oYTmjyuZbU5KWI9i0G0WIfMsNDZ5QL71m//dCiIUZABRvVwCZkdwiPU1/3sJvBQBmK6i8600t3o8J0ZoUK1a8AGRbpuzpfSwOkT3TzhZfWPC+HwCwQ0GF0usBLZJwI7K0ALRH9tg5aXv65S0nvmpPrOAWE1ikmzXdxkb5iYrMGw6sAAQzRsSJVcvmOR17rr4/ANBuB7CY8yk1uqLx5YIoE2qkAFQflrDZQRvSjQ3PnhIvVMDF+wiMSx2Nrv7pQXqEC8acACb1aYasF+6oPGV+9sGHBBhR1ZRm1vcZiGdFqdbsZy74fLW/RgHXRGiSJdS2F0dZ2KeV6iYst29IvQX/lkInhLjSdRUGV5eaKAB037dw+gE8koxRzuIRc1QEo8PmVCjla3a7Nf3GQFeC6NKnFThXyZpa6hksqm87scwBi0Qchq3JPhj9W46eH+CwMG9zALWR+CIAwskFWkfrinzcPR7OYV+j8PWxOEJ6071kDyVRtpRH1tgomWsqrbvwTEINhJ7HLwnAW4GeEuCjIzR09beG+hc8qI5p0PoTi1YcABCzU0SV1dhmLCluurFL89xHn4owzMEPUmMVpaboNyrIfovBHAOtRj6aAdySHyNhtLV3+Ag6mX0q0O0TflYPmKDsYy70cYW0FjZGO5qhGMERAAAAAElFTkSuQmCC"
-        };
+        // How the player makes 8 bits of 16, plain and interlaced: -1 not asked yet, 0 not like either way here, 1 drops the
+        // low byte, 2 rounds.
         private static readonly int[] narrowing = { -1, -1 };
 
-        // Main thread.
-        internal static unsafe int Narrowing(int profile)
+        // The format that the player gives an image like this, or 0 if it makes other pixels of it than the decoders here:
+        // both read a small file behind the same metadata, which also decides about channels and gamma. Main thread.
+        internal unsafe TextureFormat Kind()
         {
-            ref int known = ref narrowing[profile >> 7 & 1];
-            if (known >= 0) return known;
-            var bytes = Convert.FromBase64String(DeepSamples[profile >> 7 & 1]);
-            var stock = new Texture2D(2, 2, TextureFormat.RGBA32, false);
-            var pixels = stackalloc byte[9 * 9 * 4];
+            if (Deep && narrowing[Profile >> 7 & 1] is >= 0 and var known) return known == 0 ? 0 : TextureFormat.RGBA32;
+            int from = Photo ? 2 : 33;
+            if (Head < from || Head > 4 << 20) return 0;
+            var head = new byte[Head - from];
             try
             {
-                if (stock.LoadImage(bytes))
-                    for (known = 2; known > 0; known--)
-                    {
-                        var image = new Image { Bytes = bytes, Count = bytes.Length, Width = 9, Height = 9, Profile = profile, Pixels = (IntPtr)pixels };
-                        if (image.Inflate() && Same(stock, image)) return known;
-                    }
-                return known = 0;
+                using var input = File.OpenRead(Path);
+                input.Position = from;
+                for (int at = 0, n; at < head.Length; at += n)
+                    if ((n = input.Read(head, at, head.Length - at)) == 0) return 0;
             }
-            finally { UnityEngine.Object.Destroy(stock); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return 0; }
+            var bytes = Photo ? Miniature.Jpeg(head, samplings[Profile >> 10]) : Miniature.Png(Depth, Color, Interlace, head);
+            var small = new Image { Bytes = bytes, Count = bytes.Length, Width = Miniature.Width, Height = Miniature.Height, Profile = Profile };
+            var stock = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+            small.Pixels = Marshal.AllocHGlobal(Miniature.Width * Miniature.Height * 4);
+            try
+            {
+                if (!stock.LoadImage(bytes) || !stock.isReadable || stock.mipmapCount != 1) return 0;
+                if (stock.format == TextureFormat.RGB24) small.Format = TextureFormat.RGB24;
+                if (!Deep) return small.Decode(null) && Same(stock, small) ? small.Format : 0;
+                ref int way = ref narrowing[Profile >> 7 & 1];
+                for (way = 2; way > 0; way--)
+                    if (small.Decode(null) && Same(stock, small)) return small.Format;
+                return 0;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(small.Pixels);
+                UnityEngine.Object.Destroy(stock);
+            }
         }
 
         private static readonly uint[] crcs = Crcs();
@@ -1318,7 +1281,7 @@ internal sealed class TexturePrefetch
             byte[] row = new byte[Width * bpp + 1], above = new byte[Width * bpp + 1];
             uint a = 1, b = 0;
             sum = 1;
-            foreach (var (left, top, across, down) in (Profile & 128) != 0 ? interlaced : whole)
+            foreach (var (left, top, across, down) in Interlace ? Interlaced : Once)
             {
                 int count = (Width - left + across - 1) / across, stride = count * bpp;
                 if (count == 0) continue;
@@ -1353,8 +1316,8 @@ internal sealed class TexturePrefetch
             return true;
         }
 
-        private static readonly (int Left, int Top, int Across, int Down)[] whole = { (0, 0, 1, 1) },
-            interlaced = { (0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2) };
+        internal static readonly (int Left, int Top, int Across, int Down)[] Once = { (0, 0, 1, 1) },
+            Interlaced = { (0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2) };
 
         private unsafe void Narrow(byte* from, byte* to, int count, int step)
         {

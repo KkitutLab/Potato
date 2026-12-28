@@ -8,10 +8,10 @@ internal static unsafe class Exports
 {
     // Changes with every change of a signature or a result, so that an old library beside a new mod stays unused.
     [UnmanagedCallersOnly(EntryPoint = "potato_version")]
-    private static int Version() => 1;
+    private static int Version() => 2;
 
-    // kind: the color type of the file, 2, 3 or 6. step: bytes per pixel of the result, 3 or 4, or 0 for BC3 with sides wide
-    // and high, multiples of 4, where the last column and row of the image repeat.
+    // kind: the color type of the file, its bits per channel << 8, interlaced << 16. step: bytes per pixel of the result, 3
+    // or 4, or 0 for BC3 with sides wide and high, multiples of 4, where the last column and row of the image repeat.
     [UnmanagedCallersOnly(EntryPoint = "potato_png")]
     private static int Png(byte* file, int length, int width, int height, int kind, int step, byte* pixels, int wide, int high)
     {

@@ -6,8 +6,8 @@ using System.Runtime.Intrinsics.X86;
 
 namespace Potato;
 
-// Reads a PNG with 8-bit channels in a few hundred kilobytes: some rows are inflated, unfiltered and stored at once, bottom
-// row first, or go to BC3 four at a time. Anything damaged returns false.
+// Reads a PNG with up to 8 bits per channel in a few hundred kilobytes: some rows are inflated, unfiltered and stored at
+// once, bottom row first, or go to BC3 four at a time. Anything damaged returns false.
 internal static unsafe class Png
 {
     // How many bytes of rows are inflated at a time. They fit the second level cache of any processor.
@@ -15,21 +15,50 @@ internal static unsafe class Png
 
     private static int Big(byte* p) => p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3];
 
+    // kind: color type, bits per channel << 8, interlaced << 16.
     internal static bool Decode(byte* file, int length, int width, int height, int kind, int step, byte* pixels, int wide, int high)
     {
-        if (width is <= 0 or > 16384 || height is <= 0 or > 16384 || kind is not (2 or 3 or 6) || step is not (0 or 3 or 4) || kind == 6 && step == 3 ||
+        int color = kind & 255, depth = kind >> 8 & 255;
+        if (width is <= 0 or > 16384 || height is <= 0 or > 16384 || kind >> 17 != 0 ||
+            !(depth == 8 && color is 0 or 2 or 3 or 4 or 6 || depth is 1 or 2 or 4 && color is 0 or 3) || step is not (0 or 3 or 4) || color >= 4 && step == 3 ||
             step == 0 && ((wide | high) % 4 != 0 || wide < width || high < height || wide - width > 8 || high - height > 8)) return false;
+        var rows = new Rows { Color = color, Depth = depth, Bits = depth * (color switch { 2 => 3, 4 => 2, 6 => 4, _ => 1 }) };
         uint* palette = stackalloc uint[256];
-        int colors = 0;
-        length = Check(file, length, kind == 3 ? palette : null, ref colors);
-        if (length == 0 || kind == 3 && colors == 0) return false;
-        int bpp = kind == 6 ? 4 : kind == 2 ? 3 : 1, stride = width * bpp, size = stride + 1, many = Math.Clamp(Batch / size, 1, height);
-        // The vector loops may touch 16 bytes behind a row.
-        byte* memory = (byte*)NativeMemory.Alloc((nuint)(size * (many + 1) + 64 + (step == 0 ? wide * 16 + 64 : 0)));
+        rows.Palette = palette;
+        length = Check(file, length, color == 3 ? palette : null, ref rows.Colors);
+        if (length == 0 || color == 3 && rows.Colors == 0) return false;
+        if (color == 0)
+        {
+            rows.Colors = 1 << depth;
+            for (int i = 0; i < rows.Colors; i++) palette[i] = (uint)(i * 255 / (rows.Colors - 1)) * 0x010101 | 0xff000000;
+        }
         var stream = new Inflater(file, length);
         try
         {
-            byte* rows = memory + size, above = memory, band = rows + many * size + 64;
+            return (kind >> 16 == 0 ? Plain(ref stream, rows, width, height, step, pixels, wide, high) : Interlaced(ref stream, rows, width, height, step, pixels, wide, high)) &&
+                stream.Finished();
+        }
+        finally { stream.End(); }
+    }
+
+    // How the bytes of a row become pixels.
+    private struct Rows
+    {
+        internal int Color, Depth, Bits, Colors;
+        internal uint* Palette;
+        // The bytes of a row, and the distance of the bytes that a filter compares.
+        internal readonly int Stride(int width) => (width * Bits + 7) / 8;
+        internal readonly int Apart => Math.Max(1, Bits / 8);
+    }
+
+    private static bool Plain(ref Inflater stream, Rows form, int width, int height, int step, byte* pixels, int wide, int high)
+    {
+        int stride = form.Stride(width), size = stride + 1, many = Math.Clamp(Batch / size, 1, height);
+        // The vector loops may touch 16 bytes behind a row.
+        byte* memory = (byte*)NativeMemory.Alloc((nuint)(size * (many + 1) + 64 + width + 64 + wide * 16 + 64));
+        try
+        {
+            byte* rows = memory + size, above = memory, spare = rows + many * size + 64, band = spare + width + 64;
             new Span<byte>(above, size).Clear();
             for (int y = height - 1; y >= 0;)
             {
@@ -37,38 +66,83 @@ internal static unsafe class Png
                 if (!stream.Read(rows, count * size)) return false;
                 for (byte* row = rows; count > 0; count--, y--, above = row, row += size)
                 {
-                    if (!Unfilter(row[0], row + 1, above + 1, stride, bpp)) return false;
+                    if (!Unfilter(row[0], row + 1, above + 1, stride, form.Apart)) return false;
                     byte* to = step != 0 ? pixels + (long)y * width * step : band + (y & 3) * wide * 4;
-                    if (!Store(row + 1, to, width, bpp, step == 3 ? 3 : 4, palette, colors)) return false;
-                    if (step != 0) continue;
-                    new Span<uint>((uint*)to + width, wide - width).Fill(((uint*)to)[width - 1]);
-                    if (y == height - 1) Above(to, band, y, wide, high, pixels);
-                    if ((y & 3) == 0) Blocks.Row(band, wide * 4, wide, pixels + (long)(y >> 2) * wide * 4);
+                    if (!Store(form, row + 1, to, width, step == 3 ? 3 : 4, spare)) return false;
+                    if (step == 0) Pack(to, band, y, width, height, wide, high, pixels);
                 }
                 Unsafe.CopyBlockUnaligned(memory, above, (uint)size);
                 above = memory;
             }
-            return stream.Finished();
+            return true;
+        }
+        finally { NativeMemory.Free(memory); }
+    }
+
+    // Seven small images, each with every eighth to every second pixel.
+    private static bool Interlaced(ref Inflater stream, Rows form, int width, int height, int step, byte* pixels, int wide, int high)
+    {
+        ReadOnlySpan<byte> lefts = [0, 4, 0, 2, 0, 1, 0], tops = [0, 0, 4, 0, 2, 0, 1], acrosses = [8, 8, 4, 4, 2, 2, 1], downs = [8, 8, 8, 4, 4, 2, 2];
+        int size = form.Stride(width) + 1;
+        byte* memory = (byte*)NativeMemory.Alloc((nuint)(size * 2 + 64 + (width + 64) + (wide + width) * 16 + 128));
+        uint* whole = step == 4 ? (uint*)pixels : (uint*)NativeMemory.Alloc((nuint)width * (nuint)height * 4);
+        try
+        {
+            byte* row = memory, above = memory + size, spare = memory + size * 2 + 64, line = spare + width + 64, band = line + width * 4 + 64;
+            for (int pass = 0; pass < 7; pass++)
+            {
+                int left = lefts[pass], across = acrosses[pass], count = (width - left + across - 1) / across, stride = form.Stride(count);
+                if (count <= 0) continue;
+                new Span<byte>(above, size).Clear();
+                for (int y = tops[pass]; y < height; y += downs[pass])
+                {
+                    if (!stream.Read(row, stride + 1) || !Unfilter(row[0], row + 1, above + 1, stride, form.Apart) || !Store(form, row + 1, line, count, 4, spare)) return false;
+                    uint* to = whole + (long)(height - 1 - y) * width + left;
+                    for (int x = 0; x < count; x++) to[x * across] = ((uint*)line)[x];
+                    byte* swap = row;
+                    row = above;
+                    above = swap;
+                }
+            }
+            for (int y = height - 1; y >= 0 && step != 4; y--)
+            {
+                uint* from = whole + (long)y * width;
+                if (step == 0)
+                {
+                    byte* to = band + (y & 3) * wide * 4;
+                    Unsafe.CopyBlockUnaligned(to, from, (uint)width * 4);
+                    Pack(to, band, y, width, height, wide, high, pixels);
+                    continue;
+                }
+                byte* rgb = pixels + (long)y * width * 3;
+                for (int x = 0; x < width; x++, rgb += 3)
+                {
+                    *(ushort*)rgb = (ushort)from[x];
+                    rgb[2] = (byte)(from[x] >> 16);
+                }
+            }
+            return true;
         }
         finally
         {
-            stream.End();
+            if (step != 4) NativeMemory.Free(whole);
             NativeMemory.Free(memory);
         }
     }
 
-    // Texel rows above the image repeat its first row. Whole rows of blocks may consist of them.
-    private static void Above(byte* row, byte* band, int y, int wide, int high, byte* pixels)
+    // Row y of RGBA is in its place of the four in the band, and those above it were there before. The last column and the
+    // first row of the image repeat. Whole rows of blocks may consist of that row.
+    private static void Pack(byte* row, byte* band, int y, int width, int height, int wide, int high, byte* pixels)
     {
-        for (int more = high - 1; more > y; more--)
+        new Span<uint>((uint*)row + width, wide - width).Fill(((uint*)row)[width - 1]);
+        for (int more = y == height - 1 ? high - 1 : y; more > y; more--)
         {
-            byte* to = band + (more & 3) * wide * 4;
-            if (to != row) Unsafe.CopyBlockUnaligned(to, row, (uint)wide * 4);
-            if ((more & 3) != 0) continue;
+            // All four, because the row itself may be the last to be copied.
             for (int i = 0; i < 4; i++)
                 if (band + i * wide * 4 != row) Unsafe.CopyBlockUnaligned(band + i * wide * 4, row, (uint)wide * 4);
-            Blocks.Row(band, wide * 4, wide, pixels + (long)(more >> 2) * wide * 4);
+            if ((more & 3) == 0) Blocks.Row(band, wide * 4, wide, pixels + (long)(more >> 2) * wide * 4);
         }
+        if ((y & 3) == 0) Blocks.Row(band, wide * 4, wide, pixels + (long)(y >> 2) * wide * 4);
     }
 
     // The length up to the end chunk, or 0 if a chunk is damaged. The caller has checked which chunks there are.
@@ -89,6 +163,8 @@ internal static unsafe class Png
                 continue;
             }
             ended = data;
+            // Without a palette it makes one color transparent.
+            if (palette == null && type == 0x74524e53) return 0;
             if (palette == null) continue;
             if (type == 0x504c5445)
             {
@@ -103,26 +179,51 @@ internal static unsafe class Png
         return 0;
     }
 
-    private static bool Store(byte* from, byte* to, int width, int bpp, int step, uint* palette, int colors)
+    // spare: room for a byte per pixel.
+    private static bool Store(in Rows form, byte* from, byte* to, int width, int step, byte* spare)
     {
-        if (bpp == step) Unsafe.CopyBlockUnaligned(to, from, (uint)(width * step));
-        else if (bpp == 3) Widen(from, to, width);
-        else
+        switch (form.Color)
         {
-            byte most = 0;
-            for (int x = 0; x < width; x++) most = Math.Max(most, from[x]);
-            // The player may treat a missing color in its own way.
-            if (most >= colors) return false;
-            if (step == 4)
-                for (int x = 0; x < width; x++) ((uint*)to)[x] = palette[from[x]];
-            else
-                for (int x = 0; x < width; x++, to += 3)
-                {
-                    uint color = palette[from[x]];
-                    *(ushort*)to = (ushort)color;
-                    to[2] = (byte)(color >> 16);
-                }
+            case 6:
+                Unsafe.CopyBlockUnaligned(to, from, (uint)width * 4);
+                return true;
+            case 2:
+                if (step == 3) Unsafe.CopyBlockUnaligned(to, from, (uint)width * 3);
+                else Widen(from, to, width);
+                return true;
+            case 4:
+                for (int x = 0; x < width; x++) ((uint*)to)[x] = from[x * 2] * 0x010101u | (uint)from[x * 2 + 1] << 24;
+                return true;
         }
+        if (form.Depth != 8)
+        {
+            int x = 0;
+            if (form.Depth == 4)
+                for (var low = Vector128.Create((byte)15); x <= width - 16; x += 16)
+                {
+                    var pairs = Vector128.CreateScalar(*(ulong*)(from + x / 2)).AsByte();
+                    Sse2.Store(spare + x, Sse2.UnpackLow((pairs.AsUInt16() >>> 4).AsByte() & low, pairs & low));
+                }
+            for (int mask = (1 << form.Depth) - 1; x < width; x++) spare[x] = (byte)(from[x * form.Depth >> 3] >> 8 - form.Depth - (x * form.Depth & 7) & mask);
+            from = spare;
+        }
+        var most = Vector128<byte>.Zero;
+        int i = 0;
+        for (; i <= width - 16; i += 16) most = Vector128.Max(most, Vector128.Load(from + i));
+        byte largest = 0;
+        for (; i < width; i++) largest = Math.Max(largest, from[i]);
+        // The player may treat a missing color in its own way.
+        if (largest >= form.Colors || form.Colors < 256 && Vector128.GreaterThanOrEqualAny(most, Vector128.Create((byte)form.Colors))) return false;
+        uint* palette = form.Palette;
+        if (step == 4)
+            for (int x = 0; x < width; x++) ((uint*)to)[x] = palette[from[x]];
+        else
+            for (int x = 0; x < width; x++, to += 3)
+            {
+                uint color = palette[from[x]];
+                *(ushort*)to = (ushort)color;
+                to[2] = (byte)(color >> 16);
+            }
         return true;
     }
 
@@ -153,7 +254,7 @@ internal static unsafe class Png
                     for (; i < stride; i += bpp) Put(x + i, left += Get(x + i), bpp);
                     return true;
                 }
-                for (i = 1; i < stride; i++) x[i] += x[i - 1];
+                for (i = bpp; i < stride; i++) x[i] += x[i - bpp];
                 return true;
             case 2:
                 for (; i <= stride - 16; i += 16) Vector128.Store(Vector128.Load(x + i) + Vector128.Load(up + i), x + i);

@@ -8,7 +8,7 @@ namespace Potato;
 // The results are the same. Without the file, on other systems and for any file that it refuses, the decoders in here work.
 internal static unsafe class NativeCodec
 {
-    private const int Version = 1;
+    private const int Version = 2;
     // The folder of the mod.
     internal static string Folder;
     // Off in tests that check the managed decoders.
@@ -59,7 +59,7 @@ internal static unsafe class NativeCodec
         }
     }
 
-    // A checked file with 8-bit channels. step: 3 or 4 bytes per pixel, or 0 for BC3 of the image with its last column and row
+    // A checked file with up to 8 bits per channel. kind: color type, bits per channel << 8, interlaced << 16. step: 3 or 4 bytes per pixel, or 0 for BC3 of the image with its last column and row
     // repeated up to wide x high.
     internal static bool Png(byte* file, int length, int width, int height, int kind, int step, IntPtr pixels, int wide, int high) =>
         Available && Calls.Png(file, length, width, height, kind, step, (byte*)pixels, wide, high) == 1;
