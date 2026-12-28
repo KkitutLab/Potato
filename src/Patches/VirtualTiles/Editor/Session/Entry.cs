@@ -454,6 +454,7 @@ internal sealed partial class EditorSession
                 Runtime.Borrow(this, pool);
                 Configure();
                 View = new EditorView(this);
+                if (old?.View is EditorView last) ((EditorView)View).Inherit(last);
                 var first = Single(0);
                 View.Publish(new EditImpact { Revision = Document.Revision, End = Document.Count,
                     NewCount = Document.Count, Mask = Dirty.Path | Dirty.Bounds }, first);

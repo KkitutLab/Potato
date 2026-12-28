@@ -21,6 +21,17 @@ internal sealed partial class EditorView
     private float firstAngle;
     private readonly List<(LevelEvent Value, EditorDocument.Item Source)> decorationClipboard = new();
 
+    // The stock clipboard belongs to the editor and outlives the chart.
+    internal void Inherit(EditorView old)
+    {
+        color = old.color;
+        sound = old.sound;
+        copied = old.copied;
+        firstAngle = old.firstAngle;
+        decorationClipboard.AddRange(old.decorationClipboard);
+        if (Document is EditorDocument now && old.Document is EditorDocument before) now.Inherit(before);
+    }
+
     private bool Command(Action<IEditorEdit> apply, bool history = true)
     {
         if (!Editing || publishing || flushing) return false;

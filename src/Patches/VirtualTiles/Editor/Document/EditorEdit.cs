@@ -11,6 +11,8 @@ internal sealed partial class EditorDocument
     private const Dirty Geometry = Dirty.Path | Dirty.Position | Dirty.Timing | Dirty.Style | Dirty.Bounds | Dirty.Icons;
     private const Dirty All = Geometry | Dirty.Program | Dirty.Assets | Dirty.Decorations;
     private Clipboard clipboard;
+    internal void Inherit(EditorDocument old) => clipboard = old.clipboard;
+
     private sealed class Clipboard
     {
         internal List<Page> Pages = new();

@@ -15,6 +15,7 @@ internal sealed partial class VirtualFixture
         BackupBesideEdits(dir);
         Archives(dir);
         ImpliedFields(dir);
+        CarriedClipboard(dir);
         DisabledRows(dir);
         LargeHistory(dir);
     }
@@ -67,6 +68,32 @@ internal sealed partial class VirtualFixture
                 d.EditCopy(d.RowAt(floor, E.MoveCamera, false, i).Key).active == (floor % 2 == 1)), "switched off at " + floor);
         Check(!d.EditCopy(d.RowAt(1, E.AddDecoration, true, 0).Key).active && !d.Facade.decorations.Single().active, "decoration switched off");
         Console.WriteLine("Disabled rows PASS");
+    }
+
+    static void CarriedClipboard(string dir)
+    {
+        string first = Path.Combine(dir, "copy.adofai"), second = Path.Combine(dir, "paste.adofai"), saved = second + ".saved";
+        File.WriteAllText(first, ChartText("\"version\":15,\"bpm\":120", new[] { "{\"floor\":2,\"eventType\":\"Twirl\"}",
+            "{\"floor\":3,\"eventType\":\"MoveDecorations\",\"duration\":1,\"tag\":\"a\",\"depth\":5,\"extra\":7}" }, new string[0]));
+        File.WriteAllText(second, ChartText("\"version\":15,\"bpm\":120", new string[0], new string[0]));
+        using var target = (EditorDocument)Open(second);
+        Project(target);
+        using (var source = (EditorDocument)Open(first))
+        {
+            Project(source);
+            var copy = source.Begin(source.Revision, LogicalSelection.Range(2, 3), true);
+            copy.Copy(LogicalSelection.Range(2, 3), false, false, false);
+            Commit(source, copy);
+            target.Inherit(source);
+        }
+        var paste = target.Begin(target.Revision, LogicalSelection.Range(4, 4), true);
+        paste.Paste(LogicalSelection.Range(4, 4), false, false, false);
+        Commit(target, paste);
+        target.WriteTemp(saved, target.Revision, default);
+        using var reopened = Open(saved);
+        Check(reopened.Count == 7 && reopened.CountRows(5, E.Twirl, false) == 1 && File.ReadAllText(saved).Contains("\"extra\":7") &&
+            Equals(reopened.EditCopy(reopened.RowAt(6, E.MoveDecorations, false, 0).Key)["depth"], 5), "paste into another chart");
+        Console.WriteLine("Carried clipboard PASS");
     }
 
     // Older rows have no parallax. The game derives it from the depth.
