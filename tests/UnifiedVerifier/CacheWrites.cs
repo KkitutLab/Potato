@@ -20,7 +20,9 @@ internal sealed partial class VirtualFixture
     // The writer against a full cache in a temporary folder. Files of zeros without contents stand for its other entries.
     static void CacheWrites(string dir)
     {
-        const long cap = 1L << 30;
+        long cap = TextureCache.Cap;
+        Check(cap == 1L << 30 && TextureCache.Limit(0) == cap && TextureCache.Limit(16L << 30) == 2L << 30 &&
+            TextureCache.Limit(1L << 40) == 4L << 30, "cache size follows the free space");
         const int side = 300, raw = side * side * 4;
         string cache = Path.Combine(dir, "cache");
         var folder = AccessTools.Field(typeof(TextureCache), "directory");

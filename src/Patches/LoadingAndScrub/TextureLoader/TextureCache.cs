@@ -10,7 +10,11 @@ namespace Potato;
 // every block has a checksum. Any problem here only costs a normal decode.
 internal static unsafe class TextureCache
 {
-    private const long Cap = 1L << 30;
+    // Heavy charts take 0.2 to 0.4 GB each. Without room for the ones in use, every change of chart decodes all images again.
+    internal static long Cap { get; private set; } = 1L << 30;
+    internal static long Limit(long free) => Math.Clamp(free / 8, 1L << 30, 4L << 30);
+    // The size of all entries, or -1 when the folder has to be counted again.
+    private static long counted = -1;
     // Whole pixels for both 3 and 4 byte formats, and small enough to share one large image between workers.
     internal const int Block = 3 << 20;
     private const ulong Magic = 0x3130584554544f50;
@@ -35,7 +39,7 @@ internal static unsafe class TextureCache
     // Main thread, at the start of a load.
     internal static void Open()
     {
-        lock (gate) Load++;
+        lock (gate) { Load++; counted = -1; }
         if (opened) return;
         opened = true;
         try
@@ -49,6 +53,8 @@ internal static unsafe class TextureCache
             File.WriteAllBytes(probe, new byte[1]);
             File.Delete(probe);
             directory = path;
+            try { Cap = Limit(new DriveInfo(Path.GetPathRoot(path)).AvailableFreeSpace); }
+            catch (Exception) { }
         }
         catch (Exception ex) { Main.Warn($"Decoded images will not be kept on disk: {ex.Message}"); }
     }
@@ -231,6 +237,13 @@ internal static unsafe class TextureCache
     // replace its own entries on every load. Nothing makes room for an entry that cannot fit beside them.
     private static bool Trim(long added, int load)
     {
+        // One write after another adds to the same folder, and listing it takes longer than a small write.
+        lock (gate)
+            if (counted >= 0 && counted + added <= Cap)
+            {
+                counted += added;
+                return true;
+            }
         var files = new DirectoryInfo(directory).GetFiles("*.tex");
         long total = 0, kept = 0;
         var old = new List<FileInfo>();
@@ -246,7 +259,11 @@ internal static unsafe class TextureCache
         }
         bool fits = kept + added <= Cap;
         if (fits) total += added;
-        if (total <= Cap) return fits;
+        if (total <= Cap)
+        {
+            lock (gate) counted = total;
+            return fits;
+        }
         old.Sort((a, b) => a.LastWriteTimeUtc.CompareTo(b.LastWriteTimeUtc));
         foreach (var file in old)
         {

@@ -15,28 +15,46 @@ internal static partial class DecoBatch
     private static bool emptyCells;
     private static int cellColumns;
     private static RenderTexture cells;
-    private static readonly Dictionary<Texture2D, int> cellSlots = new();
+    // By instance ID, because a reference from here would keep textures that the game has dropped. The editor scans the images
+    // of a chart once, and Play finds them here.
+    private static readonly Dictionary<int, int> cellSlots = new();
+    private static int cellRequests;
 
     private static void CreateCells(DecoStore store)
     {
         // Forced anisotropic filtering reads texels beyond the neighbours that the scan covers.
         if (!ProgramReady() || !emptyCells || SystemInfo.maxTextureSize < CellColumns * OpaqueCells ||
             (SystemInfo.copyTextureSupport & CopyTextureSupport.Basic) == 0 ||
-            QualitySettings.anisotropicFiltering == AnisotropicFiltering.ForceEnable) return;
-        cells = new RenderTexture(CellColumns * OpaqueCells, OpaqueCells, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear)
+            QualitySettings.anisotropicFiltering == AnisotropicFiltering.ForceEnable)
+        {
+            ReleaseCells();
+            return;
+        }
+        var images = new Dictionary<int, Texture2D>();
+        for (int id = 0; id < store.Count; id++)
+            if (rows[id].Owned && store.At(id).Sprite is { } sprite && sprite && sprite.texture is var texture &&
+                !cellSlots.ContainsKey(texture.GetInstanceID())) images[texture.GetInstanceID()] = texture;
+        if (cells && (!cells.IsCreated() || cellColumns + images.Count > CellColumns && images.Count != 0))
+        {
+            // Another chart. Its images need the room, and the ones that both show are scanned again.
+            ReleaseCells();
+            CreateCells(store);
+            return;
+        }
+        if (!cells) cells = new RenderTexture(CellColumns * OpaqueCells, OpaqueCells, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear)
             { hideFlags = HideFlags.HideAndDontSave, filterMode = FilterMode.Point };
-        if (!cells.Create())
+        if (!cells.IsCreated() && !cells.Create())
         {
             ReleaseCells();
             return;
         }
         // Scan here, before Play. An image that a later event brings in is scanned when it first shows.
-        for (int id = 0; id < store.Count; id++)
-            if (rows[id].Owned && store.At(id).Sprite is { } sprite && sprite) EmptyCells(sprite.texture, Vector2.one);
-        AsyncGPUReadback.WaitAllRequests();
+        foreach (var texture in images.Values) EmptyCells(texture, Vector2.one);
+        // Until its result is there, an image is drawn from all of its pixels. The editor can wait like that.
+        if (cellRequests != 0 && !DecoStore.Editing) AsyncGPUReadback.WaitAllRequests();
     }
 
-    private static void ReleaseCells()
+    internal static void ReleaseCells()
     {
         cellSlots.Clear();
         cellColumns = 0;
@@ -52,22 +70,25 @@ internal static partial class DecoBatch
     private static int EmptyCells(Texture2D texture, Vector2 tile)
     {
         if (!cells || tile.x != 1 && texture.wrapModeU != TextureWrapMode.Repeat || tile.y != 1 && texture.wrapModeV != TextureWrapMode.Repeat) return 0;
-        if (cellSlots.TryGetValue(texture, out int slot)) return slot;
-        cellSlots.Add(texture, 0);
+        int key = texture.GetInstanceID();
+        if (cellSlots.TryGetValue(key, out int slot)) return slot;
+        cellSlots.Add(key, 0);
         // A smaller mip mixes texels from farther away than one neighbour.
         if (cellColumns == CellColumns || texture.mipmapCount != 1 || texture.anisoLevel > 1) return 0;
         var sheet = cells;
         int column = cellColumns++;
         var target = Cells(opaqueProgram, texture);
         Graphics.CopyTexture(target, 0, 0, 0, 0, OpaqueCells, OpaqueCells, sheet, 0, 0, column * OpaqueCells, 0);
+        cellRequests++;
         AsyncGPUReadback.Request(target, 0, TextureFormat.RGBA32, request =>
         {
+            cellRequests--;
             RenderTexture.ReleaseTemporary(target);
             if (request.hasError || !ReferenceEquals(sheet, cells)) return;
             int empty = 0;
             foreach (var cell in request.GetData<Color32>()) if (cell.r != 0) empty++;
             // The lookup costs time in the other pixels, so it must pay off.
-            if (empty >= OpaqueCells * OpaqueCells / 4) cellSlots[texture] = column + 1;
+            if (empty >= OpaqueCells * OpaqueCells / 4) cellSlots[key] = column + 1;
         });
         return 0;
     }

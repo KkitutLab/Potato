@@ -399,7 +399,6 @@ internal static partial class DecoBatch
         pose = default;
         current = null;
         shapes.Clear();
-        ReleaseCells();
         foreach (var m in blends.Values) if (m) UnityEngine.Object.Destroy(m);
         blends.Clear();
         if (grab) UnityEngine.Object.Destroy(grab);

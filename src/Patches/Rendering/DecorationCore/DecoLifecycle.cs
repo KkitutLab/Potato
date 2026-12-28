@@ -124,6 +124,7 @@ internal sealed partial class DecoStore
     private static void Destroy(scnGame __instance)
     {
         if (ReferenceEquals(Current?.manager, __instance.decManager) || ReferenceEquals(scanned, __instance.decManager)) Release();
+        DecoBatch.ReleaseCells();
     }
 
     private static void Unload(TextureManager __instance, bool __0)

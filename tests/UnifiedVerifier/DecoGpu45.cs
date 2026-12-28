@@ -355,10 +355,13 @@ internal sealed partial class VirtualFixture
         var small = AccessTools.MethodDelegate<Small>(AccessTools.DeclaredMethod(view, "Small"));
         var capacity = AccessTools.MethodDelegate<Func<int, int>>(AccessTools.DeclaredMethod(view, "Capacity"));
         FieldInfo programs = AccessTools.Field(typeof(DecoBatch), "smallPrograms"), cells = AccessTools.Field(typeof(DecoBatch), "cells");
-        var slots = (Dictionary<Texture2D, int>)AccessTools.Field(typeof(DecoBatch), "cellSlots").GetValue(null);
+        var slots = (Dictionary<int, int>)AccessTools.Field(typeof(DecoBatch), "cellSlots").GetValue(null);
         // Every second image has known empty parts.
-        var textures = Enumerable.Range(0, 16).Select(i => New45<Texture2D>(i + 1)).ToArray();
-        for (int i = 0; i < textures.Length; i++) slots.Add(textures[i], i % 2 * (i + 1));
+        // The native side of a texture begins with its ID here.
+        var natives = Marshal.AllocHGlobal(16 * sizeof(int));
+        for (int i = 0; i < 16; i++) Marshal.WriteInt32(natives, i * sizeof(int), i + 1);
+        var textures = Enumerable.Range(0, 16).Select(i => New45<Texture2D>((long)natives + i * sizeof(int))).ToArray();
+        for (int i = 0; i < textures.Length; i++) slots.Add(textures[i].GetInstanceID(), i % 2 * (i + 1));
         try
         {
             cells.SetValue(null, New45<RenderTexture>(1));
@@ -394,6 +397,7 @@ internal sealed partial class VirtualFixture
             programs.SetValue(null, null);
             cells.SetValue(null, null);
             slots.Clear();
+            Marshal.FreeHGlobal(natives);
         }
     }
 
@@ -612,7 +616,7 @@ internal sealed partial class VirtualFixture
         if (Math.Abs(m.m01 + 1) > 1e-6 || Math.Abs(m.m03 - 1) > 1e-6) throw new Exception("Unity math emulation");
     }
 
-    private static T New45<T>(int pointer = 0) where T : UnityEngine.Object
+    private static T New45<T>(long pointer = 0) where T : UnityEngine.Object
     {
         var result = (T)FormatterServices.GetUninitializedObject(typeof(T));
         if (pointer != 0) AccessTools.Field(typeof(UnityEngine.Object), "m_CachedPtr").SetValue(result, (IntPtr)pointer);

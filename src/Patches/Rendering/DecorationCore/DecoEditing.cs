@@ -34,7 +34,7 @@ internal sealed partial class DecoStore
     private static bool HideAll => List is { } list && list && hideAll(list);
     private static bool LockAll => List is { } list && list && lockAll(list);
     // Publish restores the selection while the session is still returning.
-    private static bool Editing => EditorSession.Current is
+    internal static bool Editing => EditorSession.Current is
         { Stage: not (EditorStage.StartingPlay or EditorStage.Playing or EditorStage.PausedPlay) };
 
     private scrDecoration Lookup(int id)
