@@ -43,7 +43,7 @@ internal static class VirtualTileRuntime
     private static IReadOnlyList<scrFloor> hits;
     private static float[] angles;
     private static byte[] history;
-    private static readonly Dictionary<int, (int taps, float fill, float eased)> partial = new();
+    private static readonly Dictionary<int, (int taps, float fill, float eased, Color touch)> partial = new();
     private static readonly int[] priority = new int[VirtualFloorProxyPool.WindowLimit];
     private static int priorityCount;
     private static int[] visibleHolds = new int[VirtualFloorProxyPool.HoldLimit], pendingHolds = new int[VirtualFloorProxyPool.HoldLimit];
@@ -438,8 +438,11 @@ internal static class VirtualTileRuntime
         if (history[id] != hit) HitRevision++;
         history[id] = hit;
         if (floor.tapsNeeded > 1 || floor.holdLength >= 0)
-            partial[id] = (floor.tapsSoFar, floor.holdCompletion, floor.holdCompletionEased);
+            partial[id] = (floor.tapsSoFar, floor.holdCompletion, floor.holdCompletionEased, floor.holdRenderer ? floor.holdRenderer.touchColor : Touch(id));
     }
+
+    // The colour of the planet that filled a hold. A hold that comes back on screen keeps it.
+    internal static Color Touch(int id) => partial.TryGetValue(id, out var state) ? state.touch : default;
 
     internal static void Restore(scrFloor floor)
     {
@@ -454,7 +457,7 @@ internal static class VirtualTileRuntime
         int id = floor.seqID;
         floor.grade = (HitMargin)(history[id] & 127);
         floor.hasLit = id <= StartId || history[id] >= 128;
-        (int taps, float fill, float eased) state = default;
+        (int taps, float fill, float eased, Color touch) state = default;
         if (partial.Count != 0) partial.TryGetValue(id, out state);
         floor.tapsSoFar = state.taps > 0 ? state.taps : history[id] >= 128 ? 1 : 0;
         floor.holdCompletion = state.fill;
@@ -479,7 +482,7 @@ internal static class VirtualTileRuntime
             return;
         }
         Store.ReadSample(id, songTime, out f, out p);
-        if (collecting && f.HoldLength >= 0 && p.HoldOpacity > 0)
+        if (collecting && f.HoldLength >= 0)
             pendingCount = Collect(pendingHolds, pendingCount, id, Shown(id, f, p));
         if (f.IsPortal || id == PortalId && Store.Count > 1)
         {
@@ -497,9 +500,8 @@ internal static class VirtualTileRuntime
         if (f.TapsNeeded > 1 || f.HoldLength >= 0)
         {
             partial.TryGetValue(id, out var state);
-            if (floor != null) state = (floor.tapsSoFar, floor.holdCompletion, floor.holdCompletionEased);
+            if (floor != null) state = (floor.tapsSoFar, floor.holdCompletion, floor.holdCompletionEased, default);
             f.TapsNeeded = Math.Max(1, f.TapsNeeded - state.taps);
-            p.HoldOpacity *= 1f - state.eased;
             if (floor && state.taps > 0) p.FlashColor = floor.floorRenderer.material.GetFloat("_FlashColor");
         }
         if (f.FreeRoam) p.Body = false;

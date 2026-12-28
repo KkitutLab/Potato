@@ -219,7 +219,7 @@ internal sealed partial class VirtualFloorStore
         {
             Position = floor.StartPos, Euler = new Vector3(0, 0, a.Rotation), Scale = new Vector3(a.Scale, a.Scale, 1),
             Color = color, TopGlow = color, BottomGlow = color, Shadow = p.Shadow, IconColor = Color.white,
-            Opacity = alpha, HoldOpacity = alpha, Order = (100 + Count - id) * 5, Glow = p.Glow,
+            Opacity = alpha, Order = (100 + Count - id) * 5, Glow = p.Glow,
             TextureId = Skin(p), TextureScale = p.TextureScale, Style = p.Style, Outline = p.Outline,
             Body = true, Top = true, Bottom = true, Icon = icon, IconScale = 1, CustomIcon = (bits & Custom) != 0,
             FlipIcon = swirl && floor.CCW, RedSwirl = swirl && (arc > 1e-6f || floor.MidSpin) && arc < 3.1415918f,

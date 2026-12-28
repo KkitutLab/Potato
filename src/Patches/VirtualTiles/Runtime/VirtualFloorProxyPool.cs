@@ -412,7 +412,6 @@ internal sealed class VirtualFloorProxyPool
         f.redSwirl = p.RedSwirl;
         f.graySetSpeedIcon = p.GraySpeed;
         f.disableGlow = p.DisableGlow;
-        f.holdOpacity = p.HoldOpacity;
         f.extendAnim = p.Extend;
         if (f.opacity != p.Opacity && f.dummyPlanets.Count != 0 &&
             (!f.multiplanetLine || ADOBase.controller.currentSeqID < f.seqID))

@@ -1389,7 +1389,7 @@ internal sealed partial class VirtualFloorStore
         pose = default;
         pose.Position.x = Combined(s.X, s.VectorX, clock); pose.Position.y = Combined(s.Y, s.VectorY, clock);
         pose.Scale.x = Combined(s.SX, s.VectorSX, clock); pose.Scale.y = Combined(s.SY, s.VectorSY, clock); pose.Scale.z = 1;
-        pose.Euler.z = s.Rotation.At(clock); pose.Order = s.Order; pose.Opacity = pose.HoldOpacity = alpha;
+        pose.Euler.z = s.Rotation.At(clock); pose.Order = s.Order; pose.Opacity = alpha;
         pose.Extend = s.Extend; pose.Glow = s.Glow.At(clock); pose.Color = color; pose.Shadow = s.Paint.Shadow; pose.IconColor = Color.white;
         pose.TopGlow = color; pose.BottomGlow = color; pose.TextureId = Skin(s.Paint); pose.TextureScale = s.Paint.TextureScale;
         pose.Style = s.Paint.Style; pose.Outline = s.Paint.Outline; pose.Body = pose.Top = pose.Bottom = true;

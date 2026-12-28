@@ -61,7 +61,7 @@ internal struct FloorSample
 internal struct TilePose
 {
     public Vector3 Position, Euler, Scale;
-    public float Opacity, Glow, Extend, HoldOpacity, TextureScale, IconAngle, IconScale;
+    public float Opacity, Glow, Extend, TextureScale, IconAngle, IconScale;
     public float Flash, FlashColor;
     public Color Color, Shadow, IconColor, TopGlow, BottomGlow;
     public Vector4 UV2Offset;
