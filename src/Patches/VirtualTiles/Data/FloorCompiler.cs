@@ -260,6 +260,8 @@ internal sealed partial class VirtualFloorStore
     }
 
     private ProgramIndex indexCache;
+    // Identifies the compiled commands across restores. Null when they were not saved.
+    internal object Program { get; private set; }
 
     internal void SaveProgram(long revision, EditorClock clock, E filter)
     {
@@ -282,6 +284,7 @@ internal sealed partial class VirtualFloorStore
             for (int i = 0; i < sources.Count; i++) cache.Stamps[i] = new SourceStamp(sources[i]);
         }
         indexCache = cache;
+        Program = cache;
     }
 
     internal bool RestoreProgram(long revision, EditorClock clock, E filter)
@@ -295,6 +298,7 @@ internal sealed partial class VirtualFloorStore
             !speed.AsSpan().SequenceEqual(cache.Speeds)) return false;
         if (cache.Stamps != null)
             for (int i = 0; i < sources.Count; i++) if (!cache.Stamps[i].Matches(sources[i])) return false;
+        Program = cache;
         commands.AddRange(cache.Commands);
         prep.AddRange(cache.Prep);
         timed.AddRange(cache.Timed);

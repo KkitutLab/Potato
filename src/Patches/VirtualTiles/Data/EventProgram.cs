@@ -31,6 +31,7 @@ internal sealed partial class VirtualFloorStore
 
     private void ClearEvents()
     {
+        Program = null;
         commands.Clear(); prep.Clear(); timed.Clear(); buckets.Clear(); inputs.Clear(); hitboxCommands.Clear();
         next = 0;
     }

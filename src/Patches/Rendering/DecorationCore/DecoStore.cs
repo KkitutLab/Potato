@@ -40,9 +40,9 @@ internal sealed partial class DecoStore
     internal ref DecoState At(int id) => ref states[id];
 
     private readonly DecoState[] states, initial;
-    private readonly Dictionary<string, int[]> resolved = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, List<int>> tags = new(StringComparer.Ordinal);
-    private readonly Dictionary<LevelEvent, int> sources = new();
+    private Dictionary<string, int[]> resolved = new(StringComparer.Ordinal);
+    private Dictionary<string, List<int>> tags = new(StringComparer.Ordinal);
+    private Dictionary<LevelEvent, int> sources = new();
     private readonly List<int> union = new();
     private readonly int[] seen;
     private int generation;

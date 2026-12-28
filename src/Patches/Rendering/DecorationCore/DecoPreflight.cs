@@ -206,7 +206,7 @@ internal sealed partial class DecoStore
     // Position of the event that first moves each row, or null when nothing moves.
     internal int[] Ranks { get; private set; }
     // The same for each depth that an event moves a row to. A chart can use its rows again and again, each time at another depth.
-    private readonly Dictionary<long, int> memberRanks = new();
+    private Dictionary<long, int> memberRanks = new();
 
     internal int Rank(int id, int slot) => memberRanks.TryGetValue(MemberKey(id, slot), out int rank) ? rank : Ranks[id];
 
@@ -276,6 +276,12 @@ internal sealed partial class DecoStore
         }
     }
 
+    private static bool StockText(scrDecorationManager manager)
+    {
+        var text = manager?.prefab_textDecoration?.GetComponent<scrTextDecoration>()?.text;
+        return manager is null || text && text.material.renderQueue == 3000;
+    }
+
     // Edit classifies the initial state only. Nothing moves until Play.
     internal bool[] Classify(VirtualFloorStore floors, bool edit = false, bool interleave = true)
     {
@@ -293,8 +299,7 @@ internal sealed partial class DecoStore
         var drawable = new HashSet<long>();
         var manifest = Restrictions(floors, edit);
         if (!edit && manager is not null) kit ??= FloorObjectKit.Create(manager);
-        var text = manager?.prefab_textDecoration?.GetComponent<scrTextDecoration>()?.text;
-        bool stockText = manager is null || text && text.material.renderQueue == 3000;
+        bool stockText = StockText(manager);
         layered = interleave ? new bool[Count] : null;
         void Reserve(int id, int depth, bool canDraw)
         {
@@ -413,9 +418,10 @@ internal sealed partial class DecoStore
             if (holder.customSprites.TryGetValue(name, out var image) && image != null) image.inUse = true;
     }
 
-    private bool[] Prepare(scnGame game, VirtualFloorStore floors, bool edit)
+    private bool[] Prepare(scnGame game, VirtualFloorStore floors, bool edit, bool[] known = null)
     {
-        var eligible = Classify(floors, edit, Main.Settings.InterleaveNativeImages);
+        var eligible = known ?? Classify(floors, edit, Main.Settings.InterleaveNativeImages);
+        if (!edit && known == null) Plan.Save(this, floors, eligible);
         var editor = ADOBase.editor;
         if (!SystemInfo.supports32bitsIndexBuffer)
             foreach (var ids in Slots.Values)
