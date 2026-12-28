@@ -155,6 +155,44 @@ internal sealed partial class VirtualFixture
             Finish();
             Check(Width("a") == side, "damaged entry kept");
 
+            // A level of the stock loader plays: nothing is written until it is paused.
+            var instance = AccessTools.Field(typeof(scrController), "_instance");
+            object playing = instance.GetValue(null);
+            var level = (scrController)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(scrController));
+            AccessTools.Field(typeof(UnityEngine.Object), "m_CachedPtr").SetValue(level, (IntPtr)1);
+            level.gameworld = true;
+            Fresh();
+            TextureCache.Open();
+            Add("a");
+            try
+            {
+                instance.SetValue(null, level);
+                CacheWriter.Start();
+                Thread.Sleep(500);
+                Check(Width("a") == 0, "image written while a stock level plays");
+                AccessTools.Field(typeof(scrController), "_paused").SetValue(level, true);
+                Finish();
+                Check(Width("a") == side, "image not written while a stock level is paused");
+            }
+            finally
+            {
+                instance.SetValue(null, playing);
+                AccessTools.Field(typeof(UnityEngine.Object), "m_CachedPtr").SetValue(level, IntPtr.Zero);
+            }
+
+            // One writer uses the same memory for all of its files.
+            Fresh();
+            byte[] blocks = null;
+            var flat = Marshal.AllocHGlobal(raw);
+            try
+            {
+                Check(TextureCache.Write(TextureCache.Load, "one", "", 1, 1, side, side, TextureFormat.RGBA32, flat, raw, ref blocks), "first write");
+                var held = blocks;
+                Check(TextureCache.Write(TextureCache.Load, "two", "", 1, 1, side, side, TextureFormat.RGBA32, flat, raw, ref blocks) &&
+                    held != null && ReferenceEquals(held, blocks), "memory of a writer");
+            }
+            finally { Marshal.FreeHGlobal(flat); }
+
             // Several threads, with images that two loads missed.
             CacheWriter.Threads = 4;
             Fresh();

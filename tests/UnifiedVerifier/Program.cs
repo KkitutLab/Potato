@@ -36,11 +36,6 @@ static partial class Program
 
     static void Main(string[] args)
     {
-        if (args.Contains("cache"))
-        {
-            VirtualFixture.CacheChecks();
-            return;
-        }
         // Unity normally provides this native entry point for static field initialization.
         mono_add_internal_call("UnityEngine.Shader::PropertyToID_Injected", NextId);
         mono_add_internal_call("UnityEngine.Application::get_isPlaying", False);
@@ -50,6 +45,11 @@ static partial class Program
         mono_add_internal_call("UnityEngine.Texture::GetDataWidth_Injected", Dimension);
         mono_add_internal_call("UnityEngine.Texture::GetDataHeight_Injected", Dimension);
         mono_add_internal_call("Unity.Profiling.LowLevel.Unsafe.ProfilerUnsafeUtility::CreateMarker_Injected", ZeroMarker);
+        if (args.Contains("cache"))
+        {
+            VirtualFixture.CacheChecks();
+            return;
+        }
         if (args.Contains("png"))
         {
             VirtualFixture.PngChecks();

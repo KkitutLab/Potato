@@ -32,7 +32,7 @@ public static unsafe class FastJsonParser
         }
     }
 
-    private enum Token { Object, EndObject, Array, EndArray, Colon, Comma, String, Number, True, False, Null }
+    private enum Token { Object, EndObject, Array, EndArray, Colon, Comma, String, Number, True, False, Null, Unknown }
 
     private ref struct Reader
     {
@@ -55,14 +55,8 @@ public static unsafe class FastJsonParser
 
         internal object Read()
         {
-            var result = Value(Next(), 0);
-            RequireEnd();
-            return result;
-        }
-
-        private void RequireEnd()
-        {
-            if (Space(pos) != end) throw new FormatException("Trailing JSON content");
+            // MiniJSON does not look at what follows the first value.
+            return Value(Next(), 0);
         }
 
         private Token Next()
@@ -87,7 +81,7 @@ public static unsafe class FastJsonParser
                 4 when Equal(start, "true") => Token.True,
                 4 when Equal(start, "null") => Token.Null,
                 5 when Equal(start, "false") => Token.False,
-                _ => throw new FormatException("Invalid JSON literal")
+                _ => Token.Unknown
             };
         }
 
@@ -146,7 +140,8 @@ public static unsafe class FastJsonParser
                 else
                 {
                     var item = Next();
-                    value = item == Token.Array && depth < 512 && key.Length == 9 && key == "angleData"
+                    // MiniJSON takes a word such as NaN for null. In an array it also ends the list, which Value refuses.
+                    value = item == Token.Unknown ? null : item == Token.Array && depth < 512 && key.Length == 9 && key == "angleData"
                         ? Array(depth + 1, AngleCapacity()) : Value(item, depth + 1);
                 }
                 map[key] = value;
@@ -257,28 +252,18 @@ public static unsafe class FastJsonParser
             return BoxFloat((negative ? -n : n) / (float)scale);
         }
 
+        // MiniJSON reads a word with a decimal point as a float and any other as an int. What does not parse is zero.
         private object SlowNumber()
         {
             char* start = pos;
             Word();
             var word = new ReadOnlySpan<char>(start, (int)(pos - start));
-            // TryParse alone permits leading zeroes, missing fraction digits and trailing NULs.
-            int first = word[0] == '-' ? 1 : 0;
-            if (first == word.Length || (uint)(word[first] - '0') > 9 ||
-                (uint)(word[word.Length - 1] - '0') > 9 ||
-                word[first] == '0' && word.Length > first + 1 && (uint)(word[first + 1] - '0') <= 9)
-                throw new FormatException("Invalid JSON number");
-            int marker = word.IndexOfAny('.', 'e', 'E');
-            if (marker < 0)
+            if (word.IndexOf('.') < 0)
             {
-                if (!int.TryParse(word, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int integer))
-                    throw new FormatException("Invalid JSON integer");
+                int.TryParse(word, NumberStyles.Integer, CultureInfo.InvariantCulture, out int integer);
                 return Integer(integer);
             }
-            if (word[marker] == '.' && (uint)(word[marker + 1] - '0') > 9 ||
-                !float.TryParse(word, NumberStyles.Float, CultureInfo.InvariantCulture, out float value) ||
-                !float.IsFinite(value))
-                throw new FormatException("Invalid JSON number");
+            float.TryParse(word, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out float value);
             return value;
         }
 
@@ -358,7 +343,7 @@ public static unsafe class FastJsonParser
                     case 'r': buffer.Append('\r'); break;
                     case 't': buffer.Append('\t'); break;
                     case 'u': buffer.Append(Unicode()); break;
-                    default: throw new FormatException("Invalid JSON escape");
+                    // MiniJSON drops any other escape.
                 }
                 start = pos;
             }

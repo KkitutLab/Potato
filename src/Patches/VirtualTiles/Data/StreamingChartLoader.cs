@@ -233,7 +233,8 @@ internal static partial class StreamingChartLoader
                 }
                 else Skip(1);
             } while (More('}'));
-            if (Space() != -1 || draft.Settings == null || draft.Angles == null || actionsOffset < 0) throw Error();
+            // MiniJSON does not look at what follows the root.
+            if (draft.Settings == null || draft.Angles == null || actionsOffset < 0) throw Error();
             if (path != null && (draft.Version < 5 || draft.Settings.TryGetValue("legacySpriteTiles", out var legacy) && legacy is true))
             {
                 draft.LegacyPath = path;
@@ -288,53 +289,33 @@ internal static partial class StreamingChartLoader
             return result;
         }
 
+        // As MiniJSON: a word with a decimal point is a float, any other an int, and what does not parse is zero.
         private float Number()
         {
             int n = 0;
             bool negative = Peek() == '-';
             if (negative) { number[n++] = (byte)'-'; pos++; }
             int c = Peek();
-            if ((uint)(c - '0') > 9) throw Error();
-            bool zero = c == '0';
             long value = 0;
-            do
+            while ((uint)(c - '0') <= 9)
             {
-                if (n >= number.Length) throw Error();
+                if (n == number.Length) throw Error();
                 number[n++] = (byte)c;
-                value = value * 10 + c - '0';
+                if (value < 1L << 40) value = value * 10 + c - '0';
                 pos++;
                 c = Peek();
-            } while (!zero && (uint)(c - '0') <= 9);
-            if (c != '.' && c != 'e' && c != 'E')
-            {
-                WordEnd(c);
-                if (n > 11 || value > (negative ? 2147483648L : int.MaxValue)) throw Error("Integer overflow");
-                return negative ? -value : value;
             }
-            if (c == '.')
+            if (n == 0) throw Error();
+            if (WordEnd(c)) return value > (negative ? 2147483648L : int.MaxValue) ? 0 : negative ? -value : value;
+            bool point = false;
+            do
             {
-                if (n >= number.Length) throw Error();
+                if (n == number.Length) throw Error();
+                point |= c == '.';
                 number[n++] = (byte)c;
                 pos++;
-                Digits(ref n);
-            }
-            else if (start >= 0)
-            {
-                // Keep saved records readable by MiniJSON, which needs a decimal point for floats.
-                Capture();
-                start = pos;
-                if (used + 2 > scratch.Length) Array.Resize(ref scratch, used + 2);
-                scratch[used++] = (byte)'.';
-                scratch[used++] = (byte)'0';
-            }
-            if (Peek() == 'e' || Peek() == 'E')
-            {
-                if (n >= number.Length - 2) throw Error();
-                number[n++] = buffer[pos++];
-                if (Peek() == '+' || Peek() == '-') number[n++] = buffer[pos++];
-                Digits(ref n);
-            }
-            WordEnd(Peek());
+                c = Peek();
+            } while (!WordEnd(c));
             int bucket = 0;
             for (int i = 0; i < n; i++) bucket = (bucket * 31 + number[i]) & 255;
             var cached = decimalKeys[bucket];
@@ -346,38 +327,40 @@ internal static partial class StreamingChartLoader
             }
             Span<char> digits = stackalloc char[n];
             for (int i = 0; i < n; i++) digits[i] = (char)number[i];
-            if (!float.TryParse(digits, NumberStyles.Float, CultureInfo.InvariantCulture,
-                    out var result) || !float.IsFinite(result)) throw Error("Invalid float");
+            float result;
+            if (point) float.TryParse(digits, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out result);
+            else
+            {
+                int.TryParse(digits, NumberStyles.Integer, CultureInfo.InvariantCulture, out int whole);
+                result = whole;
+            }
             if (cached == null || cached.Length != n) cached = decimalKeys[bucket] = new byte[n];
             Buffer.BlockCopy(number, 0, cached, 0, n);
             decimalValues[bucket] = result;
             return result;
         }
 
-        private void Digits(ref int n)
+        // The end of a worker's buffer is not the end of a word.
+        private bool WordEnd(int c)
         {
-            do
-            {
-                if (n >= number.Length || (uint)(Peek() - '0') > 9) throw Error();
-                number[n++] = buffer[pos++];
-            } while ((uint)(Peek() - '0') <= 9);
-        }
-
-        // Missing commas cannot split a single MiniJSON word such as 01 or truefalse.
-        private void WordEnd(int c)
-        {
-            if (c is not (',' or ']' or '}' or ' ' or '\t' or '\r' or '\n' or '{' or '[' or '"'))
-                throw Error();
+            if (c < 0) throw Error();
+            return c is ',' or ']' or '}' or ' ' or '\t' or '\r' or '\n' or '{' or '[' or ':' or '"';
         }
 
         private readonly Dictionary<string, LevelEventType> eventTypes = new(StringComparer.Ordinal);
 
         private bool ReadGeneral(bool decoration, bool append, int ordinal, out int id)
         {
-            var data = (Dictionary<string, object>)Record(2, '{');
-            id = data.TryGetValue("floor", out var f) ? (int)f : -1;
-            if (!data.TryGetValue("eventType", out var t) || !(t is string name)) throw Error("Missing event type");
-            if (!decoration && data.Count == 2 && f is int && name == "Twirl") return true;
+            if (Peek() != '{') throw Error();
+            CaptureValue(2);
+            if (!Fields(out id, out string name) || !decoration && name == "Twirl")
+            {
+                var data = (Dictionary<string, object>)ChartDraft.Parse(Utf8.GetString(scratch, 0, used)) ?? throw Error();
+                id = data.TryGetValue("floor", out var f) ? (int)f : -1;
+                if (!data.TryGetValue("eventType", out var t) || !(t is string text)) throw Error("Missing event type");
+                name = text;
+                if (!decoration && data.Count == 2 && f is int && name == "Twirl") return true;
+            }
             if (append)
             {
                 // Resolve extension names against the game's registered metadata on the main thread.
@@ -395,6 +378,70 @@ internal static partial class StreamingChartLoader
                     new ActionRef { Length = used, Floor = id, Ordinal = ordinal, TypeId = type }, scratch);
             }
             return false;
+        }
+
+        // Finds the two fields in the captured row, which Skip has checked. False leaves an unusual row to the parser.
+        private bool Fields(out int floor, out string name)
+        {
+            floor = -1;
+            name = null;
+            int depth = 0, want = 0;
+            bool key = true;
+            for (int i = 1; i < used - 1;)
+            {
+                byte c = scratch[i];
+                if (c == '"')
+                {
+                    int first = ++i;
+                    bool escaped = false;
+                    for (; scratch[i] != '"'; i++)
+                        if (scratch[i] == '\\') { escaped = true; i++; }
+                    int n = i++ - first;
+                    if (depth != 0) continue;
+                    if (key)
+                    {
+                        if (escaped) return false;
+                        key = false;
+                        want = Spells(first, n, "floor") ? 1 : Spells(first, n, "eventType") ? 2 : 0;
+                    }
+                    else if (want != 0)
+                    {
+                        if (escaped || want == 1) return false;
+                        name = Utf8.GetString(scratch, first, n);
+                        want = 0;
+                    }
+                    continue;
+                }
+                if (depth == 0)
+                {
+                    if (c == ',')
+                    {
+                        if (want != 0) return false;
+                        key = true;
+                    }
+                    else if (want == 1 && (c == '-' || (uint)(c - '0') <= 9))
+                    {
+                        int first = c == '-' ? ++i : i, value = 0;
+                        for (; (uint)(scratch[i] - '0') <= 9 && i - first < 9; i++) value = value * 10 + scratch[i] - '0';
+                        if (i == first || !WordEnd(scratch[i])) return false;
+                        floor = c == '-' ? -value : value;
+                        want = 0;
+                        continue;
+                    }
+                    else if (want != 0 && (c is (byte)'{' or (byte)'[')) return false;
+                }
+                if (c is (byte)'{' or (byte)'[') depth++;
+                else if (c is (byte)'}' or (byte)']') depth--;
+                i++;
+            }
+            return want == 0 && name != null;
+        }
+
+        private bool Spells(int first, int n, string word)
+        {
+            if (n != word.Length) return false;
+            for (int i = 0; i < n; i++) if (scratch[first + i] != word[i]) return false;
+            return true;
         }
 
         private int prev = -1, firstTwirl = -1;
@@ -442,7 +489,7 @@ internal static partial class StreamingChartLoader
             Expect('[');
             if (!More(']', true)) return;
             int ordinal = 0;
-            if (!decoration && mixed == null && LargeArray() && ParallelRows(ref ordinal)) return;
+            if (mixed == null && LargeArray() && ParallelRows(decoration, ref ordinal)) return;
             do
             {
                 int id = -1;
@@ -518,7 +565,7 @@ internal static partial class StreamingChartLoader
             start = -1;
         }
 
-        private void Skip(int depth)
+        private void Skip(int depth, bool element = false)
         {
             int c = Peek();
             if (c == '[' || c == '{')
@@ -536,16 +583,28 @@ internal static partial class StreamingChartLoader
                         Expect(':');
                         Space();
                     }
-                    Skip(depth + 1);
+                    Skip(depth + 1, c == '[');
                 } while (More(close));
                 return;
             }
             if (c == '"') { Quoted(); return; }
-            if (c == 'n') { pos++; Expect('u'); Expect('l'); Expect('l'); }
-            else if (c == 't') { pos++; Expect('r'); Expect('u'); Expect('e'); }
-            else if (c == 'f') { pos++; Expect('a'); Expect('l'); Expect('s'); Expect('e'); }
-            else { Number(); return; }
-            WordEnd(Peek());
+            if (c == '-' || (uint)(c - '0') <= 9) { Number(); return; }
+            int n = 0;
+            for (; !WordEnd(c); c = Peek())
+            {
+                if (n == number.Length) throw Error();
+                number[n++] = (byte)c;
+                pos++;
+            }
+            // MiniJSON takes a word such as NaN for null. In an array it also ends the list, which only MiniJSON can follow.
+            if (n == 0 || element && !Spells(n, "null") && !Spells(n, "true") && !Spells(n, "false")) throw Error();
+        }
+
+        private bool Spells(int n, string word)
+        {
+            if (n != word.Length) return false;
+            for (int i = 0; i < n; i++) if (number[i] != word[i]) return false;
+            return true;
         }
 
         private void Quoted()
@@ -560,7 +619,9 @@ internal static partial class StreamingChartLoader
                 if (c == '\\')
                 {
                     int esc = Peek();
-                    if (esc < 0 || "\"\\/bfnrtu".IndexOf((char)esc) < 0) throw Error("Bad escape");
+                    if (esc < 0) throw Error("Bad escape");
+                    // MiniJSON drops an escape it does not know. The next round checks the bytes of a longer character.
+                    if (esc >= 128) continue;
                     pos++;
                     if (esc == 'u')
                         for (int i = 0; i < 4; i++)

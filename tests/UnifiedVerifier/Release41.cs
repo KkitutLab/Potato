@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using System.Xml.Serialization;
 using ADOFAI;
+using HarmonyLib;
 using Potato;
 using E = ADOFAI.LevelEventType;
 
@@ -82,7 +83,18 @@ internal sealed partial class VirtualFixture
             var stock = decode(fixture);
             using var draft = StreamingChartLoader.Scan(path, default);
             var level = new LevelData();
-            using var game = FloorCompiler.Bind(draft, level, out var status);
+            // Reading the rows must not keep finished images from being taken.
+            var batch = new TexturePrefetch();
+            var current = AccessTools.Field(typeof(TexturePrefetch), "current");
+            var finished = (System.Collections.Generic.List<TexturePrefetch.Image>)AccessTools.Field(typeof(TexturePrefetch), "finished").GetValue(batch);
+            finished.Add(new TexturePrefetch.Image { Owner = batch, Failed = true });
+            current.SetValue(null, batch);
+            LoadResult status;
+            VirtualFloorStore bound;
+            try { bound = FloorCompiler.Bind(draft, level, out status); }
+            finally { current.SetValue(null, null); }
+            using var game = bound;
+            Check(finished.Count == 0, "images left waiting while a chart is read");
             Check(status == LoadResult.Successful && game.Count == 15 && level.pitch == stock.pitch &&
                 level.legacyFlash == stock.legacyFlash && level.legacyCamRelativeTo == stock.legacyCamRelativeTo &&
                 level.legacyTween == stock.legacyTween && level.disableV15Features == stock.disableV15Features,
