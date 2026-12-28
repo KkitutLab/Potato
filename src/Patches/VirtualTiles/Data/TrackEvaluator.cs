@@ -5,6 +5,7 @@ using ADOFAI;
 using DG.Tweening;
 using DG.Tweening.Core.Easing;
 using UnityEngine;
+using static Potato.Scalar;
 using E = ADOFAI.LevelEventType;
 using Arrival = TrackAnimationType;
 using Departure = TrackAnimationType2;
@@ -460,7 +461,7 @@ internal sealed partial class VirtualFloorStore
         }
 
         private static bool Apart(float a, float b) =>
-            Math.Abs(a - b) > 1e-5f * Math.Max(Math.Abs(a), Math.Abs(b)) + 1e-36f;
+            Abs((float)(a - b)) > 1e-5f * Math.Max(Abs(a), Abs(b)) + 1e-36f;
     }
 
     // Replays only the ranges that can still show on a floor. A property needs nothing older than its last sure
@@ -911,7 +912,7 @@ internal sealed partial class VirtualFloorStore
     }
 
     private static bool Approximately(float a, float b) =>
-        Math.Abs(a - b) < Math.Max(1e-6f * Math.Max(Math.Abs(a), Math.Abs(b)), 8 * float.Epsilon);
+        Abs((float)(a - b)) < Math.Max(1e-6f * Math.Max(Abs(a), Abs(b)), 8 * float.Epsilon);
 
     private struct Channel
     {

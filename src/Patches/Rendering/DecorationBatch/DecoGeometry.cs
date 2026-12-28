@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using UnityEngine;
+using static Potato.Scalar;
 
 namespace Potato;
 
@@ -307,11 +308,11 @@ internal static partial class DecoBatch
         Vector2 multiplier = s.Multiplier * s.TextureScale;
         Vector2 scale = s.Scale * multiplier, shift = (s.Pivot + s.Crop) / multiplier;
         Vector2 a = (Vector2)image.Local.A + shift, c = (Vector2)image.Local.C + shift;
-        float x = Mathf.Max(Mathf.Abs(a.x), Mathf.Abs(c.x)), y = Mathf.Max(Mathf.Abs(a.y), Mathf.Abs(c.y));
+        float x = Mathf.Max(Abs(a.x), Abs(c.x)), y = Mathf.Max(Abs(a.y), Abs(c.y));
         // The spectral norm is at most the root of the row norm times the column norm.
-        float a0 = Mathf.Abs(m.m00), a1 = Mathf.Abs(m.m01), a2 = Mathf.Abs(m.m02);
-        float b0 = Mathf.Abs(m.m10), b1 = Mathf.Abs(m.m11), b2 = Mathf.Abs(m.m12);
-        float c0 = Mathf.Abs(m.m20), c1 = Mathf.Abs(m.m21), c2 = Mathf.Abs(m.m22);
+        float a0 = Abs(m.m00), a1 = Abs(m.m01), a2 = Abs(m.m02);
+        float b0 = Abs(m.m10), b1 = Abs(m.m11), b2 = Abs(m.m12);
+        float c0 = Abs(m.m20), c1 = Abs(m.m21), c2 = Abs(m.m22);
         float row = Mathf.Max(a0 + a1 + a2, Mathf.Max(b0 + b1 + b2, c0 + c1 + c2));
         float column = Mathf.Max(a0 + b0 + c0, Mathf.Max(a1 + b1 + c1, a2 + b2 + c2));
         var reach = new Vector2(scale.x * x, scale.y * y).magnitude * Mathf.Sqrt(row * column);
@@ -468,8 +469,6 @@ internal static partial class DecoBatch
         }
         return false;
     }
-
-    private static float Abs(float x) => x < 0 ? -x : x;
 
     internal static void Refit(int id)
     {

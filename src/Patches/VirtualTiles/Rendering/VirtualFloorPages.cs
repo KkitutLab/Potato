@@ -2,6 +2,7 @@ using System;
 using UnityEngine;
 using Stage = Potato.FloorGpuStats.Stage;
 using State = Potato.VirtualDrawBuffers.State;
+using static Potato.Scalar;
 
 namespace Potato;
 
@@ -433,9 +434,6 @@ internal sealed partial class VirtualFloorRenderer
         }
         return false;
     }
-
-    // Math.Abs is a native call on the player's Mono.
-    private static float Abs(float x) => x < 0 ? -x : x;
 
     // Mono's write barrier costs more than this test.
     private static void Assign(ref Texture to, Texture value)
