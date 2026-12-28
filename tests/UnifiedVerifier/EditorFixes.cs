@@ -20,6 +20,35 @@ internal sealed partial class VirtualFixture
         CarriedClipboard(dir);
         DisabledRows(dir);
         LargeHistory(dir);
+        PumpedProjection(dir);
+    }
+
+    // The images of a chart that opens must not wait until its tiles are computed.
+    static void PumpedProjection(string dir)
+    {
+        string path = Path.Combine(dir, "pumped.adofai");
+        File.WriteAllText(path, "{\"settings\":{\"version\":19,\"bpm\":120},\"angleData\":[" + string.Join(",", Enumerable.Repeat("0", 200000)) + "],\"actions\":[],\"decorations\":[]}");
+        using var d = Open(path);
+        var batch = new TexturePrefetch();
+        var current = AccessTools.Field(typeof(TexturePrefetch), "current");
+        var finished = (List<TexturePrefetch.Image>)AccessTools.Field(typeof(TexturePrefetch), "finished").GetValue(batch);
+        int waits = 0, taken = 0;
+        current.SetValue(null, batch);
+        try
+        {
+            var job = d.Project(false, Clock(d), default, _ => { }, e => throw e);
+            while (true)
+            {
+                finished.Add(new TexturePrefetch.Image { Owner = batch, Failed = true });
+                if (!job.MoveNext()) break;
+                waits++;
+                if (finished.Count == 0) taken++;
+                System.Threading.Thread.Sleep(1);
+            }
+        }
+        finally { current.SetValue(null, null); }
+        Check(waits != 0 && taken == waits, $"images left waiting on {waits - taken} of {waits} frames while tiles are computed");
+        Console.WriteLine($"Images taken on {taken} of {waits} frames while tiles are computed PASS");
     }
 
     static void LargeHistory(string dir)

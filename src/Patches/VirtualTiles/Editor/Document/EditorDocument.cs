@@ -340,7 +340,12 @@ internal sealed partial class EditorDocument
         catch (Exception ex) { error = ex; }
         if (error == null)
         {
-            while (!running.IsCompleted) yield return null;
+            while (!running.IsCompleted)
+            {
+                // While a chart opens, the image workers need their finished images taken here too.
+                TexturePrefetch.PumpFrame();
+                yield return null;
+            }
             try
             {
                 running.GetAwaiter().GetResult();
