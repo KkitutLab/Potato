@@ -68,14 +68,9 @@ internal static class FilterChain
     internal static void Apply(Harmony harmony)
     {
         // FilterRenderOptModule already rewrites the other two and adds their guard itself.
-        static HarmonyMethod Hook(string name) => new(typeof(FilterChain), name);
-        harmony.Patch(FilterGpuPassModule.Render(typeof(CameraMotionBlur)), transpiler: Hook(nameof(PooledGuard)));
-        harmony.Patch(FilterGpuPassModule.Render(typeof(VideoBloom)), transpiler: Hook(nameof(Guard)));
+        foreach (var type in new[] { typeof(CameraMotionBlur), typeof(VideoBloom) })
+            harmony.Patch(FilterGpuPassModule.Render(type), transpiler: new HarmonyMethod(typeof(FilterChain), nameof(Guard)));
     }
-
-    // One transpiler for both changes, so their order is fixed.
-    private static IEnumerable<CodeInstruction> PooledGuard(IEnumerable<CodeInstruction> instructions, MethodBase original, ILGenerator generator) =>
-        Guard(FilterRtPool.Motion(instructions), original, generator);
 
     // Asks inside the body, not in a prefix, so every other hook still sees each call. FilterFusion may replace both images:
     // for the two filters here that FilterRenderOptModule rewrites, its prefix has already done so by then.
@@ -106,7 +101,6 @@ internal static class FilterChain
         aberration = on && Own(typeof(CameraFilterPackLegacy_Color_Chromatic_Aberration));
         pair = GraphicsFormatUtility.GetGraphicsFormat(SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.RGHalf)
             ? RenderTextureFormat.RGHalf : RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Default);
-        hdr = GraphicsFormatUtility.GetGraphicsFormat(RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Default);
         waterShader = Shader.Find("CameraFilterPackLegacy/Light_Water2");
         aberrationShader = Shader.Find("CameraFilterPackLegacy/Color_Chromatic_Aberration");
         main = scrCamera.instance ? scrCamera.instance.camobj : null;
@@ -285,7 +279,6 @@ internal static class FilterChain
         int width = (int)(scale * source.width), height = (int)(scale * source.height);
         float small = fx.KernelSize * fx.MediumKernelScale * scale, wide = fx.KernelSize * fx.LargeKernelScale * scale;
 
-        static RenderTexture Get(int w, int h) => Rent(w, h, hdr, FilterMode.Bilinear);
         var shrunk = Get(2 * width, 2 * height);
         Graphics.Blit(source, shrunk);
         var image = Get(width, height);
@@ -295,17 +288,38 @@ internal static class FilterChain
         Graphics.Blit(shrunk, image, material, 2);
         RenderTexture.ReleaseTemporary(shrunk);
 
+        Blur(fx, image, blurred, other, small, wide >= small ? wide : small);
+    }
+
+    private static RenderTexture Get(int width, int height)
+    {
+        if (hdr == GraphicsFormat.None) hdr = GraphicsFormatUtility.GetGraphicsFormat(RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Default);
+        return Rent(width, height, hdr, FilterMode.Bilinear);
+    }
+
+    // VideoBloom.BloomBlit releases an image that it still reads. This makes the same passes.
+    internal static void BlurCopy(VideoBloom fx, RenderTexture source, RenderTexture blurred, RenderTexture other, float small, float wide)
+    {
+        var image = Get(source.width, source.height);
+        Graphics.Blit(source, image);
+        Blur(fx, image, blurred, other, small, wide);
+    }
+
+    // The wide blur goes on from the last image of the small one. Releases the image.
+    private static void Blur(VideoBloom fx, RenderTexture image, RenderTexture blurred, RenderTexture other, float small, float wide)
+    {
+        var material = bloomMaterial(fx);
         float reach = blurScale(fx, small), step = 1f, sign = (int)reach != 0 ? 1f : -1f;
         int i = 0;
         for (int pass = 0; pass < (other ? 2 : 1); pass++)
         {
-            if (pass == 1) reach = blurScale(fx, wide >= small ? wide : small);
+            if (pass == 1) reach = blurScale(fx, wide);
             for (; i < (int)reach; i++)
             {
                 sign = i % 2 == 0 ? 1f : -1f;
                 material.SetVector(ShaderPropertyIds.Param0, Kernel(sign, step));
                 material.SetTexture(ShaderPropertyIds.MainTex, image);
-                var next = Get(width, height);
+                var next = Get(image.width, image.height);
                 Graphics.Blit(image, next, material, 0);
                 RenderTexture.ReleaseTemporary(image);
                 image = next;
