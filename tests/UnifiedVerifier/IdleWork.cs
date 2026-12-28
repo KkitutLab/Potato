@@ -1,5 +1,9 @@
 using System;
+using System.Collections.Generic;
+using System.Runtime.Serialization;
 using ADOFAI;
+using DG.Tweening;
+using HarmonyLib;
 using Potato;
 using UnityEngine;
 
@@ -23,6 +27,32 @@ internal sealed partial class VirtualFixture
             FixedFrameOverhead.NewBlock(other, 5.02) && FixedFrameOverhead.NewBlock(title, 5.02) && FixedFrameOverhead.NewBlock(title, 0), "Audio blocks");
         FixedFrameOverhead.Forget();
         Console.WriteLine("Hidden title, resting joystick and audio blocks PASS");
+        ParallaxRows();
+    }
+
+    // A row whose parallax an event moves is visited on every frame until that tween is over, and not for the rest of the level.
+    private static void ParallaxRows()
+    {
+        T Shell<T>() => (T)FormatterServices.GetUninitializedObject(typeof(T));
+        var rows = (HashSet<scrDecoration>)AccessTools.Field(typeof(DecorationRuntimeFastPathModule), "restless").GetValue(null);
+        var active = AccessTools.Field(typeof(Tween), "active");
+        var tween = Shell<DG.Tweening.Core.TweenerCore<Vector2, Vector2, DG.Tweening.Plugins.Options.VectorOptions>>();
+        var d = Shell<scrVisualDecoration>();
+        d.eventTweens = new Dictionary<TweenType, Tween> { [TweenType.Parallax] = tween };
+        active.SetValue(tween, true);
+        Check(!DecorationRuntimeFastPathModule.Shifting(d), "a row without a parallax event");
+        rows.Add(d);
+        int visits = 0;
+        for (int frame = 0; frame < 1000; frame++)
+        {
+            if (frame == 60) active.SetValue(tween, false);
+            if (DecorationRuntimeFastPathModule.Shifting(d)) visits++;
+        }
+        Check(visits == 60 && rows.Count == 0, $"a row moved by parallax for 60 frames is visited on {visits} of 1000");
+        rows.Add(d);
+        d.eventTweens.Clear();
+        Check(!DecorationRuntimeFastPathModule.Shifting(d) && rows.Count == 0, "a row whose tween is gone");
+        Console.WriteLine("Rows after a parallax event PASS");
     }
 
     // The quickest way through the motion blur reads one velocity per pixel, which is right only while no pixel moves by half its size.
