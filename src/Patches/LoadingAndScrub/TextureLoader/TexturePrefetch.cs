@@ -359,11 +359,11 @@ internal sealed class TexturePrefetch
     }
 
     // Uploads what is complete and hands out more memory. Never waits.
-    internal static void PumpFrame()
+    internal static void PumpFrame(bool stock = true)
     {
         var batch = current;
         if (batch == null) return;
-        if (!batch.Pump()) batch.LoadStock();
+        if (!batch.Pump() && stock) batch.LoadStock();
     }
 
     internal static void Stop()
