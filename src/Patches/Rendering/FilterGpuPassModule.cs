@@ -88,7 +88,6 @@ public sealed class FilterGpuPassModule : IPotatoModule
     private static bool Extra(MonoBehaviour __instance, RenderTexture sourceTexture, RenderTexture destTexture,
         ref float ___TimeX, ref Material ___SCMaterial)
     {
-        CustomFpsRenderModule.Effect(__instance);
         if (!Main.Settings.ExtraFilterLifetimeFix || !RenderGuard.Gameplay() || sourceTexture == null) return true;
         int divisor;
         float amount, a, b, c;

@@ -48,8 +48,9 @@ public sealed class PotatoSettings : UnityModManager.ModSettings
     public bool FastMoveTagLookup = true;
     public bool FilterReflectionAndBlitFix = true;
     public bool CacheFilterResets = true;
-    // Render counters follow EnableTelemetry. Per-camera callbacks are opt-in.
+    // Render counters follow EnableTelemetry.
     public bool RenderTelemetry = true;
+    // Does nothing. The test runner fastverify.py finds its place in the tests by this name.
     public bool TraceCameraPasses = false;
     public bool FilterPropertyIds = true;
     // Leaves out the pass of a filter at a value that changes nothing.
@@ -59,8 +60,6 @@ public sealed class PotatoSettings : UnityModManager.ModSettings
     public bool ExtraFilterLifetimeFix = true;
     // 1 = native. 0.75 and 0.5 reduce quality on camera Glow/Tilt intermediates.
     public float FilterResolutionScale = 1.0f;
-    // Requires evidence of a safe late boundary and equivalent camera inputs.
-    public bool SuppressDuplicateCameraPasses = false;
     public bool RenderCulling = true;
     // Off ties a depth to its text, masks and native images, so none of its images is batched.
     public bool InterleaveNativeImages = true;

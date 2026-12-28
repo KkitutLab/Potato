@@ -18,8 +18,6 @@ public static class PotatoStats
     public static long TextReuses, ColdSounds, EditorsReleased, BulkPicks, WarmMeshes, GcVetoes;
     public static long GuardFallbacks, GuardAttempts;
     public static double SoundPrepMs;
-    public static long CameraPreCulls, CameraPreRenders, CameraAutoPasses, CameraManualPasses, CameraPassesSuppressed;
-    public static long CameraSuppressionRejected, CameraFilterInvocations, CameraMatchingChains;
     public static float MedianMs { get; private set; }
 
     private static readonly float[] frames = new float[512];

@@ -61,8 +61,7 @@ static partial class Program
         Require(SkipScan(new string('0', 131072)) && !SkipScan(new string(' ', 65533) + "FreeRoam") &&
             !SkipScan(@"Free\u0052oam") && !SkipScan("F\0r\0"), "Renderer FreeRoam precheck");
         Require(PatchRegistry.HarmonyId == "com.potato.adofai" && settings.RenderCulling && settings.FilterPropertyIds &&
-            settings.ExtraFilterLifetimeFix && settings.RenderTelemetry && !settings.TraceCameraPasses &&
-            !settings.SuppressDuplicateCameraPasses && !settings.ExperimentalDeferGcInPlay &&
+            settings.ExtraFilterLifetimeFix && settings.RenderTelemetry && !settings.ExperimentalDeferGcInPlay &&
             !settings.EnableTelemetryOverlay && settings.FilterResolutionScale == 1, "Unexpected defaults");
         Require(settings.CacheFilterResets && settings.CachePropertyEnums && settings.GuardBrokenSprites &&
             settings.PoolChartKeys && settings.ReuseTextMeasurements && settings.FastMoveTagLookup &&
@@ -73,10 +72,10 @@ static partial class Program
         typeof(Potato.Main).GetProperty("Context").SetValue(null, ctx);
         var registry = ctx.Registry;
         AccessTools.Method(typeof(PatchRegistry), "RegisterAllModules").Invoke(registry, null);
-        Require(settings.VirtualTileMode == VirtualTileMode.On && registry.Modules[21] is VirtualTileModule &&
-            registry.Modules.Count == 22 && registry.Modules.Select(m => m.GetType()).Distinct().Count() == 22 &&
+        Require(settings.VirtualTileMode == VirtualTileMode.On && registry.Modules[20] is VirtualTileModule &&
+            registry.Modules.Count == 21 && registry.Modules.Select(m => m.GetType()).Distinct().Count() == 21 &&
             registry.Modules.Single(m => m is ClsAndScalingOptModule).Category == "Loading & Scrub" &&
-            registry.Modules.All(m => m.IsEnabled(settings)), "Expected 22 enabled modules");
+            registry.Modules.All(m => m.IsEnabled(settings)), "Expected 21 enabled modules");
         if (args.Contains("quartz"))
         {
             CheckQuartz(ctx, false);
@@ -107,7 +106,7 @@ static partial class Program
         Console.WriteLine("Defaults / On");
         int count = Verify(ctx);
         CheckEditorRelease();
-        settings.TraceCameraPasses = settings.SuppressDuplicateCameraPasses =
+        settings.TraceCameraPasses =
             settings.BulkEditorPicking = settings.PrewarmRecolorMeshes =
             settings.EnableTelemetryOverlay = settings.ExperimentalDeferGcInPlay = settings.DisableRewired = true;
         settings.FilterResolutionScale = 0.5f;
@@ -125,7 +124,7 @@ static partial class Program
         }
         settings.VirtualTileMode = VirtualTileMode.Off;
         Apply(ctx, false);
-        Require(registry.Applied.SequenceEqual(registry.Modules.Take(21)) && registry.Failures.Count == 0 &&
+        Require(registry.Applied.SequenceEqual(registry.Modules.Take(20)) && registry.Failures.Count == 0 &&
             !Harmony.GetAllPatchedMethods().Any(m => Harmony.GetPatchInfo(m).Prefixes
                 .Concat(Harmony.GetPatchInfo(m).Transpilers).Concat(Harmony.GetPatchInfo(m).Postfixes)
                 .Concat(Harmony.GetPatchInfo(m).Finalizers).Any(p => p.owner == PatchRegistry.HarmonyId &&
@@ -134,7 +133,7 @@ static partial class Program
             "Virtual hooks remain in Off mode");
         EditorOpen.Check(null, AccessTools.DeclaredMethod(typeof(scnEditor), "OpenLevelCo"));
         Off(registry);
-        Console.WriteLine("VirtualTileMode.Off bypass: 21/21 PASS");
+        Console.WriteLine("VirtualTileMode.Off bypass: 20/20 PASS");
         foreach (var field in typeof(PotatoSettings).GetFields().Where(f => f.FieldType == typeof(bool) && !f.IsStatic))
             field.SetValue(settings, false);
         settings.FastJsonAndDecode = settings.CachePropertyEnums = true;
@@ -187,7 +186,7 @@ static partial class Program
         VirtualFixture.RestingPatched();
         Check23Owners(false);
         LandingRetry.Check();
-        CheckRendering(ctx.Settings);
+        CheckRendering();
         var extension = new Harmony("potato.tests.custom-event");
         var parse = AccessTools.DeclaredMethod(typeof(RDUtils), "ParseEnum").MakeGenericMethod(typeof(LevelEventType));
         extension.Patch(parse, prefix: new HarmonyMethod(typeof(Program), nameof(CustomEvent)));
@@ -205,7 +204,7 @@ static partial class Program
         return first.Length;
     }
 
-    static void CheckRendering(PotatoSettings settings)
+    static void CheckRendering()
     {
         var filters = (Dictionary<Type, string[]>)AccessTools.Field(typeof(FilterGpuPassModule), "signatures").GetValue(null);
         int sites = 0;
@@ -216,8 +215,6 @@ static partial class Program
             var ids = code.Where(c => c.opcode == OpCodes.Ldsfld && c.operand is FieldInfo f &&
                 f.DeclaringType == typeof(ShaderPropertyIds)).Select(c => "_" + ((FieldInfo)c.operand).Name);
             Require(ids.SequenceEqual(pair.Value), $"Incorrect property IDs in {pair.Key}");
-            Require(Harmony.GetPatchInfo(method).Prefixes.Any(p => p.PatchMethod.DeclaringType == typeof(CustomFpsRenderModule))
-                == settings.TraceCameraPasses, "Camera trace toggle mismatch");
             sites += pair.Value.Length;
         }
         Require(filters.Count == 6 && sites == 19, "Unexpected filter coverage");

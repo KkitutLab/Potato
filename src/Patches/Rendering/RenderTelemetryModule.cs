@@ -1,7 +1,6 @@
 using System;
 using HarmonyLib;
 using Unity.Profiling;
-using static Potato.PotatoStats;
 
 namespace Potato;
 
@@ -107,11 +106,6 @@ public sealed class RenderTelemetryModule : IPotatoModule
         Text("Render: draws "); Read(draws); Text("   batches "); Read(batches);
         Text("   passes "); Read(passes); Text("   triangles "); Read(triangles);
         Text("   Main "); Read(cpu, true); Text(" ms   GPU "); Read(gpu, true); Text(" ms");
-        if (Main.Settings.TraceCameraPasses)
-        {
-            Text("\nCamera passes: auto "); Number(CameraAutoPasses); Text("   manual "); Number(CameraManualPasses);
-            Text("   matching chains "); Number(CameraMatchingChains); Text("   suppressed "); Number(CameraPassesSuppressed);
-        }
         // IMGUI requires an immutable string. Materialize only a changed label, at most four times a second.
         if (!label.AsSpan().SequenceEqual(buffer.AsSpan(0, used))) label = new string(buffer, 0, used);
         return label;

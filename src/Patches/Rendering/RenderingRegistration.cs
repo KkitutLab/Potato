@@ -15,7 +15,6 @@ public sealed partial class PatchRegistry
         Register(new FilterReflectionAndBlitFixModule());
         Register(new RenderTelemetryModule());
         Register(new FilterGpuPassModule());
-        Register(new CustomFpsRenderModule());
         Register(new FilterRenderOptModule());
         Register(new RenderCullingModule());
     }
@@ -30,7 +29,6 @@ internal static class RenderGuard
     private static bool compatible;
     private static LevelData checkedLevel;
     private static bool stockDrivers;
-    internal static bool CameraFeedback { get; private set; }
 
     internal static bool Active<T>() where T : IPotatoModule
     {
@@ -133,13 +131,9 @@ internal static class RenderGuard
     {
         checkedLevel = data;
         stockDrivers = false;
-        CameraFeedback = false;
         if (data.levelEvents == null || data.decorations == null) return;
         foreach (var ev in data.levelEvents)
-        {
             if (ev == null || ev.eventType == LevelEventType.AddComponent || ev.eventType == LevelEventType.CallMethod) return;
-            if (ev.eventType == LevelEventType.HallOfMirrors) CameraFeedback = true;
-        }
         foreach (var ev in data.decorations)
             if (ev == null || (ev.TryGet<string>("components", out var extra) && !string.IsNullOrEmpty(extra))) return;
         stockDrivers = true;

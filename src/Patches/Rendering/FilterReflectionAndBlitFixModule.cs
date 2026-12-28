@@ -303,7 +303,6 @@ public sealed class FilterReflectionAndBlitFixModule : IPotatoModule
 
     private static bool Glow(CameraFilterPack_Glow_Glow __instance, RenderTexture sourceTexture, RenderTexture destTexture, ref float ___TimeX)
     {
-        CustomFpsRenderModule.Effect(__instance);
         if (!ADOBase.isScnGame || ADOBase.isLevelEditor || __instance.SCShader == null) return true;
         Blit(__instance, sourceTexture, destTexture, glowMaterial(__instance), ref ___TimeX, Mathf.Max(1, __instance.FastFilter),
             __instance.Amount, __instance.Threshold, __instance.Intensity, __instance.Precision, true);
@@ -312,7 +311,6 @@ public sealed class FilterReflectionAndBlitFixModule : IPotatoModule
 
     private static bool Tilt(CameraFilterPack_Blur_Tilt_Shift __instance, RenderTexture sourceTexture, RenderTexture destTexture, ref float ___TimeX)
     {
-        CustomFpsRenderModule.Effect(__instance);
         if (!ADOBase.isScnGame || ADOBase.isLevelEditor || __instance.SCShader == null) return true;
         Blit(__instance, sourceTexture, destTexture, tiltMaterial(__instance), ref ___TimeX, __instance.FastFilter,
             __instance.Amount, __instance.Smooth, __instance.Size, __instance.Position, false);

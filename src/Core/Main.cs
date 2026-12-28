@@ -258,9 +258,6 @@ public static class Main
                 s.BulkEditorPicking = on;
             if (Toggle("Prewarm Recolor Meshes — Adds load time; skipped with custom geometry hooks.", out on, s.PrewarmRecolorMeshes))
                 s.PrewarmRecolorMeshes = on;
-            if (Toggle("Custom FPS Camera Trace / Dedupe — Checks only; may slow rendering.", out on,
-                stackalloc[] { s.TraceCameraPasses, s.SuppressDuplicateCameraPasses }))
-                s.TraceCameraPasses = s.SuppressDuplicateCameraPasses = on;
         }
         if (pendingChanges && (VirtualTileRuntime.Active || VirtualEditor.Busy)) GUILayout.Label("Patch changes will apply after leaving the level.");
         else if (pendingChanges && Playing) GUILayout.Label("Patch changes will apply when playback stops.");
