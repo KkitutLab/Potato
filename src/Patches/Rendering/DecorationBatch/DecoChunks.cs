@@ -1033,15 +1033,17 @@ internal static partial class DecoBatch
                 ref var s = ref owner.At(id);
                 ref var q = ref v.quads[id];
                 var tint = Tint(s);
-                var hit = images[offset].Alternate ? page.Rewrite(offset, q.B, q.C, q.D, q.A, tint)
-                    : page.Rewrite(offset, q.A, q.B, q.C, q.D, tint);
-                place = v.places[first + offset];
+                var hit = images[offset].Alternate ? page.Rewrite(offset, in q.B, in q.C, in q.D, in q.A, in tint)
+                    : page.Rewrite(offset, in q, in tint);
                 if (hit == Hit.Written)
                 {
+                    place = v.places[first + offset];
                     v.recordPtr[place] = page.Records[offset];
                     boxDirty = true;
                     if (HasLinearBlend) moved = true;
+                    return hit;
                 }
+                place = 0;
                 return hit;
             }
 

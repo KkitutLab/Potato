@@ -253,6 +253,10 @@ internal static partial class DecoBatch
 
         // Runs on worker threads, one member per call. Shares no state between members, so the caller
         // reports the edit. A new depth would move the page bounds and is left to Write.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal Hit Rewrite(int offset, in Quad q, in Color tint) => Rewrite(offset, in q.A, in q.B, in q.C, in q.D, in tint);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal Hit Rewrite(int offset, in Vector3 a, in Vector3 b, in Vector3 c, in Vector3 d, in Color tint)
         {
             ref var r = ref Records[offset];

@@ -15,6 +15,7 @@ internal sealed unsafe class EventRowReader
     private static readonly object yes = true, no = false;
     private static readonly object[] integers = Integers();
     private static readonly byte[][] common = { Bytes("floor"), Bytes("eventType"), Bytes("active"), Bytes("visible"), Bytes("locked"), Bytes("failHitbox") };
+    private static readonly byte[] enabledBytes = Bytes("Enabled");
     private static readonly double[] powers = { 1, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15 };
 
     private sealed class Slot
@@ -146,24 +147,39 @@ internal sealed unsafe class EventRowReader
             if (at == end || *at++ != ':') return null;
             Space();
             if (at == end) return null;
+            // "floor" and "eventType" lead every row and are never in slots.
+            int klen = key.Length;
+            if (klen == 5 && key[0] == 'f' && key.SequenceEqual(common[0]))
+            {
+                if (!Number(out _, out floor, out bool whole) || !whole) return null;
+                continue;
+            }
+            if (klen == 9 && key[0] == 'e' && key.SequenceEqual(common[1]))
+            {
+                if (!Text(out var name) || !name.SequenceEqual(plan.Name)) return null;
+                typed = true;
+                continue;
+            }
             // Rows normally keep the order of the game's own table.
             int slot = -1;
+            byte k0 = klen != 0 ? key[0] : (byte)0;
             for (int i = 0; i < slots.Length; i++)
             {
                 int j = next + i;
                 if (j >= slots.Length) j -= slots.Length;
-                if (!key.SequenceEqual(slots[j].Name)) continue;
+                var nm = slots[j].Name;
+                if (nm.Length != klen || klen != 0 && nm[0] != k0 || !key.SequenceEqual(nm)) continue;
                 slot = j;
                 next = j + 1;
                 break;
             }
-            int field = 0;
+            int field = 2;
             if (slot < 0 || slots[slot].Flag)
-                while (field < common.Length && !key.SequenceEqual(common[field])) field++;
+                while (field < common.Length && (common[field].Length != klen || !key.SequenceEqual(common[field]))) field++;
             if (slot >= 0)
             {
                 byte* value = at;
-                if (!Value(slots[slot], out slots[slot].Value)) return null;
+                if (!Value(slots[slot], plan.Tag, out slots[slot].Value)) return null;
                 slots[slot].Row = number;
                 if (!slots[slot].Flag) continue;
                 // MoveDecorations has a property with the same name as the row's own switch.
@@ -247,7 +263,7 @@ internal sealed unsafe class EventRowReader
         return result;
     }
 
-    private bool Value(Slot slot, out object value)
+    private bool Value(Slot slot, Slot tagSlot, out object value)
     {
         value = null;
         float a, b;
@@ -257,8 +273,11 @@ internal sealed unsafe class EventRowReader
         {
             case PropertyType.Enum:
                 if (!Text(out var name)) return false;
-                foreach (var seen in slot.Seen)
-                    if (name.SequenceEqual(seen.Text)) { value = seen.Value; return true; }
+                for (int i = 0, sc = slot.Seen.Count; i < sc; i++)
+                {
+                    var seen = slot.Seen[i];
+                    if (seen.Text.Length == name.Length && name.SequenceEqual(seen.Text)) { value = seen.Value; return true; }
+                }
                 try { value = Enum.Parse(slot.Enum, Encoding.UTF8.GetString(name)); }
                 catch (Exception) { return false; }
                 if (slot.Seen.Count < 64) slot.Seen.Add((name.ToArray(), value));
@@ -279,7 +298,7 @@ internal sealed unsafe class EventRowReader
                 return true;
             case PropertyType.Int: case PropertyType.Rating:
                 if (!Number(out _, out n, out whole) || !whole) return false;
-                value = (uint)(n + 360) < integers.Length ? integers[n + 360] : n;
+                if (!outline) value = (uint)(n + 360) < integers.Length ? integers[n + 360] : n;
                 return true;
             case PropertyType.Vector2:
                 if (*at != '[')
@@ -302,29 +321,50 @@ internal sealed unsafe class EventRowReader
                 Space();
                 if (at == end || *at++ != ']') return false;
                 object relative = null;
-                foreach (var seen in slot.Seen)
-                    if (side.SequenceEqual(seen.Text)) { relative = seen.Value; break; }
+                for (int i = 0, sc = slot.Seen.Count; i < sc; i++)
+                {
+                    var seen = slot.Seen[i];
+                    if (seen.Text.Length == side.Length && side.SequenceEqual(seen.Text)) { relative = seen.Value; break; }
+                }
                 if (relative == null)
                 {
                     try { relative = Enum.Parse(typeof(TileRelativeTo), Encoding.UTF8.GetString(side)); }
                     catch (Exception) { return false; }
                     slot.Seen.Add((side.ToArray(), relative));
                 }
-                value = new Tuple<int, TileRelativeTo>(n, (TileRelativeTo)relative);
+                if (!outline) value = new Tuple<int, TileRelativeTo>(n, (TileRelativeTo)relative);
                 return true;
             case PropertyType.String: case PropertyType.LongString: case PropertyType.Color: case PropertyType.File:
                 if (!Text(out var text) || slot.Key == "components" && text.Length != 0) return false;
-                // Most rows repeat the text of the row before.
-                if (slot.Seen.Count != 0 && text.SequenceEqual(slot.Seen[0].Text)) { value = slot.Seen[0].Value; return true; }
+                if (outline && slot != tagSlot) return true;
+                if (text.Length == 0) { value = ""; return true; }
+                // Most rows repeat or alternate between two recent strings.
+                int seenCount = slot.Seen.Count;
+                if (seenCount != 0)
+                {
+                    var s0 = slot.Seen[0];
+                    if (s0.Text.Length == text.Length && text.SequenceEqual(s0.Text)) { value = s0.Value; return true; }
+                    if (seenCount > 1)
+                    {
+                        var s1 = slot.Seen[1];
+                        if (s1.Text.Length == text.Length && text.SequenceEqual(s1.Text))
+                        {
+                            slot.Seen[1] = s0; slot.Seen[0] = s1;
+                            value = s1.Value; return true;
+                        }
+                    }
+                }
                 value = Encoding.UTF8.GetString(text);
-                if (slot.Seen.Count == 0) slot.Seen.Add(default);
-                slot.Seen[0] = (text.ToArray(), value);
+                var entry = (text.ToArray(), value);
+                if (seenCount == 0) slot.Seen.Add(entry);
+                else if (seenCount == 1) { slot.Seen.Add(slot.Seen[0]); slot.Seen[0] = entry; }
+                else { slot.Seen[1] = slot.Seen[0]; slot.Seen[0] = entry; }
                 return true;
             default: return false;
         }
     }
 
-    private static bool Enabled(ReadOnlySpan<byte> text) => text.Length == 7 && Encoding.UTF8.GetString(text) == "Enabled";
+    private static bool Enabled(ReadOnlySpan<byte> text) => text.Length == 7 && text.SequenceEqual(enabledBytes);
     private static bool White(byte c) => c is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n';
     private static bool Ends(byte c) => White(c) || c is (byte)',' or (byte)']' or (byte)'}';
 

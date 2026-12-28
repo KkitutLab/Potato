@@ -7,6 +7,7 @@ namespace Potato;
 internal static class ListFields<T>
 {
     internal static readonly AccessTools.FieldRef<List<T>, int> Version = Bind<int>("_version");
+    internal static readonly AccessTools.FieldRef<List<T>, T[]> Items = Bind<T[]>("_items");
 
     internal static AccessTools.FieldRef<List<T>, F> Bind<F>(string name)
     {
