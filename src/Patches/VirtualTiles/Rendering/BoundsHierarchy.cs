@@ -2,6 +2,7 @@ using System;
 using System.Threading.Tasks;
 using ADOFAI;
 using UnityEngine;
+using static Potato.Scalar;
 
 namespace Potato;
 
@@ -170,7 +171,7 @@ internal sealed class FrustumCull
             double d = (double)p.x * (p.x < 0 ? min.x : max.x) +
                        (double)p.y * (p.y < 0 ? min.y : max.y) +
                        (double)p.z * (p.z < 0 ? min.z : max.z) + p.w;
-            if (d < -1e-5 * (1 + Math.Abs(p.w))) return true;
+            if (d < -1e-5 * (1 + Abs(p.w))) return true;
         }
         return false;
     }
@@ -196,7 +197,7 @@ internal sealed class FrustumCull
             ref var p = ref planes[i];
             px[i] = p.x;
             py[i] = p.y;
-            pw[i] = p.w + ((double)Math.Abs(p.x) + Math.Abs(p.y) + Math.Abs(p.z)) * reach + 1e-5 * (1 + Math.Abs(p.w));
+            pw[i] = p.w + ((double)Abs(p.x) + Abs(p.y) + Abs(p.z)) * reach + 1e-5 * (1 + Abs(p.w));
         }
         int n = 0;
         for (int id = first; id < end; id++)
@@ -218,7 +219,7 @@ internal sealed class FrustumCull
         var e = box.extents;
         if (!tested && Outside(c - e, c + e)) return false;
         float w = vp.m30 * c.x + vp.m31 * c.y + vp.m32 * c.z + vp.m33;
-        float dw = Math.Abs(vp.m30) * e.x + Math.Abs(vp.m31) * e.y + Math.Abs(vp.m32) * e.z;
+        float dw = Abs(vp.m30) * e.x + Abs(vp.m31) * e.y + Abs(vp.m32) * e.z;
         if (!(w > dw))
         {
             rect = new Rect(0, 0, 1, 1);
@@ -226,11 +227,11 @@ internal sealed class FrustumCull
         }
         float near = .5f / (w - dw), far = .5f / (w + dw);
         var center = vp.MultiplyPoint3x4(c);
-        float dx = Math.Abs(vp.m00) * e.x + Math.Abs(vp.m01) * e.y + Math.Abs(vp.m02) * e.z;
-        float dy = Math.Abs(vp.m10) * e.x + Math.Abs(vp.m11) * e.y + Math.Abs(vp.m12) * e.z;
+        float dx = Abs(vp.m00) * e.x + Abs(vp.m01) * e.y + Abs(vp.m02) * e.z;
+        float dy = Abs(vp.m10) * e.x + Abs(vp.m11) * e.y + Abs(vp.m12) * e.z;
         // Outward rounding keeps points and subpixel spans visible when both edges round to one float.
         // Account for cancellation between world coordinates and camera translation.
-        float pad = 1.2e-7f + 4.8e-7f * near * (Math.Abs(vp.m03) + Math.Abs(vp.m13));
+        float pad = 1.2e-7f + 4.8e-7f * near * (Abs(vp.m03) + Abs(vp.m13));
         float left = Math.Max(0, .5f + (center.x - dx) * (center.x < dx ? near : far) - pad);
         float right = Math.Min(1, .5f + (center.x + dx) * (center.x > -dx ? near : far) + pad);
         float bottom = Math.Max(0, .5f + (center.y - dy) * (center.y < dy ? near : far) - pad);

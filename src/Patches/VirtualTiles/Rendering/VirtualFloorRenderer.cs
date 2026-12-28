@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using ADOFAI;
 using UnityEngine;
+using static Potato.Scalar;
 using State = Potato.VirtualDrawBuffers.State;
 using Template = Potato.FloorTemplateCache.Template;
 
@@ -898,10 +899,28 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
         return sprite;
     }
 
+    // An old chart turns a finished sprite instead of building a mesh, and its icon turns along.
+    // Swirls make up for that, and so do hold arrows on long tiles.
+    internal static float SpriteTurn(FloorIcon icon, float angle, double entry, double exit, bool wide)
+    {
+        if (icon == FloorIcon.Swirl) return angle;
+        if (icon is FloorIcon.HoldArrowShort or FloorIcon.HoldArrowLong) return wide ? angle : angle + Mathf.PI;
+        double start = scrMisc.mod((float)(exit - entry), 6.2831854820251465) <= 3.1415927410125732 ? entry : exit;
+        return (float)(start + (wide ? Math.PI / 2 : -Math.PI / 2));
+    }
+
+    // Whether a tile with a checkpoint shows it instead of its other icon: from the moment play lands on it. A level that
+    // starts from a checkpoint also shows the earlier ones, but the editor leaves the tiles up to its start alone.
+    internal static bool Reached(int id, bool passed, int start, bool editing) => passed && (!editing || id > start);
+
     private void Icon(in FloorSample f, in TilePose p, float time, ref State s)
     {
         Sprite icon = null, outline = null;
-        switch (p.Icon)
+        var kind = p.Icon;
+        if (editor == null && f.Checkpoint && kind != FloorIcon.Portal && !GCS.speedTrialMode && !GCS.practiceMode &&
+            GCS.hitMarginLimit != HitMarginLimit.PurePerfectOnly &&
+            Reached(f.Id, p.GraySpeed, ADOBase.controller.playerOne.marginTracker.startSeqID, ADOBase.isLevelEditor)) kind = FloorIcon.Checkpoint;
+        switch (kind)
         {
             case FloorIcon.Portal: icon = gc.sprPortal; break;
             case FloorIcon.Swirl:
@@ -934,10 +953,10 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
             case FloorIcon.DoubleRabbit: case FloorIcon.AnimatedDoubleRabbit:
             case FloorIcon.Snail: case FloorIcon.AnimatedSnail:
             case FloorIcon.DoubleSnail: case FloorIcon.AnimatedDoubleSnail:
-                bool rabbit = p.Icon is FloorIcon.Rabbit or FloorIcon.DoubleRabbit or FloorIcon.AnimatedRabbit or FloorIcon.AnimatedDoubleRabbit;
-                bool twice = p.Icon is FloorIcon.DoubleRabbit or FloorIcon.AnimatedDoubleRabbit or FloorIcon.DoubleSnail or FloorIcon.AnimatedDoubleSnail;
+                bool rabbit = kind is FloorIcon.Rabbit or FloorIcon.DoubleRabbit or FloorIcon.AnimatedRabbit or FloorIcon.AnimatedDoubleRabbit;
+                bool twice = kind is FloorIcon.DoubleRabbit or FloorIcon.AnimatedDoubleRabbit or FloorIcon.DoubleSnail or FloorIcon.AnimatedDoubleSnail;
                 var frames = rabbit ? gc.rabbitSpritesArr : gc.snailSpritesArr;
-                if (editor == null && (animateSpeed || p.Icon >= FloorIcon.AnimatedSnail) && frames != null && frames.Length >= (twice ? 10 : 5))
+                if (editor == null && (animateSpeed || kind >= FloorIcon.AnimatedSnail) && frames != null && frames.Length >= (twice ? 10 : 5))
                 {
                     if (!p.GraySpeed) canReplay = false;
                     float beat = 60f / (bpm * f.Speed);
@@ -962,8 +981,9 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
                 }
                 break;
         }
-        bool swirl = p.Icon == FloorIcon.Swirl;
-        if (p.IconAngle == 0 && (swirl || p.Icon is FloorIcon.HoldArrowShort or FloorIcon.HoldArrowLong))
+        bool swirl = kind == FloorIcon.Swirl;
+        if (kind != p.Icon) s.Flipped = false;
+        if (p.IconAngle == 0 && (swirl || kind is FloorIcon.HoldArrowShort or FloorIcon.HoldArrowLong))
         {
             float arc = (float)scrMisc.GetAngleMoved((float)f.EntryAngle, (float)f.ExitAngle, !f.CCW);
             if (swirl && Math.Abs(arc) <= 1e-6f && !f.MidSpin) arc = Mathf.PI * 2;
@@ -975,6 +995,7 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
             float angle = -(float)f.EntryAngle + Mathf.PI / 2 - (swirl ? arc / 2 : arc) * (f.CCW ? -1 : 1);
             s.Angle = -(swirl ? angle - Mathf.PI / 2 : angle);
         }
+        if (store.LegacyPath != null) s.Angle = SpriteTurn(kind, s.Angle, f.EntryAngle, f.ExitAngle, ADOBase.controller.tileShape == TileShape.Long);
         if (p.IconId >= 0) icon = VirtualTileRuntime.Sprite(p.IconId);
         if (p.OutlineId >= 0) outline = VirtualTileRuntime.Sprite(p.OutlineId);
         if (!p.Outline) outline = null;

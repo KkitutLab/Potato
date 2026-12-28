@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
-using ADOFAI;
 using UnityEngine;
 
 namespace Potato;
@@ -175,7 +174,9 @@ internal sealed partial class VirtualFloorStore
         f.Speed = speed[id];
         f.CCW = (bits & Ccw) != 0;
         f.MidSpin = (bits & Mid) != 0;
-        f.CheckpointOffset = (bits & Hit) != 0 && checkpointIndex.TryGetValue(id, out int index) ? checkpoints[index].Offset : 0;
+        int index = 0;
+        f.Checkpoint = (bits & Hit) != 0 && checkpointIndex.TryGetValue(id, out index);
+        f.CheckpointOffset = f.Checkpoint ? checkpoints[index].Offset : 0;
     }
 
     // Writes every field that differs between floors of fixed leaves, so a caller can reuse one pose.
@@ -199,7 +200,7 @@ internal sealed partial class VirtualFloorStore
         pose.Color = pose.TopGlow = pose.BottomGlow = color;
         pose.Shadow = paint.Shadow;
         pose.IconColor = Color.white;
-        pose.TextureId = paint.Texture;
+        pose.TextureId = Skin(paint);
         pose.TextureScale = paint.TextureScale;
         pose.Style = paint.Style;
         pose.Outline = paint.Outline;

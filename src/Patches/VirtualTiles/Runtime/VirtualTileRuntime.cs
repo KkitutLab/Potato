@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using ADOFAI;
-using HarmonyLib;
 using UnityEngine;
 
 namespace Potato;
@@ -22,13 +21,9 @@ internal static class VirtualTileRuntime
     internal static int StartId
     {
         get => startId;
-        set { if (startId != value) Touch(0, int.MaxValue); startId = value; }
+        set { if (startId != value) HitRevision++; startId = value; }
     }
     internal static int HitRevision { get; private set; }
-    // Every change after HitSince lies in [HitFirst, HitLast]. A page synced before HitSince needs a full rescan.
-    internal static int HitSince { get; private set; }
-    internal static int HitFirst { get; private set; } = int.MaxValue;
-    internal static int HitLast { get; private set; } = -1;
     internal static bool Ready { get; private set; }
     internal static EditorSession Borrower { get; private set; }
     internal static bool HasAttempt => history != null || renderer != null || Events != null;
@@ -55,13 +50,6 @@ internal static class VirtualTileRuntime
     private static int visibleCount, pendingCount;
     private static bool collecting;
     internal static double TimeNow => Store.VisualTime(ADOBase.conductor.songposition_minusi, ADOBase.conductor.hasSongStarted);
-
-    private static void Touch(int first, int last)
-    {
-        HitRevision++;
-        HitFirst = Math.Min(HitFirst, first);
-        HitLast = Math.Max(HitLast, last);
-    }
 
     // Park a binding during the synchronous swap. Its document, pool and attempt stay intact until commit.
     internal static Action Park()
@@ -129,7 +117,7 @@ internal static class VirtualTileRuntime
 
     internal static void PrepareAttempt(int start)
     {
-        Touch(0, int.MaxValue);
+        HitRevision++;
         Rebind();
         history = new byte[Store.Count];
         renderer = new VirtualFloorRenderer(Store, ++generation);
@@ -306,7 +294,7 @@ internal static class VirtualTileRuntime
     internal static void ResetAttempt()
     {
         if (!Active || Borrower != null) return;
-        Touch(0, int.MaxValue);
+        HitRevision++;
         Array.Clear(history, 0, history.Length);
         partial.Clear();
         visibleCount = 0;
@@ -405,9 +393,6 @@ internal static class VirtualTileRuntime
         try
         {
             renderer.Draw(camera, TimeNow, now, pass++);
-            HitSince = HitRevision;
-            HitFirst = int.MaxValue;
-            HitLast = -1;
         }
         catch (Exception ex) { Abort(ex); return; }
         finally { collecting = false; }
@@ -433,7 +418,7 @@ internal static class VirtualTileRuntime
     internal static void Land(int start, int end, HitMargin grade)
     {
         VirtualGameplayStep.FillRun(history.AsSpan(start + 1, end - start), (byte)(128 | (int)grade));
-        Touch(start + 1, end);
+        HitRevision++;
         // Evicting a crossed resident must not overwrite the new history with its pre-hit state.
         if (end - start < Pool.Residents.Count)
         {
@@ -450,7 +435,7 @@ internal static class VirtualTileRuntime
         if (Borrower != null && !Ready) return;
         int id = floor.seqID;
         byte hit = (byte)((floor.hasLit ? 128 : 0) | (int)floor.grade);
-        if (history[id] != hit) Touch(id, id);
+        if (history[id] != hit) HitRevision++;
         history[id] = hit;
         if (floor.tapsNeeded > 1 || floor.holdLength >= 0)
             partial[id] = (floor.tapsSoFar, floor.holdCompletion, floor.holdCompletionEased);

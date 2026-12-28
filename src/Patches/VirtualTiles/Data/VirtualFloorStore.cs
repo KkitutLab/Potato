@@ -50,12 +50,11 @@ internal sealed partial class VirtualFloorStore : IDisposable
     internal IReadOnlyList<VirtualHoldSoundRecord> HoldSounds => holdSounds;
     internal IReadOnlyList<VirtualHoldRecord> Holds => holds;
     internal IReadOnlyList<VirtualRegionRecord> Regions => regions;
-    internal IReadOnlyList<VirtualCheckpointRecord> Checkpoints => checkpoints;
-    internal VirtualAudioScheduleSummary AudioSummary => new() { Sounds = sounds.Count, HoldSounds = holdSounds.Count,
-        Holds = holds.Count, Regions = regions.Count };
     internal int Count { get; private set; }
     internal float[] Angles => angles;
     internal string LegacyPath;
+    // The sprite tiles of old charts ignore the track texture.
+    private int Skin(in Paint p) => LegacyPath == null ? p.Texture : -1;
     internal float HighestBPM { get; private set; }
     internal float HighestEffectBPM { get; private set; }
     internal int MaxPlanets { get; private set; }
@@ -536,7 +535,7 @@ internal sealed partial class VirtualFloorStore : IDisposable
                 int offset = e.TryGet<int>("tileOffset", out var t) ? Math.Min(Count - 2 - i, Math.Max(-i, t)) : 0;
                 flags[i] |= Hit;
                 checkpointIndex[i] = checkpoints.Count;
-                checkpoints.Add(new VirtualCheckpointRecord { Id = i, Offset = offset, ScrubFourBack = e.GetBool("scrubFourBack") });
+                checkpoints.Add(new VirtualCheckpointRecord { Offset = offset, ScrubFourBack = e.GetBool("scrubFourBack") });
                 break;
             case E.AnimateTrack: case E.ChangeTrack: case E.ColorTrack:
                 TrackChange(e, ref carry, ref a);
@@ -816,26 +815,25 @@ internal sealed partial class VirtualFloorStore : IDisposable
         if ((uint)id >= Count) throw new ArgumentOutOfRangeException(nameof(id));
         ref readonly var a = ref StyleAt(id);
         uint bits = flags[id];
-        f = new FloorSample
-        {
-            Id = id, Prev = Math.Max(0, id - 1), Next = id + 1 == Count ? -1 : id + 1,
-            NumPlanets = (bits & Three) == 0 ? 2 : 3, TapsNeeded = (bits & HasTaps) == 0 ? 1 : taps[id],
-            HoldLength = -1, Region = -1, AngleCorrection = -1, Speed = speed[id], RadiusScale = a.Radius,
-            MarginScale = a.Margin, LengthMult = a.Length, WidthMult = a.Width, EntryAngle = entryAngle[id],
-            ExitAngle = exitAngle[id], AngleLength = angleLength[id], EntryTime = entryTime[id],
-            EntryTimePitchAdj = entryTime[id] / songPitch, EntryBeat = entryBeat[id], Direction = id == 0 ? -999f : angles[id - 1],
-            LegacyDirection = id > 0 && LegacyPath != null ? LegacyPath[id - 1] : 'S', RotateCamera = 0, StartRot = default, Unstable = false, Arguments = null,
-            StartPos = new Vector3(x[id], y[id]), StartScale = new Vector3(a.Scale, a.Scale),
-            OffsetPos = new Vector3(offsetX[id], offsetY[id]), PlanetEase = a.Ease, EaseParts = a.Parts, EaseBehavior = a.Behavior,
-            CCW = (bits & Ccw) != 0, MidSpin = (bits & Mid) != 0, Swirl = (bits & Swirl) != 0,
-            Turnaround = (bits & Turn) != 0, Auto = (bits & Auto) != 0, ShouldBeAutoPlayed = (bits & ShouldAuto) != 0,
-            Safe = (bits & Safe) != 0, Landable = true, Stick = (bits & Stick) != 0, IsPortal = (bits & End) != 0,
-            Destination = (bits & End) != 0 ? Portal.EndOfLevel : default, FreeRoam = (bits & Free) != 0,
-            HideJudgment = (bits & HideJudgment) != 0, HideIcon = (bits & HideIcon) != 0,
-            ShowStatus = (bits & (Auto | Status)) == (Auto | Status), ConditionalChange = (bits & Conditional) != 0,
-            HasHitEffects = (bits & Hit) != 0, FreeOnBeat = HitSound.None, FreeOffBeat = HitSound.None,
-            MoveCamAtEnd = true, EndEase = Ease.InOutSine
-        };
+        // An object initializer would fill a copy first and clear that copy on every call.
+        f = default;
+        f.Id = id; f.Prev = Math.Max(0, id - 1); f.Next = id + 1 == Count ? -1 : id + 1;
+        f.NumPlanets = (bits & Three) == 0 ? 2 : 3; f.TapsNeeded = (bits & HasTaps) == 0 ? 1 : taps[id];
+        f.HoldLength = -1; f.Region = -1; f.AngleCorrection = -1; f.Speed = speed[id]; f.RadiusScale = a.Radius;
+        f.MarginScale = a.Margin; f.LengthMult = a.Length; f.WidthMult = a.Width; f.EntryAngle = entryAngle[id];
+        f.ExitAngle = exitAngle[id]; f.AngleLength = angleLength[id]; f.EntryTime = entryTime[id];
+        f.EntryTimePitchAdj = entryTime[id] / songPitch; f.EntryBeat = entryBeat[id]; f.Direction = id == 0 ? -999f : angles[id - 1];
+        f.LegacyDirection = id > 0 && LegacyPath != null ? LegacyPath[id - 1] : 'S';
+        f.StartPos.x = x[id]; f.StartPos.y = y[id]; f.StartScale.x = f.StartScale.y = a.Scale;
+        f.OffsetPos.x = offsetX[id]; f.OffsetPos.y = offsetY[id]; f.PlanetEase = a.Ease; f.EaseParts = a.Parts; f.EaseBehavior = a.Behavior;
+        f.CCW = (bits & Ccw) != 0; f.MidSpin = (bits & Mid) != 0; f.Swirl = (bits & Swirl) != 0;
+        f.Turnaround = (bits & Turn) != 0; f.Auto = (bits & Auto) != 0; f.ShouldBeAutoPlayed = (bits & ShouldAuto) != 0;
+        f.Safe = (bits & Safe) != 0; f.Landable = true; f.Stick = (bits & Stick) != 0; f.IsPortal = (bits & End) != 0;
+        f.Destination = (bits & End) != 0 ? Portal.EndOfLevel : default; f.FreeRoam = (bits & Free) != 0;
+        f.HideJudgment = (bits & HideJudgment) != 0; f.HideIcon = (bits & HideIcon) != 0;
+        f.ShowStatus = (bits & (Auto | Status)) == (Auto | Status); f.ConditionalChange = (bits & Conditional) != 0;
+        f.HasHitEffects = (bits & Hit) != 0; f.FreeOnBeat = HitSound.None; f.FreeOffBeat = HitSound.None;
+        f.MoveCamAtEnd = true; f.EndEase = Ease.InOutSine;
         if ((bits & HasHold) != 0)
         {
             var h = holds[holdIndex[id]];

@@ -128,12 +128,12 @@ internal static unsafe class BlockCodec
         return pairs;
     }
 
-    private static int Wide(int value, int bits) => value << 8 - bits | value >> 2 * bits - 8;
+    internal static int Wide(int value, int bits) => value << 8 - bits | value >> 2 * bits - 8;
 
     // The sides are multiples of 4. step is the pixel size, 3 or 4. Rows [first, last) of blocks.
     internal static void Encode(IntPtr pixels, int width, int step, IntPtr blocks, int first, int last)
     {
-        uint* block = stackalloc uint[16];
+        uint* block = stackalloc uint[16], ends = stackalloc uint[6];
         int stride = width * step;
         for (int y = first; y < last; y++)
         {
@@ -166,27 +166,47 @@ internal static unsafe class BlockCodec
                         byte* p = from + (i >> 2) * stride + (i & 3) * 3;
                         block[i] = p[0] | (uint)p[1] << 8 | (uint)p[2] << 16 | 0xff000000;
                     }
-                to[0] = Alpha((byte*)block);
-                to[1] = Color((byte*)block);
+                Measure((ulong*)block, 0, ends);
+                Measure((ulong*)block, 8, ends + 3);
+                to[0] = Alpha((byte*)block, (int)(ends[3] >> 16), (int)(ends[4] >> 16));
+                to[1] = Color((byte*)block, ends);
             }
         }
     }
 
-    private static ulong Solid(uint color)
+    internal static ulong Solid(uint color)
     {
         int r = five[(byte)color], g = six[(byte)(color >> 8)], b = five[(byte)(color >> 16)];
         uint first = (uint)(r >> 8 << 11 | g >> 8 << 5 | b >> 8), second = (uint)((r & 255) << 11 | (g & 255) << 5 | b & 255);
         return first | second << 16 | 0xaaaaaaaa00000000;
     }
 
-    private static ulong Alpha(byte* p)
+    // The lowest, the highest and the sum of red and blue, or with a shift of 8 of green and alpha, each in 16 bits.
+    // Works on four values at once, so it has no branch that the processor can mispredict.
+    private static void Measure(ulong* block, int shift, uint* to)
     {
-        int min = 255, max = 0;
-        for (int i = 3; i < 64; i += 4)
+        const ulong bytes = 0x00ff00ff00ff00ff, high = 0x8000800080008000;
+        ulong min = bytes, max = 0, sum = 0;
+        for (ulong* end = block + 8; block < end; block += 2)
         {
-            if (p[i] < min) min = p[i];
-            if (p[i] > max) max = p[i];
+            ulong a = block[0] >> shift & bytes, b = block[1] >> shift & bytes;
+            sum += a + b;
+            // The high bit of a lane tells whether the first value is at least the second.
+            ulong t = (a | high) - b & high, swap = (a ^ b) & (t >> 7) - (t >> 15);
+            a ^= swap;
+            b ^= swap;
+            t = (min | high) - a & high;
+            min ^= (min ^ a) & (t >> 7) - (t >> 15);
+            t = (b | high) - max & high;
+            max ^= (max ^ b) & (t >> 7) - (t >> 15);
         }
+        to[0] = Math.Min((uint)min & 0xffff, (uint)(min >> 32) & 0xffff) | Math.Min((uint)min >> 16, (uint)(min >> 48)) << 16;
+        to[1] = Math.Max((uint)max & 0xffff, (uint)(max >> 32) & 0xffff) | Math.Max((uint)max >> 16, (uint)(max >> 48)) << 16;
+        to[2] = (uint)sum + (uint)(sum >> 32);
+    }
+
+    private static ulong Alpha(byte* p, int min, int max)
+    {
         ulong bits = (ulong)(uint)(max | min << 8);
         if (min == max) return bits;
         int span = max - min;
@@ -195,30 +215,46 @@ internal static unsafe class BlockCodec
         {
             int k = (int)((max - p[i * 4 + 3]) * scale + .5f);
             // The ends are steps 0 and 1, those between them 2 to 7.
-            bits |= (ulong)(uint)(k == 0 ? 0 : k == 7 ? 1 : k + 1) << 16 + i * 3;
+            bits |= (ulong)(0x3f58d0u >> k * 3 & 7) << 16 + i * 3;
         }
         return bits;
     }
 
-    private static ulong Color(byte* p)
+    internal static ulong Color(byte* p)
     {
-        int r = 0, g = 0, b = 0, r0 = 255, g0 = 255, b0 = 255, r1 = 0, g1 = 0, b1 = 0, count = 0;
+        // For callers that have not measured the block.
+        uint* ends = stackalloc uint[6];
+        Measure((ulong*)p, 0, ends);
+        Measure((ulong*)p, 8, ends + 3);
+        return Color(p, ends);
+    }
+
+    private static ulong Color(byte* p, uint* ends)
+    {
+        int r = (int)(ends[2] & 0xffff), g = (int)(ends[5] & 0xffff), b = (int)(ends[2] >> 16), count = 16;
+        int r0 = (int)(ends[0] & 0xffff), g0 = (int)(ends[3] & 0xffff), b0 = (int)(ends[0] >> 16);
+        int r1 = (int)(ends[1] & 0xffff), g1 = (int)(ends[4] & 0xffff), b1 = (int)(ends[1] >> 16);
         byte* end = p + 64;
-        for (byte* q = p; q < end; q += 4)
+        bool hidden = ends[3] >> 16 == 0;
+        if (hidden)
         {
-            // The color of a transparent pixel only shows where filtering mixes it with a neighbour.
-            if (q[3] == 0) continue;
-            int x = q[0], y = q[1], z = q[2];
-            count++;
-            r += x; g += y; b += z;
-            if (x < r0) r0 = x;
-            if (x > r1) r1 = x;
-            if (y < g0) g0 = y;
-            if (y > g1) g1 = y;
-            if (z < b0) b0 = z;
-            if (z > b1) b1 = z;
+            r = g = b = r1 = g1 = b1 = count = 0;
+            r0 = g0 = b0 = 255;
+            for (byte* q = p; q < end; q += 4)
+            {
+                // The color of a transparent pixel only shows where filtering mixes it with a neighbour.
+                if (q[3] == 0) continue;
+                int x = q[0], y = q[1], z = q[2];
+                count++;
+                r += x; g += y; b += z;
+                if (x < r0) r0 = x;
+                if (x > r1) r1 = x;
+                if (y < g0) g0 = y;
+                if (y > g1) g1 = y;
+                if (z < b0) b0 = z;
+                if (z > b1) b1 = z;
+            }
         }
-        bool hidden = count != 16;
         if (hidden && (count == 0 || r1 - r0 + g1 - g0 + b1 - b0 == 0))
         {
             // One visible color: the other end is free for the transparent pixels.
@@ -238,21 +274,44 @@ internal static unsafe class BlockCodec
         if (r1 - r0 + g1 - g0 + b1 - b0 == 0) return Solid((uint)(r0 | g0 << 8 | b0 << 16));
         int widest = r1 - r0 >= g1 - g0 ? r1 - r0 >= b1 - b0 ? 0 : 2 : g1 - g0 >= b1 - b0 ? 1 : 2;
         int middle = widest == 0 ? r : widest == 1 ? g : b, cr = 0, cg = 0, cb = 0;
-        for (byte* q = p; q < end; q += 4)
+        if (!hidden)
         {
-            if (q[3] == 0) continue;
-            int d = q[widest] * count - middle;
-            cr += q[0] * d; cg += q[1] * d; cb += q[2] * d;
+            for (byte* q = p; q < end; q += 4)
+            {
+                int d = (q[widest] << 4) - middle;
+                cr += q[0] * d; cg += q[1] * d; cb += q[2] * d;
+            }
+        }
+        else
+        {
+            for (byte* q = p; q < end; q += 4)
+            {
+                if (q[3] == 0) continue;
+                int d = q[widest] * count - middle;
+                cr += q[0] * d; cg += q[1] * d; cb += q[2] * d;
+            }
         }
         float scale = 1f / (widest == 0 ? cr : widest == 1 ? cg : cb), dr = cr * scale, dg = cg * scale, db = cb * scale;
         float share = 1f / count, mr = r * share, mg = g * share, mb = b * share, zero = mr * dr + mg * dg + mb * db;
         float min = float.MaxValue, max = float.MinValue;
-        for (byte* q = p; q < end; q += 4)
+        if (!hidden)
         {
-            if (q[3] == 0) continue;
-            float t = q[0] * dr + q[1] * dg + q[2] * db;
-            if (t < min) min = t;
-            if (t > max) max = t;
+            for (byte* q = p; q < end; q += 4)
+            {
+                float t = q[0] * dr + q[1] * dg + q[2] * db;
+                if (t < min) min = t;
+                if (t > max) max = t;
+            }
+        }
+        else
+        {
+            for (byte* q = p; q < end; q += 4)
+            {
+                if (q[3] == 0) continue;
+                float t = q[0] * dr + q[1] * dg + q[2] * db;
+                if (t < min) min = t;
+                if (t > max) max = t;
+            }
         }
         float length = 1 / (dr * dr + dg * dg + db * db);
         min = (min - zero) * length;
@@ -261,19 +320,30 @@ internal static unsafe class BlockCodec
         if (first == second) return first | second << 16;
         int fr = Wide((int)(first >> 11), 5), fg = Wide((int)(first >> 5 & 63), 6), fb = Wide((int)(first & 31), 5);
         int er = Wide((int)(second >> 11), 5) - fr, eg = Wide((int)(second >> 5 & 63), 6) - fg, eb = Wide((int)(second & 31), 5) - fb;
-        scale = 3f / (er * er + eg * eg + eb * eb);
+        int square = er * er + eg * eg + eb * eb;
+        scale = 3f / square;
         int start = fr * er + fg * eg + fb * eb;
-        ulong steps = 0;
-        for (int i = 0; i < 16; i++, p += 4)
+        int one = start + Reach(1, square, scale) - 1, two = start + Reach(3, square, scale) - 1, three = start + Reach(5, square, scale) - 1;
+        uint steps = 0;
+        for (int shift = 0; shift < 32; shift += 2, p += 4)
         {
-            float t = (p[0] * er + p[1] * eg + p[2] * eb - start) * scale;
-            // Along the line the steps are 0, 2, 3, 1.
-            steps |= (t < .5f ? 0UL : t < 1.5f ? 2UL : t < 2.5f ? 3UL : 1UL) << i * 2;
+            // Along the line the steps are 0, 2, 3, 1. The sign bits tell which of them the pixel has reached.
+            int at = p[0] * er + p[1] * eg + p[2] * eb;
+            steps |= (((uint)(one - at) >> 31 ^ (uint)(three - at) >> 31) << 1 | (uint)(two - at) >> 31) << shift;
         }
-        return first | second << 16 | steps << 32;
+        return first | second << 16 | (ulong)steps << 32;
     }
 
-    private static uint Short(float r, float g, float b) =>
+    // The least whole number whose product with 3 / square reaches half of the given count. Only a product that should be
+    // equal to it can round to the other side.
+    private static int Reach(int halves, int square, float scale)
+    {
+        int n = (halves * square + 5) / 6;
+        float t = n * scale;
+        return t < halves * .5f ? n + 1 : n;
+    }
+
+    internal static uint Short(float r, float g, float b) =>
         (uint)(Part(r, 31) << 11 | Part(g, 63) << 5 | Part(b, 31));
 
     private static int Part(float value, int top) => value <= 0 ? 0 : value >= 255 ? top : (int)(value * top / 255 + .5f);

@@ -13,6 +13,8 @@ namespace Potato;
 internal static class RewiredOpt
 {
     private const float PollInterval = 0.25f;
+    // For a device that never moved. Some keyboards also report themselves as a joystick.
+    private const float RestingInterval = 0.008f;
     private static readonly AccessTools.FieldRef<scrController> controller =
         AccessTools.StaticFieldRefAccess<scrController>(AccessTools.Field(typeof(scrController), "_instance"));
     private static readonly AccessTools.FieldRef<PauseMenu, PlayerSelect> playerSelect =
@@ -43,7 +45,6 @@ internal static class RewiredOpt
         if (!ReInput.isReady || UsedByUi() || !disabled && SelectingPlayers()) { Skipping = false; return true; }
         if (disabled) { Skip(); return false; }
         if (Skipping && Time.unscaledTime < nextPoll) return false;
-        nextPoll = Time.unscaledTime + PollInterval;
         return __state = true;
     }
 
@@ -51,9 +52,14 @@ internal static class RewiredOpt
     private static void After(bool __state)
     {
         if (!__state) return;
-        if (ReInput.isReady && !AnyJoystick()) Skip();
+        float wait = ReInput.isReady ? Wait() : 0;
+        nextPoll = Time.unscaledTime + wait;
+        if (wait > 0) Skip();
         else Skipping = false;
     }
+
+    // Seconds until the next poll. 0 reads the joysticks every frame.
+    internal static float Interval(bool any, bool moved) => !any ? PollInterval : moved ? 0 : RestingInterval;
 
     private static void Skip()
     {
@@ -91,14 +97,19 @@ internal static class RewiredOpt
         return select && select.gameObject.activeInHierarchy;
     }
 
-    private static bool AnyJoystick()
+    private static float Wait()
     {
         var joysticks = ReInput.controllers.Joysticks;
         // Co-op can assign any listed device to a player.
-        if (scrPlayerManager.playerCount != 1) return joysticks.Count != 0;
+        if (scrPlayerManager.playerCount != 1) return Interval(joysticks.Count != 0, true);
+        bool any = false, moved = false;
         for (int i = 0; i < joysticks.Count; i++)
-            if (!PhantomMouse(joysticks[i])) return true;
-        return false;
+            if (!PhantomMouse(joysticks[i]))
+            {
+                any = true;
+                moved |= joysticks[i].GetLastTimeAnyElementChanged(true) != 0;
+            }
+        return Interval(any, moved);
     }
 
     // Linux also exposes absolute mice, such as Sunshine's, as joysticks. Rewired has no hardware map for them.

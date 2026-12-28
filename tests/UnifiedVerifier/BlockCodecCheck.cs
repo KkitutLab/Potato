@@ -60,7 +60,9 @@ internal sealed partial class VirtualFixture
             }
         Marshal.FreeHGlobal(memory);
         var image = new TexturePrefetch.Image { Width = 8, Height = 4, Packed = true, Format = TextureFormat.DXT5 };
+        NativeCodec.Enabled = false;
         Check(image.Size == 32 && image.Room == 32 * 5, "memory of a packed image");
+        NativeCodec.Enabled = true;
         Console.WriteLine("BC3 blocks PASS");
     }
 

@@ -120,6 +120,8 @@ internal sealed class FloorObject
         Renderer.sharedMaterial = material;
     }
 
+    internal void SetQueue(int queue) => material.renderQueue = queue;
+
     private static readonly EventField ObjectType = new("objectType"), TrackType = new("trackType"), TrackAngle = new("trackAngle"),
         ColorType = new("trackColorType"), Period = new("trackColorAnimDuration"), StyleField = new("trackStyle"), IconField = new("trackIcon"),
         IconAngleField = new("trackIconAngle"), FlippedField = new("trackIconFlipped"), RedSwirl = new("trackRedSwirl"),

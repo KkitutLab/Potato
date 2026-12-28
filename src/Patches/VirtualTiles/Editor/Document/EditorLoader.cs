@@ -23,16 +23,17 @@ internal sealed class EditorLoader : IEditorLoader
     }
 
     public IEnumerator Open(string path, CancellationToken token, Action<IEditorDocument> ready,
-        Action<LoadResult, string> fail)
+        Action<LoadResult, string, int> fail)
     {
         var task = Task.Run(() => StreamingChartLoader.Scan(path, token, true), token);
         while (!task.IsCompleted) yield return null;
         ChartDraft draft;
         try { draft = task.GetAwaiter().GetResult(); }
-        catch (Exception ex) { fail(LoadResult.Error, ex.Message); yield break; }
+        catch (Exception ex) { fail(LoadResult.Error, ex.Message, 0); yield break; }
         using (draft)
         {
-            if (draft.Status != LoadResult.Successful) { fail(draft.Status, draft.Reason); yield break; }
+            int floors = draft.LogicalFloorCount;
+            if (draft.Status != LoadResult.Successful) { fail(draft.Status, draft.Reason, floors); yield break; }
             TexturePrefetch.Start(path, draft);
             var doc = new EditorDocument();
             bool complete = false;
@@ -44,7 +45,7 @@ internal sealed class EditorLoader : IEditorLoader
                     try { if (!bind.MoveNext()) break; }
                     catch (Exception ex)
                     {
-                        fail(draft.Status == LoadResult.Successful ? LoadResult.Error : draft.Status, ex.Message);
+                        fail(draft.Status == LoadResult.Successful ? LoadResult.Error : draft.Status, ex.Message, floors);
                         yield break;
                     }
                     TexturePrefetch.PumpFrame();

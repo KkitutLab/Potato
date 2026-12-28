@@ -32,16 +32,12 @@ public sealed partial class EditorSnapshotAndBatchModule
         if (!__runOriginal || VirtualTileRuntime.Owns(floors) || !Main.Settings.PrewarmRecolorMeshes || generating ||
             meshLoad == LevelLifecycle.LoadNumber || !LevelLifecycle.CustomLoad(floors, levelData)) return;
         meshLoad = LevelLifecycle.LoadNumber;
-        PotatoStats.GuardAttempts++;
         if (!CanPrewarm() || !ADOBase.controller || floors.Count is 0 or > 100000 || levelData.levelEvents == null ||
             levelData.levelEvents.Exists(e => e == null || e.eventType is LevelEventType.AddComponent or LevelEventType.CallMethod) ||
             levelData.miscSettings == null ||
             (levelData.miscSettings.TryGet<string>("customClass", out var custom) && !string.IsNullOrEmpty(custom)) ||
             !System.Globalization.NumberFormatInfo.CurrentInfo.IsReadOnly)
-        {
-            PotatoStats.GuardFallbacks++;
             return;
-        }
         generating = true;
         GameObject owner = null;
         FloorMesh scratch = null;
@@ -65,7 +61,6 @@ public sealed partial class EditorSnapshotAndBatchModule
                 scratch.cacheKey = pair.Key;
                 Scratch.Positions(scratch, g.A * Mathf.Deg2Rad, g.B * Mathf.Deg2Rad, g.Width, g.Length, g.Points);
                 scratch.GenerateMesh();
-                PotatoStats.WarmMeshes++;
             }
         }
         catch (Exception e) { Main.Warn($"Recolor preparation stopped: {e.Message}"); }

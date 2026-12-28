@@ -15,8 +15,6 @@ namespace Potato;
 public sealed class ClsAndScalingOptModule : IPotatoModule
 {
     public string Id => nameof(ClsAndScalingOptModule);
-    public string DisplayName => "Level library, text and texture scaling";
-    public string Category => "Loading & Scrub";
     public bool IsEnabled(PotatoSettings settings) => settings.EditorSnapshotAndBatch || settings.FastJsonAndDecode;
 
     private static readonly MethodInfo search = AccessTools.DeclaredMethod(typeof(scnCLS), "SearchLevels");

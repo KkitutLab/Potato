@@ -11,18 +11,13 @@ public sealed partial class PatchRegistry
 {
     partial void RegisterRenderingAndDecos()
     {
-        Register(new AlphaMaskObbZeroAllocModule());
         Register(new DecorationRuntimeFastPathModule());
         Register(new FilterReflectionAndBlitFixModule());
         Register(new RenderTelemetryModule());
-        Register(new DecorationGpuPassModule());
         Register(new FilterGpuPassModule());
-        Register(new CustomFpsRenderModule());
         Register(new FilterRenderOptModule());
-        RegisterRenderingBatchAndCull();
+        Register(new RenderCullingModule());
     }
-
-    partial void RegisterRenderingBatchAndCull();
 }
 
 internal static class RenderGuard
@@ -34,7 +29,6 @@ internal static class RenderGuard
     private static bool compatible;
     private static LevelData checkedLevel;
     private static bool stockDrivers;
-    internal static bool CameraFeedback { get; private set; }
 
     internal static bool Active<T>() where T : IPotatoModule
     {
@@ -62,6 +56,27 @@ internal static class RenderGuard
             foreach (string owner in info.Owners)
                 if (owner != PatchRegistry.HarmonyId) return false;
         return true;
+    }
+
+    // Like Exclusive, but other mods may adjust the instance around the call. Such a hook sees no argument and cannot skip.
+    internal static bool Private(MethodBase target)
+    {
+        if (target == null) return false;
+        if (Harmony.GetPatchInfo(target) is not { } hooks) return true;
+        foreach (var hook in hooks.Transpilers) if (hook.owner != PatchRegistry.HarmonyId) return false;
+        foreach (var hook in hooks.Finalizers) if (hook.owner != PatchRegistry.HarmonyId) return false;
+        return Around(hooks.Prefixes) && Around(hooks.Postfixes);
+
+        static bool Around(IEnumerable<Patch> hooks)
+        {
+            foreach (var hook in hooks)
+            {
+                if (hook.owner == PatchRegistry.HarmonyId) continue;
+                if (hook.PatchMethod.ReturnType != typeof(void)) return false;
+                foreach (var p in hook.PatchMethod.GetParameters()) if (p.Name is not ("__instance" or "__state")) return false;
+            }
+            return true;
+        }
     }
 
     internal static void Watch(MethodBase target)
@@ -105,7 +120,6 @@ internal static class RenderGuard
         __state = true;
         busy++;
         checkedLevel = null;
-        DecorationGpuPassModule.Invalidate();
     }
 
     private static void End(bool __state)
@@ -117,13 +131,9 @@ internal static class RenderGuard
     {
         checkedLevel = data;
         stockDrivers = false;
-        CameraFeedback = false;
         if (data.levelEvents == null || data.decorations == null) return;
         foreach (var ev in data.levelEvents)
-        {
             if (ev == null || ev.eventType == LevelEventType.AddComponent || ev.eventType == LevelEventType.CallMethod) return;
-            if (ev.eventType == LevelEventType.HallOfMirrors) CameraFeedback = true;
-        }
         foreach (var ev in data.decorations)
             if (ev == null || (ev.TryGet<string>("components", out var extra) && !string.IsNullOrEmpty(extra))) return;
         stockDrivers = true;
@@ -133,7 +143,7 @@ internal static class RenderGuard
     internal static bool Playing => ADOBase.isScnGame || ADOBase.isLevelEditor && ADOBase.customLevel &&
         ADOBase.editor.playMode && !ADOBase.controller.paused;
 
-    // Gameplay(editor: true) stays false in the editor's Play mode, because the editor keeps scrController disabled.
+    // Gameplay stays false in the editor's Play mode, because the editor keeps scrController disabled.
     internal static bool StockPlay() => compatible && busy == 0 && Playing && !ADOBase.isInternalLevel &&
         !ADOBase.customLevel.isLoading && ADOBase.customLevel.levelData is { miscSettings: not null } data && StockLevel(data);
 
@@ -143,10 +153,10 @@ internal static class RenderGuard
         return stockDrivers && (!data.miscSettings.TryGet<string>("customClass", out var custom) || string.IsNullOrEmpty(custom));
     }
 
-    internal static bool Gameplay(bool editor = false)
+    internal static bool Gameplay()
     {
         if (!compatible || busy != 0 || Environment.CurrentManagedThreadId != mainThread ||
-            !Application.isPlaying || !(editor ? Playing : ADOBase.isScnGame) || ADOBase.isInternalLevel ||
+            !Application.isPlaying || !ADOBase.isScnGame || ADOBase.isInternalLevel ||
             ADOBase.isCLS || ADOBase.isLevelSelect || ADOBase.isBundleLevel || Time.captureDeltaTime != 0) return false;
         var scene = ADOBase.customLevel;
         var c = ADOBase.controller;

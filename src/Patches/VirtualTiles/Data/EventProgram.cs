@@ -14,7 +14,6 @@ internal sealed partial class VirtualFloorStore
     private readonly Dictionary<(int, VirtualPhase), List<int>> buckets = new();
     private readonly Dictionary<int, List<long>> inputs = new();
     private readonly HashSet<int> hitboxCommands = new();
-    private readonly Dictionary<string, List<long>> hitboxes = new(StringComparer.Ordinal);
     private readonly HashSet<string> hitboxTags = new(StringComparer.Ordinal);
     private int next;
     private bool cameraLow, paused, hasManager = true;
@@ -22,8 +21,6 @@ internal sealed partial class VirtualFloorStore
     internal IReadOnlyList<VirtualEvent> Commands => commands;
     internal IReadOnlyList<long> InputTargets(long key) =>
         inputs.TryGetValue(checked((int)key), out var list) ? list : Array.Empty<long>();
-    internal IReadOnlyList<long> HitboxTargets(string tag) =>
-        hitboxes.TryGetValue(tag, out var list) ? list : Array.Empty<long>();
 
     internal void SetHitboxTags(IEnumerable<string> tags)
     {
@@ -34,7 +31,7 @@ internal sealed partial class VirtualFloorStore
 
     private void ClearEvents()
     {
-        commands.Clear(); prep.Clear(); timed.Clear(); buckets.Clear(); inputs.Clear(); hitboxes.Clear(); hitboxCommands.Clear();
+        commands.Clear(); prep.Clear(); timed.Clear(); buckets.Clear(); inputs.Clear(); hitboxCommands.Clear();
         next = 0;
     }
 
@@ -137,8 +134,6 @@ internal sealed partial class VirtualFloorStore
                             if (hasManager && !hitboxTags.Contains(token)) continue;
                             item.Manual = true;
                             hitboxCommands.Add((int)item.Key);
-                            if (!hitboxes.TryGetValue(token, out var list)) hitboxes[token] = list = new List<long>();
-                            list.Add(item.Key);
                         }
                     }
                     if (type is E.MoveTrack or E.RecolorTrack) AddRange(in item, e);
@@ -215,25 +210,45 @@ internal sealed partial class VirtualFloorStore
         return result == 0 ? PrepOrder(a, b) : result;
     }
 
-    // The order of TimeOrder, from keys that sort without a call for every comparison.
+    // The order of TimeOrder. The callers fill timed in the order of prep, so a stable sort by time leaves ties in place.
+    // Array.Sort isn't stable and costs two calls for every comparison.
     private void SortTimed()
     {
+        int n = timed.Count, runs = 0;
         var order = timed.ToArray();
-        var keys = new double[order.Length];
-        bool sorted = true;
-        for (int i = 0; i < order.Length; i++)
+        var keys = new double[n];
+        // Where each ascending run starts. Floor order is mostly time order, so there are few.
+        var starts = new int[n + 1];
+        for (int i = 0; i < n; i++)
         {
             var item = commands[order[i]];
             keys[i] = item.StartTime - item.StartEffectOffset;
-            sorted &= i == 0 || keys[i - 1] < keys[i] || keys[i - 1] == keys[i] && PrepOrder(order[i - 1], order[i]) < 0;
+            if (i == 0 || keys[i - 1] > keys[i]) starts[runs++] = i;
         }
-        if (sorted) return;
-        Array.Sort(keys, order);
-        var ties = Comparer<int>.Create(PrepOrder);
-        for (int i = 0, end; i < order.Length; i = end)
+        if (runs <= 1) return;
+        starts[runs] = n;
+        var merged = new int[n];
+        var times = new double[n];
+        while (runs > 1)
         {
-            for (end = i + 1; end < order.Length && keys[end] == keys[i];) end++;
-            if (end - i > 1) Array.Sort(order, i, end - i, ties);
+            int kept = 0;
+            for (int run = 0; run < runs; run += 2)
+            {
+                int to = starts[run], middle = starts[run + 1], end = starts[Math.Min(run + 2, runs)], a = to, b = middle;
+                starts[kept++] = to;
+                while (a < middle && b < end)
+                {
+                    int from = keys[b] < keys[a] ? b++ : a++;
+                    times[to] = keys[from];
+                    merged[to++] = order[from];
+                }
+                int rest = a < middle ? a : b;
+                Array.Copy(keys, rest, times, to, end - to);
+                Array.Copy(order, rest, merged, to, end - to);
+            }
+            starts[runs = kept] = n;
+            (keys, times) = (times, keys);
+            (order, merged) = (merged, order);
         }
         timed.Clear();
         timed.AddRange(order);
@@ -261,9 +276,10 @@ internal sealed partial class VirtualFloorStore
 
     internal void Seek(int id, double time, IVirtualSink sink) => Seek(id, time, sink, calibration);
 
-    internal void Seek(int id, double time, IVirtualSink sink, float inputCalibration, float? unity = null)
+    internal void Seek(int id, double time, IVirtualSink sink, float inputCalibration, float? unity = null, bool land = false)
     {
         if ((uint)id >= Count) throw new ArgumentOutOfRangeException(nameof(id));
+        landed = land;
         calibration = inputCalibration;
         unityTime = unity ?? unityTime;
         frameSong = time;

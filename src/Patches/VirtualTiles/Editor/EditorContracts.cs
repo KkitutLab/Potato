@@ -4,7 +4,6 @@ using System.Collections.Generic;
 using System.Threading;
 using ADOFAI;
 using UnityEngine;
-using HarmonyLib;
 
 namespace Potato;
 
@@ -106,7 +105,7 @@ internal interface IEditorDocument : IDisposable {
 internal interface IEditorLoader {
     OpenRoute Probe(string path, VirtualTileMode mode, out string reason);
     IEnumerator Open(string path, CancellationToken token, Action<IEditorDocument> ready,
-                     Action<LoadResult,string> fail);
+                     Action<LoadResult,string,int> fail);
     IEditorDocument New(LevelData defaults);
 }
 internal interface IEditorSession {

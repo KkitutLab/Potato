@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -7,7 +8,6 @@ namespace Potato;
 
 // Marks the cells of each image that hold only transparent texels. DecoQuad looks there first and reads the large image
 // only where something can show. The result is what the stock shader writes for a transparent texel, so no pixel changes.
-// The quads keep their size: other corners would round the texture coordinates of the remaining pixels differently.
 internal static partial class DecoBatch
 {
     // One column of 64x64 cells per image, in a texture one column high.
@@ -15,30 +15,58 @@ internal static partial class DecoBatch
     private static bool emptyCells;
     private static int cellColumns;
     private static RenderTexture cells;
-    private static readonly Dictionary<Texture2D, int> cellSlots = new();
+
+    private struct CellMeta
+    {
+        internal bool Ready, AllEmpty, HasTrim;
+        internal RectInt Trim;
+        internal RectInt[] Opaque;
+    }
+
+    // By instance ID, because a reference from here would keep textures that the game has dropped. The editor scans the images
+    // of a chart once, and Play finds them here.
+    private static readonly Dictionary<int, int> cellSlots = new();
+    private static readonly Dictionary<int, CellMeta> cellMeta = new();
+    private static int cellRequests;
 
     private static void CreateCells(DecoStore store)
     {
         // Forced anisotropic filtering reads texels beyond the neighbours that the scan covers.
         if (!ProgramReady() || !emptyCells || SystemInfo.maxTextureSize < CellColumns * OpaqueCells ||
             (SystemInfo.copyTextureSupport & CopyTextureSupport.Basic) == 0 ||
-            QualitySettings.anisotropicFiltering == AnisotropicFiltering.ForceEnable) return;
-        cells = new RenderTexture(CellColumns * OpaqueCells, OpaqueCells, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear)
+            QualitySettings.anisotropicFiltering == AnisotropicFiltering.ForceEnable)
+        {
+            ReleaseCells();
+            return;
+        }
+        var images = new Dictionary<int, Texture2D>();
+        for (int id = 0; id < store.Count; id++)
+            if (rows[id].Owned && store.At(id).Sprite is { } sprite && sprite && sprite.texture is var texture &&
+                !cellSlots.ContainsKey(texture.GetInstanceID())) images[texture.GetInstanceID()] = texture;
+        if (cells && (!cells.IsCreated() || cellColumns + images.Count > CellColumns && images.Count != 0))
+        {
+            // Another chart. Its images need the room, and the ones that both show are scanned again.
+            ReleaseCells();
+            CreateCells(store);
+            return;
+        }
+        if (!cells) cells = new RenderTexture(CellColumns * OpaqueCells, OpaqueCells, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear)
             { hideFlags = HideFlags.HideAndDontSave, filterMode = FilterMode.Point };
-        if (!cells.Create())
+        if (!cells.IsCreated() && !cells.Create())
         {
             ReleaseCells();
             return;
         }
         // Scan here, before Play. An image that a later event brings in is scanned when it first shows.
-        for (int id = 0; id < store.Count; id++)
-            if (rows[id].Owned && store.At(id).Sprite is { } sprite && sprite) EmptyCells(sprite.texture, Vector2.one);
-        AsyncGPUReadback.WaitAllRequests();
+        foreach (var texture in images.Values) EmptyCells(texture, Vector2.one);
+        // Until its result is there, an image is drawn from all of its pixels. The editor can wait like that.
+        if (cellRequests != 0 && !DecoStore.Editing) AsyncGPUReadback.WaitAllRequests();
     }
 
-    private static void ReleaseCells()
+    internal static void ReleaseCells()
     {
         cellSlots.Clear();
+        cellMeta.Clear();
         cellColumns = 0;
         if (cells)
         {
@@ -48,26 +76,77 @@ internal static partial class DecoBatch
         cells = null;
     }
 
+    private static void ApplyCellInfo(DecoStore store)
+    {
+        if (DecoStore.Editing || !cells) return;
+        var point = new HashSet<Texture2D>();
+        for (int id = 0; id < store.Count; id++)
+            if (rows[id].Owned && rows[id].Image is { } img && !store.At(id).Smooth) point.Add(img.Texture);
+        foreach (var shape in shapes.Values)
+        {
+            if (!cellMeta.TryGetValue(shape.Texture.GetInstanceID(), out var info) || !info.Ready) continue;
+            if (info.Opaque != null && shape.Opaque == null)
+                shape.Opaque = new OpaqueParts { Requested = true, Rects = info.Opaque };
+            if (info.AllEmpty) { shape.AllEmpty = true; continue; }
+            if (info.HasTrim && shape.Extent.Equals(Vector2.one) && !point.Contains(shape.Texture) &&
+                (!repeats.TryGetValue(shape.Texture, out int bits) || bits == 0))
+                shape.ApplyTrim(info.Trim);
+        }
+        for (int id = 0; id < rows.Length; id++)
+            if (rows[id].Owned && rows[id].Image is { AllEmpty: true }) Dirty(id, DecoDirty.Image);
+    }
+
     // The column of an image, from 1, or 0 when all of its pixels must be sampled.
     private static int EmptyCells(Texture2D texture, Vector2 tile)
     {
         if (!cells || tile.x != 1 && texture.wrapModeU != TextureWrapMode.Repeat || tile.y != 1 && texture.wrapModeV != TextureWrapMode.Repeat) return 0;
-        if (cellSlots.TryGetValue(texture, out int slot)) return slot;
-        cellSlots.Add(texture, 0);
+        int key = texture.GetInstanceID();
+        if (cellSlots.TryGetValue(key, out int slot)) return slot;
+        cellSlots.Add(key, 0);
         // A smaller mip mixes texels from farther away than one neighbour.
         if (cellColumns == CellColumns || texture.mipmapCount != 1 || texture.anisoLevel > 1) return 0;
         var sheet = cells;
         int column = cellColumns++;
         var target = Cells(opaqueProgram, texture);
         Graphics.CopyTexture(target, 0, 0, 0, 0, OpaqueCells, OpaqueCells, sheet, 0, 0, column * OpaqueCells, 0);
+        cellRequests++;
         AsyncGPUReadback.Request(target, 0, TextureFormat.RGBA32, request =>
         {
+            cellRequests--;
             RenderTexture.ReleaseTemporary(target);
             if (request.hasError || !ReferenceEquals(sheet, cells)) return;
-            int empty = 0;
-            foreach (var cell in request.GetData<Color32>()) if (cell.r != 0) empty++;
-            // The lookup costs time in the other pixels, so it must pay off.
-            if (empty >= OpaqueCells * OpaqueCells / 4) cellSlots[texture] = column + 1;
+            var data = request.GetData<Color32>();
+            if (data.Length != OpaqueCells * OpaqueCells) return;
+            int empty = 0, opaque = 0, minX = OpaqueCells, minY = OpaqueCells, maxX = -1, maxY = -1;
+            for (int i = 0; i < data.Length; i++)
+            {
+                var c = data[i];
+                if (c.r != 0) empty++;
+                else
+                {
+                    int x = i % OpaqueCells, y = i / OpaqueCells;
+                    if (x < minX) minX = x; if (x > maxX) maxX = x;
+                    if (y < minY) minY = y; if (y > maxY) maxY = y;
+                }
+                if (c.a == 255) opaque++;
+            }
+            RectInt[] opaqueRects = Array.Empty<RectInt>();
+            if (opaque >= OpaqueCells * OpaqueCells / 100)
+            {
+                var parts = new OpaqueParts();
+                parts.Find(i => data[i].a == 255);
+                opaqueRects = parts.Rects;
+            }
+            var trim = maxX >= minX ? new RectInt(minX, minY, maxX - minX + 1, maxY - minY + 1) : default;
+            if (empty >= OpaqueCells * OpaqueCells / 4) cellSlots[key] = column + 1;
+            cellMeta[key] = new CellMeta
+            {
+                Ready = true,
+                AllEmpty = empty == OpaqueCells * OpaqueCells,
+                HasTrim = maxX >= minX && trim.width * trim.height < OpaqueCells * OpaqueCells * 3 / 4,
+                Trim = trim,
+                Opaque = opaqueRects
+            };
         });
         return 0;
     }

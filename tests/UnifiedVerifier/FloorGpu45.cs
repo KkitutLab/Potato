@@ -498,6 +498,7 @@ internal sealed partial class VirtualFixture
         }
         void Frame(double song, float unity, double view, float half, int current, bool advance)
         {
+            song = s.VisualTime(song, true);
             if (advance)
             {
                 s.SetFrame(song, unity, unity, 1, 0, 0, current, false);
@@ -573,18 +574,29 @@ internal sealed partial class VirtualFixture
         }
         // Dynamic splits hand LightState back to Emit, which this harness doesn't run. Keep Retract out of the light oracle.
         Restart(0);
-        double time = 0;
+        double time = 0, real = 0;
+        long backSamples = 0;
+        int backs = 0, frames = 0;
         for (int i = 0; i < 6000; i++)
         {
-            time += random.Next(20) == 0 ? .25 : random.NextDouble() / 40;
+            double step = random.Next(20) == 0 ? .25 : random.NextDouble() / 40;
+            // The audio clock corrects itself a few milliseconds back many times a second.
+            bool back = random.Next(8) == 0;
+            real += step;
+            time += back ? -random.NextDouble() * .006 : step;
             if (time > 95) break;
+            frames++;
+            long before = sparseSamples;
             if (random.Next(50) == 0) AccessTools.Method(typeof(VirtualFloorRenderer), "InvalidatePages").Invoke(sparse.Renderer, null);
             // The camera jumps, zooms and sometimes renders the same frame twice from another place.
             double x = time * 2 + (random.Next(60) == 0 ? random.Next(-40, 40) : 0);
             float half = random.Next(40) == 0 ? 60 : 6;
-            Frame(time, (float)time, x, half, (int)(time * 2), true);
-            if (random.Next(8) == 0) Frame(time, (float)time, x + random.Next(-6, 6), half, (int)(time * 2), false);
+            Frame(time, (float)real, x, half, (int)(time * 2), true);
+            if (back) { backs++; backSamples += sparseSamples - before; }
+            if (random.Next(8) == 0) Frame(time, (float)real, x + random.Next(-6, 6), half, (int)(time * 2), false);
         }
+        Check(backs > 300 && backSamples * frames < 2 * sparseSamples * backs,
+            $"a step back samples {backSamples / backs} floors, an average frame {sparseSamples / frames}");
         long forward = compared;
         Check(forward > 50000 && lamps > 10000 && deferred > 10000, $"sparse coverage {forward} bodies, {lamps} lights, {deferred} deferred");
         Console.WriteLine($"4.5 sparse records: {forward:N0} bodies and {lamps:N0} lights equal fresh samples, {deferred:N0} colours waited off screen; " +

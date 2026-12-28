@@ -93,6 +93,9 @@ internal static class CameraChain
     // Whatever was found last usually still shows.
     private static Entry lastStatic, lastMoving;
     private static bool noStatic, noMoving, noOverlay;
+    // Filters and other scripts that draw with a background camera. Events turn them on and off.
+    private static readonly List<MonoBehaviour> painters = new();
+    private static int components;
     private static CameraClearFlags clear;
     private static Color color;
     private static Camera cleared;
@@ -119,6 +122,8 @@ internal static class CameraChain
         overlays.Clear();
         foldable = copyable = false;
         lastStatic = lastMoving = null;
+        painters.Clear();
+        components = 0;
         rig = scrCamera.instance;
         var data = scnGame.instance.levelData;
         if (!RenderGuard.Active<RenderCullingModule>() || !rig || data == null || !Stock(data)) return;
@@ -128,11 +133,12 @@ internal static class CameraChain
         cameras[3] = rig.Overlaycam;
         foreach (var camera in cameras)
             if (!camera || camera.rect != new Rect(0, 0, 1, 1) || camera.stereoEnabled || camera.targetDisplay != 0) return;
-        if (Draws(cameras[0]) || Draws(cameras[1])) return;
+        if (!FindPainters()) return;
         int back = cameras[0].cullingMask | cameras[1].cullingMask, front = cameras[2].cullingMask;
         foldable = (cameras[0].cullingMask & cameras[1].cullingMask) == 0 && (back & (front | cameras[3].cullingMask)) == 0 &&
             SortingLayer.layers.Length != 0;
-        copyable = !Draws(cameras[3]) && rig.quad.TryGetComponent(out quad) && quad.sharedMaterial &&
+        var others = new List<MonoBehaviour>();
+        copyable = Painters(cameras[3], others) && !On(others) && rig.quad.TryGetComponent(out quad) && quad.sharedMaterial &&
             quad.sharedMaterial.shader.name == "Mobile/Unlit (Supports Lightmap)";
         lowestLayer = foldable ? SortingLayer.layers[0].id : 0;
         var flash = FlashObject(scnGame.instance);
@@ -221,33 +227,51 @@ internal static class CameraChain
         return true;
     }
 
-    private static bool Stock(LevelData data)
+    internal static bool Stock(LevelData data)
     {
         if (data.levelEvents == null || data.decorations == null || data.miscSettings == null ||
             data.miscSettings.TryGet<string>("customClass", out var custom) && !string.IsNullOrEmpty(custom)) return false;
         foreach (var e in data.levelEvents)
-        {
-            if (e == null || e.eventType is LevelEventType.HallOfMirrors or LevelEventType.AddComponent or LevelEventType.CallMethod) return false;
-            if (e.eventType == LevelEventType.SetFilterAdvanced &&
-                (!e.TryGet<FilterPlane>("plane", out var plane) || plane != FilterPlane.Foreground)) return false;
-        }
+            if (e == null || e.eventType is LevelEventType.AddComponent or LevelEventType.CallMethod) return false;
         foreach (var e in data.decorations)
             if (e == null || e.TryGet<string>("components", out var extra) && !string.IsNullOrEmpty(extra)) return false;
         return true;
     }
 
-    private static bool Draws(Camera camera)
+    // Every script that takes part in the rendering of a camera, on or off. False when one cannot be told.
+    private static bool Painters(Camera camera, List<MonoBehaviour> found)
     {
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
         camera.GetComponents(scripts);
         foreach (var script in scripts)
         {
-            if (!script) return true;
-            if (!script.enabled) continue;
-            for (var type = script.GetType(); type != typeof(MonoBehaviour); type = type.BaseType)
+            if (!script) return false;
+            if (Paints(script.GetType())) found.Add(script);
+        }
+        return true;
+
+        static bool Paints(Type type)
+        {
+            for (; type != typeof(MonoBehaviour); type = type.BaseType)
                 foreach (string name in new[] { "OnRenderImage", "OnPreCull", "OnPreRender", "OnPostRender", "OnRenderObject" })
                     if (type.GetMethod(name, flags) != null) return true;
+            return false;
         }
+    }
+
+    private static int Components() => cameras[0].gameObject.GetComponentCount() + cameras[1].gameObject.GetComponentCount();
+
+    private static bool FindPainters()
+    {
+        painters.Clear();
+        components = Components();
+        return Painters(cameras[0], painters) && Painters(cameras[1], painters);
+    }
+
+    private static bool On(List<MonoBehaviour> scripts)
+    {
+        foreach (var script in scripts)
+            if (script && script.enabled) return true;
         return false;
     }
 
@@ -256,9 +280,14 @@ internal static class CameraChain
         if (!stock || !rig || rig.enableCustomFPS || Camera.allCamerasCount != 4) return;
         foreach (var camera in cameras)
             if (!camera || !camera.isActiveAndEnabled || camera.commandBufferCount != 0) return;
+        // A filter of a background camera reads what the background cameras drew, so they stay apart while one is on.
+        if (Components() != components) stock = FindPainters();
+        if (!stock || On(painters)) return;
         Camera fixedCamera = cameras[0], moving = cameras[1], main = cameras[2], overlay = cameras[3];
         var video = scnGame.instance.videoBG;
-        if (fixedCamera.clearFlags != CameraClearFlags.SolidColor || video && video.isActiveAndEnabled) return;
+        // The hall of mirrors keeps the last picture and clears only the depth.
+        var start = fixedCamera.clearFlags;
+        if (start is not (CameraClearFlags.SolidColor or CameraClearFlags.Depth) || video && video.isActiveAndEnabled) return;
         var target = main.targetTexture;
         if (!target || moving.targetTexture != target || fixedCamera.targetTexture != target) return;
 
@@ -295,7 +324,7 @@ internal static class CameraChain
             cleared = noMoving ? main : moving;
             clear = cleared.clearFlags;
             color = cleared.backgroundColor;
-            cleared.clearFlags = noStatic ? CameraClearFlags.SolidColor : CameraClearFlags.Depth;
+            cleared.clearFlags = noStatic ? start : CameraClearFlags.Depth;
             if (noStatic) cleared.backgroundColor = fixedCamera.backgroundColor;
         }
         if (noStatic) fixedCamera.enabled = false;

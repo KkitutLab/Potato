@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using HarmonyLib;
+using Unity.Collections;
+using Unity.Collections.LowLevel.Unsafe;
 using UnityEngine;
 using UnityEngine.Rendering;
 using Object = UnityEngine.Object;
@@ -368,36 +370,79 @@ internal sealed partial class VirtualDrawBuffers : IDisposable
         v += n;
     }
 
-    private void Upload(Mesh mesh, bool baked = false, bool topology = true, Streams attributes = Streams.All)
+    private static readonly VertexAttributeDescriptor[] dynamicLayout =
+    {
+        new(VertexAttribute.Position, VertexAttributeFormat.Float32, 3, 0),
+        new(VertexAttribute.Color, VertexAttributeFormat.Float32, 4, 1),
+        new(VertexAttribute.TexCoord0, VertexAttributeFormat.Float32, 2, 2),
+        new(VertexAttribute.TexCoord1, VertexAttributeFormat.Float32, 2, 3)
+    };
+    private static readonly VertexAttributeDescriptor[] bakedLayout =
+    {
+        new(VertexAttribute.Position, VertexAttributeFormat.Float32, 3, 0),
+        new(VertexAttribute.Color, VertexAttributeFormat.Float32, 4, 1),
+        new(VertexAttribute.TexCoord0, VertexAttributeFormat.Float32, 4, 2),
+        new(VertexAttribute.TexCoord1, VertexAttributeFormat.Float32, 4, 3)
+    };
+
+    private unsafe void Upload(Mesh mesh, bool baked = false, bool topology = true, Streams attributes = Streams.All)
     {
         FloorGpuStats.VertexUploads++;
         FloorGpuStats.VertexBytes += (long)v * (12 + ((attributes & Streams.Tint) != 0 ? 16 : 0) + (baked ? 32 :
             ((attributes & Streams.Edge) != 0 ? 8 : 0) + ((attributes & Streams.Local) != 0 ? 8 : 0)));
+        if (v == 0 || topology && ix == 0)
+        {
+            if (topology)
+            {
+                FloorGpuStats.IndexUploads++;
+                mesh.Clear();
+                IndexUploads++;
+            }
+            mesh.bounds = default;
+            v = ix = 0;
+            Uploads++;
+            return;
+        }
+        var center = min * .5f + max * .5f;
+        var bounds = new Bounds(center, Vector3.Max(max - center, center - min) * 2 + Vector3.one * .001f);
         if (topology)
         {
             FloorGpuStats.IndexUploads++;
             FloorGpuStats.IndexBytes += (long)ix * 4;
-            mesh.Clear();
+            for (int i = 0, total = mesh.subMeshCount; i < total; i++) mesh.SetSubMesh(i, default, Quiet);
+            mesh.SetVertexBufferParams(v, baked ? bakedLayout : dynamicLayout);
+            mesh.SetIndexBufferParams(ix, IndexFormat.UInt32);
         }
-        mesh.SetVertices(vertices, 0, v, MeshUpdateFlags.DontRecalculateBounds);
-        if ((attributes & Streams.Tint) != 0) mesh.SetColors(colors, 0, v);
+        fixed (Vector3* vp = vertices)
+            mesh.SetVertexBufferData(NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<Vector3>(vp, v, Allocator.None), 0, 0, v, 0, Quiet);
+        if ((attributes & Streams.Tint) != 0)
+            fixed (Color* cp = colors)
+                mesh.SetVertexBufferData(NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<Color>(cp, v, Allocator.None), 0, 0, v, 1, Quiet);
         if (baked)
         {
-            mesh.SetUVs(0, packedEdge, 0, v);
-            mesh.SetUVs(1, packedLocal, 0, v);
+            fixed (Vector4* ep = packedEdge)
+                mesh.SetVertexBufferData(NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<Vector4>(ep, v, Allocator.None), 0, 0, v, 2, Quiet);
+            fixed (Vector4* lp = packedLocal)
+                mesh.SetVertexBufferData(NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<Vector4>(lp, v, Allocator.None), 0, 0, v, 3, Quiet);
         }
         else
         {
-            if ((attributes & Streams.Edge) != 0) mesh.SetUVs(0, uv0, 0, v);
-            if ((attributes & Streams.Local) != 0) mesh.SetUVs(1, uv1, 0, v);
+            if ((attributes & Streams.Edge) != 0)
+                fixed (Vector2* ep = uv0)
+                    mesh.SetVertexBufferData(NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<Vector2>(ep, v, Allocator.None), 0, 0, v, 2, Quiet);
+            if ((attributes & Streams.Local) != 0)
+                fixed (Vector2* lp = uv1)
+                    mesh.SetVertexBufferData(NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<Vector2>(lp, v, Allocator.None), 0, 0, v, 3, Quiet);
         }
         if (topology)
         {
-            mesh.SetIndices(indices, 0, ix, MeshTopology.Triangles, 0, false);
+            fixed (int* ip = indices)
+                mesh.SetIndexBufferData(NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<int>(ip, ix, Allocator.None), 0, 0, ix, Quiet);
+            if (mesh.subMeshCount != 1) mesh.subMeshCount = 1;
+            mesh.SetSubMesh(0, new SubMeshDescriptor(0, ix) { vertexCount = v, bounds = bounds }, Quiet);
             IndexUploads++;
         }
-        var center = min * .5f + max * .5f;
-        mesh.bounds = new Bounds(center, Vector3.Max(max - center, center - min) * 2 + Vector3.one * .001f);
+        mesh.bounds = bounds;
         v = ix = 0;
         Uploads++;
     }
@@ -751,6 +796,7 @@ internal sealed partial class VirtualDrawBuffers : IDisposable
         if (hold) Object.Destroy(hold);
         foreach (var page in cache) page?.Batch?.Destroy();
         DisposeStrips();
+        DisposeShapes();
         if (packed) Object.Destroy(packed);
         if (InstanceMaterial) Object.Destroy(InstanceMaterial);
         block.Clear();

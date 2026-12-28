@@ -26,11 +26,17 @@ internal static class FixedFrameOverhead
     private static Amplitude source;
     private static bool bars;
 
+    private const float RetryInterval = 0.25f;
+    private static object shown, sampled;
+    private static float nextShow;
+    private static double block;
+
     internal static void Apply(Harmony harmony)
     {
         level.Target = null;
         finished = null;
         source = null;
+        Forget();
         static HarmonyMethod Patch(string name) => new(typeof(FixedFrameOverhead), name);
         harmony.Patch(Method<scrHUDText>("Update"), transpiler: Patch(nameof(Shadows)));
         harmony.Patch(Method<scnGame>("Update"), transpiler: Patch(nameof(Scales)));
@@ -40,15 +46,38 @@ internal static class FixedFrameOverhead
         harmony.Patch(Method<Amplitude>("LateUpdate"), prefix: Patch(nameof(Sample)));
     }
 
+    internal static void Forget() => shown = sampled = null;
+
     private static IEnumerable<CodeInstruction> Shadows(IEnumerable<CodeInstruction> instructions) =>
         instructions.MethodReplacer(AccessTools.PropertySetter(typeof(Shadow), nameof(Shadow.effectColor)),
-            Method(nameof(SetShadow)));
+            Method(nameof(SetShadow))).MethodReplacer(AccessTools.PropertySetter(typeof(Behaviour), nameof(Behaviour.enabled)),
+            Method(nameof(SetShown)));
 
     private static IEnumerable<CodeInstruction> Scales(IEnumerable<CodeInstruction> instructions) =>
         instructions.MethodReplacer(AccessTools.Method(typeof(RDExtensions), nameof(RDExtensions.ScaleXY),
             new[] { typeof(Transform), typeof(float), typeof(float) }), Method(nameof(SetScale)));
 
     private static System.Reflection.MethodInfo Method(string name) => AccessTools.Method(typeof(FixedFrameOverhead), name);
+
+    private static void SetShown(Behaviour text, bool on)
+    {
+        if (MayShow(text, on, Time.unscaledTime)) text.enabled = on;
+    }
+
+    // Quartz hides the title after each of these updates, and the next one shows it again. Every round builds the text and its canvas anew.
+    // A text that is off again right after it was shown gets only a few tries per second, so it still returns once nobody hides it.
+    internal static bool MayShow(object text, bool on, float now)
+    {
+        if (!on)
+        {
+            shown = null;
+            return true;
+        }
+        if (ReferenceEquals(shown, text) && now < nextShow) return false;
+        shown = text;
+        nextShow = now + RetryInterval;
+        return true;
+    }
 
     // Unlike Graphic.color, this setter rebuilds the mesh and its canvas even for the same colour.
     private static void SetShadow(Shadow shadow, Color color)
@@ -65,7 +94,18 @@ internal static class FixedFrameOverhead
     // The editor can change a chart in place between playtests, so its cached scan ends with each one.
     private static bool Playtest => ADOBase.isLevelEditor && ADOBase.editor.playMode && !ADOBase.controller.paused;
 
-    private static bool Spectrum()
+    // Audio is mixed in blocks. Until the next one the spectrum, and with it the colour, stays the same.
+    private static bool Spectrum(scrVolumeTrackerFloat __instance) => Measured() && NewBlock(__instance, AudioSettings.dspTime);
+
+    internal static bool NewBlock(object tracker, double now)
+    {
+        if (ReferenceEquals(sampled, tracker) && block == now) return false;
+        sampled = tracker;
+        block = now;
+        return true;
+    }
+
+    private static bool Measured()
     {
         if (!ADOBase.isCLSLevel && !Playtest)
         {

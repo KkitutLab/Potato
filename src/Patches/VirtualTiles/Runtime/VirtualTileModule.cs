@@ -16,8 +16,6 @@ namespace Potato;
 internal sealed partial class VirtualTileModule : IPotatoModule
 {
     public string Id => nameof(VirtualTileModule);
-    public string DisplayName => "Virtual Tiles";
-    public string Category => "Gameplay & VFX";
     public bool IsEnabled(PotatoSettings settings) => settings.VirtualTileMode != VirtualTileMode.Off;
     public void OnResetCaches() { } // Decoration resets share the registry; only scene teardown owns the store.
 
@@ -186,6 +184,10 @@ internal sealed partial class VirtualTileModule : IPotatoModule
 
     private const int StandaloneBytes = 16 << 20;
 
+    // The stock loader builds a full JSON tree and one object for each tile. Zero means the count is unknown.
+    internal static bool StockCanLoad(string path, int floors) =>
+        floors <= 100000 && File.Exists(path) && new FileInfo(path).Length < StandaloneBytes;
+
     internal static string LocalPath(string path, bool dialog = false)
     {
         if (path?.StartsWith("file:", StringComparison.OrdinalIgnoreCase) != true)
@@ -296,6 +298,17 @@ internal sealed partial class VirtualTileModule : IPotatoModule
             return original.LoadLevel(path, out status);
         status = LoadResult.Error;
         if (loading) return Refuse("Recursive load");
+        if (LoadVirtual(path, out status, out int floors)) return true;
+        if (!StockCanLoad(path, floors)) return false;
+        // The virtual state is closed again, so this chart plays as with Virtual Tiles off.
+        Main.Warn("VirtualTiles: using the stock loader for this chart");
+        return original.LoadLevel(path, out status);
+    }
+
+    private static bool LoadVirtual(string path, out LoadResult status, out int count)
+    {
+        status = LoadResult.Error;
+        count = 0;
         loading = true;
         VirtualFloorStore store = null;
         try
@@ -303,7 +316,7 @@ internal sealed partial class VirtualTileModule : IPotatoModule
             Close();
             Reason = null;
             using var draft = StreamingChartLoader.Scan(path, CancellationToken.None);
-            int count = draft.LogicalFloorCount;
+            count = draft.LogicalFloorCount;
             if (draft.UseStock) return Refuse(draft.Reason);
             if (draft.Status != LoadResult.Successful) { status = draft.Status; return Refuse(draft.Reason); }
             if (!installed) return Refuse("Virtual patches unavailable");

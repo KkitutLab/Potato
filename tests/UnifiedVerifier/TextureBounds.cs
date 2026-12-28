@@ -37,7 +37,12 @@ internal static class TextureBounds
         return false;
     }
 
-    private static bool Upload() => false;
+    // The render thread never tells how far it is.
+    private static bool Upload(ref int __result)
+    {
+        __result = int.MaxValue;
+        return false;
+    }
 
     private static bool Stock(string __0)
     {
@@ -60,6 +65,8 @@ internal static class TextureBounds
             Ordinary();
             Replace(typeof(TextureManager), "LoadTexture", nameof(Stock));
             Order();
+            Replace(typeof(TexturePrefetch), "Own", nameof(Own));
+            Asked();
         }
         finally { harmony.UnpatchAll(harmony.Id); }
         Console.WriteLine("Texture read-ahead bounds PASS");
@@ -84,7 +91,8 @@ internal static class TextureBounds
         Memory(batch, 0, 120);
         // Requests go past a full limit, and only they do.
         Take(batch, images, 7, 7);
-        Memory(batch, 400, 120);
+        // One image takes no more than half the budget from the others.
+        Memory(batch, 40, 120);
         Take(batch, images, 5, 5);
         frame += 2;
         // Every image taken makes room for the next one in chart order.
@@ -105,18 +113,18 @@ internal static class TextureBounds
     // Everything fits: the largest go first, and smaller ones fill the rest of the budget.
     private static void Roomy()
     {
-        var (batch, images) = Batch(80, Unlimited, 20, 40, 60, 28);
-        Pump(batch, images, 2, 0);
-        Decode(batch, images[2]);
+        var (batch, images) = Batch(100, Unlimited, 12, 32, 48, 28, 40);
+        Pump(batch, images, 2, 4, 0);
+        Decode(batch, images[2], images[4]);
         images[0].Failed = true;
         Decode(batch, images[0]);
         // A failed image returns its memory and goes to the game.
         Pump(batch, images);
-        Memory(batch, 60, 60);
+        Memory(batch, 88, 88);
         Require(images[0].Step == Step.Stock && batch.Take(images[0].Path) == null, "failed image kept");
         frame += 2;
         Pump(batch, images, 1, 3);
-        Memory(batch, 68, 60);
+        Memory(batch, 60, 88);
     }
 
     // The limit starts with the first image that charts were not read ahead for before, also where no more are taken.
@@ -149,7 +157,7 @@ internal static class TextureBounds
                 "{\"floor\":3,\"eventType\":\"CustomBackground\",\"bgImage\":\"a.png\"}],\"decorations\":[" +
                 string.Join(",", new[] { "c", "b", "a", "c" }.Select(name => $"{{\"eventType\":\"AddDecoration\",\"decorationImage\":\"{name}.png\"}}")) + "]}");
             using var draft = StreamingChartLoader.Scan(path, CancellationToken.None);
-            var names = (string[])Call(null, "Names", draft);
+            var names = (string[])Call(null, "Names", draft, new System.Collections.Concurrent.ConcurrentDictionary<string, TexturePrefetch.Use>());
             Require(names.SequenceEqual(new[] { "second.png", "a.png", "level.png", "c.png", "b.png", "swap.png" }), "order " + string.Join(" ", names));
         }
         finally { File.Delete(path); }
@@ -159,6 +167,30 @@ internal static class TextureBounds
         started.Clear();
         while ((bool)Call(batch, "LoadStock")) { }
         Require(started.SequenceEqual(new[] { 0, 1, 2 }), "stock order");
+    }
+
+    private static bool Own(Image __0, ref bool __result)
+    {
+        started.Add(__0.Order);
+        __result = __0.Path != "2";
+        return false;
+    }
+
+    // An image that only the player can decode is packed too when the game asks before its turn, also after a worker failed.
+    private static void Asked()
+    {
+        var (batch, images) = Batch(80, Unlimited, 40, 40, 40);
+        Set(batch, "packing", true);
+        images[1].Failed = true;
+        foreach (var image in images) image.Step = Step.Stock;
+        Get<List<Image>>(batch, "sized").Clear();
+        Get<List<Image>>(batch, "stock").AddRange(images);
+        Take(batch, images, 0, 0);
+        Take(batch, images, 1, 1);
+        Require(batch.Take("2") == null, "unreadable image kept");
+        started.Clear();
+        while ((bool)Call(batch, "LoadStock")) { }
+        Require(started.Count == 0, "decoded twice");
     }
 
     private static (TexturePrefetch, Image[]) Batch(long budget, long limit, params int[] sizes)

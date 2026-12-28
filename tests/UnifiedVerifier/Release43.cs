@@ -15,7 +15,7 @@ static partial class Program
         Require(store.Resolve("b a b").SequenceEqual(new[] { 0, 2, 1 }) &&
             store.Resolve(null).Single() == 3 && store.Resolve("  ").Single() == 3, "NO TAG or union");
         ref var s = ref store.At(0);
-        s.Visible = s.Legacy = true;
+        s.Visible = true;
         s.Opacity = 1;
         s.Scale = new Vector2(-1, 1);
         bool Visible() => (bool)AccessTools.Method(typeof(DecoBatch), "Visible").Invoke(null, new object[] { store.At(0) });
@@ -29,10 +29,6 @@ static partial class Program
         var rows = AccessTools.Field(typeof(DecoBatch), "rows");
         rows.SetValue(null, Array.CreateInstance(rows.FieldType.GetElementType(), 4));
         AccessTools.Field(typeof(DecoBatch), "owner").SetValue(null, store);
-        store.At(3).Order = short.MinValue;
-        var order = new[] { 2, 1, 3, 0 };
-        AccessTools.Method(typeof(DecoBatch), "Sort").Invoke(null, new object[] { order, order.Length });
-        Require(order.SequenceEqual(new[] { 3, 2, 1, 0 }), "signed depth and equal tie order");
         DecoBatch.Clear();
         Require(rows.GetValue(null) == null, "batch clear");
 
@@ -89,10 +85,7 @@ internal sealed partial class VirtualFixture
             Check(page.SequenceEqual(Enumerable.Range(0, store.Count).OrderBy(i => store.Ties[i]).ThenByDescending(i => i)), "tie draw order");
             int At(int id) => Array.IndexOf(page, id);
             Check(At(284) < At(277) && At(53) < At(54) && At(1029) < At(5), "row 277 draws over row 284");
-            var sorted = Enumerable.Range(0, store.Count).ToArray();
-            AccessTools.Method(typeof(DecoBatch), "Sort").Invoke(null, new object[] { sorted, sorted.Length });
-            Check(sorted.SequenceEqual(page), "tie heap order");
-            Check(page.SequenceEqual(sorted.OrderByDescending(store.TopKey)), "the top row wins a click");
+            Check(page.SequenceEqual(Enumerable.Range(0, store.Count).OrderByDescending(store.TopKey)), "the top row wins a click");
         }
         finally { DecoBatch.Clear(); }
         Console.WriteLine("4.6 same-depth 12-bit order PASS");

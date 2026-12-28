@@ -24,7 +24,7 @@ internal struct DecoState
     internal Color Color;
     internal DecPlacementType Placement;
     internal int Floor, Depth, Layer, SortingLayer, Order;
-    internal bool Visible, ForceHide, LockRotation, LockScale, Smooth, Legacy;
+    internal bool Visible, ForceHide, LockRotation, LockScale, Smooth;
     internal bool ChildPosition, ChildRotation, ChildScale, CanSwap;
     // A floor object, which has its own renderer, and one whose order follows its tile.
     internal bool External, Sync;
@@ -170,6 +170,7 @@ internal sealed partial class DecoStore
         ref var s = ref states[id];
         if (s.Mask == type) return;
         s.Mask = type;
+        if (Tests(type)) AddMasked(id);
         Mark(id, DecoDirty.Order);
     }
 
@@ -222,6 +223,7 @@ internal sealed partial class DecoStore
         DecoBatch.Remove(id);
         initial[id] = default;
         s = new DecoState { Source = s.Source, Native = d };
+        PlaceNative(id);
         return d;
     }
 

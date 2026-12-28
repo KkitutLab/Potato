@@ -7,15 +7,12 @@ using System.Runtime.CompilerServices;
 using HarmonyLib;
 using UnityEngine;
 using UnityStandardAssets.ImageEffects;
-using ModEntry = UnityModManagerNet.UnityModManager.ModEntry;
 
 namespace Potato;
 
 internal sealed class FilterRenderOptModule : IPotatoModule
 {
     public string Id => nameof(FilterRenderOptModule);
-    public string DisplayName => "Filter uniform uploads and scratch textures";
-    public string Category => "Rendering & Decos";
     public bool IsEnabled(PotatoSettings s) => s.FilterPropertyIds;
 
     // Single-pass effects with a private material, one setter per property and destruction on disable.
@@ -31,6 +28,7 @@ internal sealed class FilterRenderOptModule : IPotatoModule
         typeof(CameraFilterPackLegacy_TV_LED), typeof(CameraFilterPackLegacy_TV_Posterize),
         typeof(CameraFilterPackLegacy_Noise_TV), typeof(CameraFilterPackLegacy_Atmosphere_Rain),
         typeof(CameraFilterPackLegacy_Edge_Neon), typeof(CameraFilterPackLegacy_Drawing_Paper),
+        typeof(CameraFilterPackLegacy_Pixelisation_OilPaint), typeof(CameraFilterPackLegacy_Atmosphere_Snow_8bits),
         typeof(CameraFilterPack_Blur_GaussianBlur), typeof(CameraFilterPack_Blur_Radial),
         typeof(CameraFilterPack_Blur_Radial_Fast), typeof(CameraFilterPack_Blur_Noise),
         typeof(CameraFilterPack_Color_Chromatic_Aberration), typeof(CameraFilterPack_Color_Contrast),
@@ -45,7 +43,6 @@ internal sealed class FilterRenderOptModule : IPotatoModule
     private static ConditionalWeakTable<Material, Uniforms> cache = new();
     private static ConditionalWeakTable<MonoBehaviour, Uniforms> owners = new();
     internal static int generation;
-    private static ModEntry entry;
     internal static bool Installed { get; private set; }
 
     public void Apply(Harmony harmony, PotatoContext ctx)
@@ -54,26 +51,24 @@ internal sealed class FilterRenderOptModule : IPotatoModule
         foreach (var effect in effects) harmony.Patch(FilterGpuPassModule.Render(effect), transpiler: render);
         harmony.Patch(AccessTools.DeclaredMethod(typeof(scrVfxPlus), "ScrubToTime"),
             prefix: new HarmonyMethod(typeof(FilterRenderOptModule), nameof(Invalidate)));
-        harmony.Patch(AccessTools.DeclaredMethod(typeof(CameraMotionBlur), "OnDisable"),
-            prefix: new HarmonyMethod(typeof(FilterRtPool), nameof(FilterRtPool.Disable)));
-        // VideoBloom and its base classes declare no OnDisable callback.
-        FilterRtPool.Prepare();
-        // Owners of a joined run and the effects that may read its output.
+        // Filters that may rest or join, and the effects that may then read or draw to another image.
         FilterFusion.Apply(harmony, effects.Concat(new[]
         {
-            typeof(CameraFilterPackLegacy_Color_Invert), typeof(CameraFilterPackLegacy_Blur_Blurry),
-            typeof(CameraMotionBlur), typeof(VideoBloom)
+            typeof(CameraFilterPackLegacy_Color_Invert), typeof(CameraFilterPackLegacy_Real_VHS),
+            typeof(CameraFilterPackLegacy_TV_50), typeof(CameraFilterPackLegacy_TV_ARCADE),
+            typeof(CameraFilterPackLegacy_TV_Video3D), typeof(CameraFilterPackLegacy_Blizzard),
+            typeof(CameraFilterPackLegacy_Pixel_Pixelisation), typeof(CameraFilterPackLegacy_Edge_BlackLine),
+            typeof(CameraFilterPackLegacy_FX_Hexagon_Black), typeof(CameraFilterPackLegacy_FX_superDot),
+            typeof(CameraFilterPackLegacy_FX_8bits_gb), typeof(CameraFilterPackLegacy_FX_Funk),
+            typeof(CameraFilterPackLegacy_AAA_WaterDrop), typeof(CameraFilterPackLegacy_Oculus_NightVision1),
+            typeof(PolarScreen), typeof(CameraMotionBlur), typeof(VideoBloom)
         }));
         FilterChain.Apply(harmony);
-        entry = ctx?.Entry;
-        if (entry != null) entry.OnLateUpdate += ReleaseInactive;
         Installed = true;
     }
 
-    internal static bool Fuse(MonoBehaviour __instance, ref RenderTexture __0, RenderTexture __1) =>
-        FilterFusion.Render(__instance, ref __0, __1);
-
-    private static void ReleaseInactive(ModEntry _, float dt) => FilterRtPool.Prune();
+    internal static bool Fuse(MonoBehaviour __instance, ref RenderTexture __0, ref RenderTexture __1) =>
+        FilterFusion.Render(__instance, ref __0, ref __1);
 
     internal static void Invalidate() => generation++;
 
@@ -87,18 +82,14 @@ internal sealed class FilterRenderOptModule : IPotatoModule
     {
         Invalidate();
         FilterFusion.Forget();
-        FilterRtPool.Clear();
     }
 
     internal static void Shutdown()
     {
         Installed = false;
-        if (entry != null) entry.OnLateUpdate -= ReleaseInactive;
-        entry = null;
         cache = new();
         owners = new();
         FilterFusion.Shutdown();
-        FilterRtPool.Clear();
     }
 
     internal sealed class Uniforms

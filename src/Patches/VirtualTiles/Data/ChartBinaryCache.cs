@@ -4,7 +4,6 @@ using System.IO;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using ADOFAI;
 
 namespace Potato;
 
@@ -106,14 +105,26 @@ internal sealed class ChartBinaryCache
         return a;
     }
 
+    // On Windows a file cannot be replaced unless its readers share it, and its name is missing for a moment meanwhile.
+    private FileStream OpenShared()
+    {
+        for (int attempt = 0; ; attempt++)
+            try { return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete); }
+            catch (Exception ex) when (attempt < 50 && ex is IOException or UnauthorizedAccessException && (ex is not
+                (FileNotFoundException or DirectoryNotFoundException) || Replacing())) { Thread.Sleep(1); }
+    }
+
+    // The new file waits beside the old one until it takes the name.
+    private bool Replacing() => Directory.Exists(directory) &&
+        (Directory.GetFiles(directory, Path.GetFileName(path) + ".*").Length != 0 || File.Exists(path));
+
     internal bool TryRead(out ChartDraft result)
     {
         result = null;
-        if (!File.Exists(path)) return false;
         try
         {
             byte[] bytes;
-            using (var input = File.OpenRead(path))
+            using (var input = OpenShared())
             {
                 if (input.Length > MaxBytes || input.Length < key.Length + 8) return false;
                 bytes = new byte[input.Length];
@@ -167,7 +178,9 @@ internal sealed class ChartBinaryCache
                 }
             }
             if (stream.Position != end) return false;
-            File.SetLastWriteTimeUtc(path, DateTime.UtcNow);
+            // The time only orders the cleanup. Windows refuses it while another load replaces the file.
+            try { File.SetLastWriteTimeUtc(path, DateTime.UtcNow); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
             result = draft;
             return true;
         }

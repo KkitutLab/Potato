@@ -34,7 +34,7 @@ internal sealed partial class DecoStore
     private static bool HideAll => List is { } list && list && hideAll(list);
     private static bool LockAll => List is { } list && list && lockAll(list);
     // Publish restores the selection while the session is still returning.
-    private static bool Editing => EditorSession.Current is
+    internal static bool Editing => EditorSession.Current is
         { Stage: not (EditorStage.StartingPlay or EditorStage.Playing or EditorStage.PausedPlay) };
 
     private scrDecoration Lookup(int id)
@@ -110,7 +110,6 @@ internal sealed partial class DecoStore
     private void FollowEdits()
     {
         if (edits.Count == 0) return;
-        bool legacy = ADOBase.controller.disableV15Features;
         int frame = Time.frameCount;
         foreach (var pair in edits)
         {
@@ -119,7 +118,7 @@ internal sealed partial class DecoStore
             var d = lease.Image;
             // UpdateBordersSizes has just looked up every selected or hovered row.
             if (!d || !lease.Preview && frame > lease.Used + 1) { expired.Add(id); continue; }
-            d.LogicUpdate(legacy);
+            d.LogicUpdate(true);
             if (lease.Preview) continue;
             ref var s = ref states[id];
             if (s.Position.Equals(d.pivotPosVec) && s.Pivot.Equals(d.pivotOffsetVec) &&
@@ -181,12 +180,12 @@ internal sealed partial class DecoStore
         ref var old = ref states[id];
         var next = new DecoState { Source = e, CanSwap = old.CanSwap };
         manager.imageHolder.customSprites.TryGetValue(e.GetString("decorationImage") ?? "", out var image);
-        bool drawable = Own(ref next, ADOBase.controller.disableV15Features) == Reject.None && image != null && image.sprite && image.texture;
+        bool drawable = Own(ref next) == Reject.None && image != null && image.sprite && image.texture;
         if (drawable)
         {
-            Setup(ref next, image, ADOBase.controller.disableV15Features, VirtualTileRuntime.Store.Count);
+            Setup(ref next, image, VirtualTileRuntime.Store.Count);
             // The batch reserves depths and texture runs when it binds.
-            bool ownRun = old.CanSwap || !old.Legacy || old.Blend != DecorationBlendMode.None;
+            bool ownRun = old.CanSwap || old.Blend != DecorationBlendMode.None;
             drawable = !IsMask(old) && !IsMask(next) && (old.Blend == DecorationBlendMode.None) == (next.Blend == DecorationBlendMode.None) && Slots.TryGetValue(Slot(next.Depth), out var members) && members.Contains(id) &&
                 (ownRun || ReferenceEquals(next.Sprite, initial[id].Sprite) && next.Smooth == initial[id].Smooth &&
                     next.Tile.Equals(initial[id].Tile) && next.Blend == DecorationBlendMode.None) &&
@@ -285,7 +284,7 @@ internal sealed partial class DecoStore
             if ((DecoBatch.effective[id >> 5] & (1u << (id & 31))) != 0 && Inside(DecoBatch.Evaluate(id), point) &&
                 !store.states[id].Source.locked) hits.Add(id);
         foreach (var row in store.masks)
-            if (row.Mask.enabled && DecoBatch.Image(store.states[row.Id].Sprite) is { } shape &&
+            if (row.Shown && DecoBatch.Image(store.states[row.Id].Sprite) is { } shape &&
                 Inside(DecoBatch.Corners(store.states[row.Id], shape, DecoBatch.pose), point) && !store.states[row.Id].Source.locked) hits.Add(row.Id);
     }
 

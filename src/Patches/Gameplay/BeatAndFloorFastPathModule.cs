@@ -20,8 +20,6 @@ internal sealed class DummyParentWatch : MonoBehaviour
 public sealed class BeatAndFloorFastPathModule : IPotatoModule
 {
     public string Id => nameof(BeatAndFloorFastPathModule);
-    public string DisplayName => "Beat and floor updates";
-    public string Category => "Gameplay & VFX";
     public bool IsEnabled(PotatoSettings settings) => settings.BeatAndFloorFastPath;
 
     private static readonly AccessTools.FieldRef<List<scrFloor>, int> Version =

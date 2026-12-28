@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using ADOFAI;
 using DG.Tweening;
 using DG.Tweening.Core.Easing;
 using UnityEngine;
+using static Potato.Scalar;
 using E = ADOFAI.LevelEventType;
 using Arrival = TrackAnimationType;
 using Departure = TrackAnimationType2;
@@ -58,7 +60,7 @@ internal sealed partial class VirtualFloorStore
         internal Ease Ease;
         internal float Duration;
         internal int Writes, Lo, Hi;
-        internal readonly List<Activation> Log = new(1);
+        internal readonly RefList<Activation> Log = new() { Capacity = 1 };
     }
 
     private sealed class Node
@@ -72,7 +74,10 @@ internal sealed partial class VirtualFloorStore
     {
         internal Range Range;
         internal int Index;
-        internal Activation Current => Range.Log[Index];
+        internal ref Activation Current
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)] get => ref Range.Log[Index];
+        }
     }
 
     private static readonly string[] PaintKeys = { "trackColor", "secondaryTrackColor", "trackColorType",
@@ -83,7 +88,7 @@ internal sealed partial class VirtualFloorStore
     private Animation baseAnimation = new() { Reference = 1, Previous = 1, Enabled = true };
     private readonly List<Paint> paints = new();
     private readonly List<Animation> animations = new();
-    private readonly List<Frame> frames = new();
+    private readonly RefList<Frame> frames = new();
     private readonly List<VirtualRangeDescriptor> descriptors = new();
     private readonly Dictionary<long, Range> ranges = new();
     private Node root;
@@ -129,6 +134,8 @@ internal sealed partial class VirtualFloorStore
     private int currentId;
     private float chartMinX, chartMaxX, chartMinY, chartMaxY;
     private double scrubTime = double.NegativeInfinity;
+    // Every tween that the seek started is complete.
+    private bool landed;
     internal IReadOnlyList<VirtualRangeDescriptor> Ranges => descriptors;
     internal int RangeActivationCount => serial;
     internal int Revision { get; private set; }
@@ -332,7 +339,7 @@ internal sealed partial class VirtualFloorStore
         if (scrub)
         {
             float elapsed = ((float)time - (float)item.StartTime) / songPitch - calibration;
-            complete = time >= item.StartTime + item.Duration || Approximately((float)time, (float)(item.StartTime + item.Duration));
+            complete = landed || time >= item.StartTime + item.Duration || Approximately((float)time, (float)(item.StartTime + item.Duration));
             // Completed tweens tie at the seek time, so their order decides which one shows.
             if (!complete) clock -= Math.Max(0, elapsed);
         }
@@ -359,7 +366,7 @@ internal sealed partial class VirtualFloorStore
         {
             foreach (var r in id < n.Center ? n.Low : n.High)
             {
-                var d = r.Descriptor;
+                ref readonly var d = ref r.Descriptor;
                 if (id < d.Lo || id > d.Hi) break;
                 if (r.Log.Count == 0 || (id - d.Lo) % d.Stride != 0 && d.Type != E.RecolorTrack) continue;
                 int index = 0;
@@ -454,7 +461,7 @@ internal sealed partial class VirtualFloorStore
         }
 
         private static bool Apart(float a, float b) =>
-            Math.Abs(a - b) > 1e-5f * Math.Max(Math.Abs(a), Math.Abs(b)) + 1e-36f;
+            Abs((float)(a - b)) > 1e-5f * Math.Max(Abs(a), Abs(b)) + 1e-36f;
     }
 
     // Replays only the ranges that can still show on a floor. A property needs nothing older than its last sure
@@ -546,22 +553,15 @@ internal sealed partial class VirtualFloorStore
     }
 
     // Before the song starts, dspTimeSong is stale or zero. Hold the seek state, as scrVfxPlus.Update does.
-    // Once playing, scrConductor's dspTime extrapolation can snap back when AudioSettings.dspTime updates;
-    // vanilla events and tweens never rewind without a Seek, so hold the attempt's high-water mark.
-    internal double VisualTime(double song, bool started)
-    {
-        if (double.IsNegativeInfinity(scrubTime)) return song;
-        if (!started) return scrubTime;
-        double floor = frames.Count != 0 ? Math.Max(scrubTime, frames[frames.Count - 1].Song) : scrubTime;
-        return Math.Max(song, floor);
-    }
+    // Later the audio clock corrects itself a few milliseconds back many times a second. Stock never takes back what has started.
+    internal double VisualTime(double song, bool started) => double.IsNegativeInfinity(scrubTime) ? song : !started ? scrubTime :
+        Math.Max(Math.Max(song, scrubTime), frames.Count == 0 ? scrubTime : frames[frames.Count - 1].Song);
 
     internal void SetFrame(double songTime, float unityTime, float tweenTime, float pitch,
         float calibration, float volume, int currentId, bool paused)
     {
         FrameVersion++;
-        if (frames.Count == 0 && !paused || songTime < frameSong || calibration != this.calibration || pitch != framePitch)
-            Revision++;
+        if (frames.Count == 0 && !paused || songTime < frameSong || calibration != this.calibration || pitch != framePitch) Revision++;
         frameSong = songTime;
         this.unityTime = unityTime;
         if (frames.Count == 0) clockOrigin = tweenTime - (float)((double.IsNegativeInfinity(scrubTime) ? songTime : scrubTime) / songPitch);
@@ -578,13 +578,15 @@ internal sealed partial class VirtualFloorStore
             // The first frame anchors tweens created by Seek, and later frames anchor animations that started there.
             // Holding at the same song time (e.g. during a dspTime snap-back) must not shift those start clocks.
             if (frames.Count != 0 && songTime <= scrubTime) return;
-            if (frames.Count == 0 || frames[frames.Count - 1].Song < songTime) frames.Add(f);
+            // Frames can share a song time. Each keeps its volume, and the first one dates the tweens that start there.
+            if (frames.Count == 0 || frames[frames.Count - 1].Song <= songTime) frames.Add(f);
         }
     }
 
-    private double Clock(double song) => song == frameSong && frames.Count != 0 ? tweenTime : StartClock(song);
+    private double Clock(double song) => frames.Count != 0 && song == frameSong ? tweenTime : FirstClock(song);
 
-    private double StartClock(double song)
+    // The clock of the first frame that reached this song time.
+    private double FirstClock(double song)
     {
         if (frames.Count == 0) return song / songPitch;
         int lo = 0, hi = frames.Count;
@@ -598,13 +600,13 @@ internal sealed partial class VirtualFloorStore
         return lo < frames.Count ? frames[lo].Clock : tweenTime + (song - frameSong) / (framePitch > 0 ? framePitch : songPitch);
     }
 
-    // A seek runs earlier work at its own fixed clock. StartClock keeps already-reached thresholds anchored.
-    private double Past(double at) => at <= scrubTime ? scrubTime / songPitch : StartClock(at);
+    // A seek runs earlier work at its own fixed clock. Clock(scrubTime) stays live while the song is held there.
+    private double Past(double at) => at <= scrubTime ? scrubTime / songPitch : FirstClock(at);
 
     private double AnimationStart(float threshold, ref float duration)
     {
-        if (threshold > scrubTime) return StartClock(threshold);
-        if (scrubTime >= (double)threshold + duration || Approximately((float)scrubTime, threshold + duration)) duration = 0;
+        if (threshold > scrubTime) return FirstClock(threshold);
+        if (landed || scrubTime >= (double)threshold + duration || Approximately((float)scrubTime, threshold + duration)) duration = 0;
         return scrubTime / songPitch - (duration == 0 ? 0 : Math.Max(0, ((float)scrubTime - threshold) / songPitch - calibration));
     }
 
@@ -910,7 +912,7 @@ internal sealed partial class VirtualFloorStore
     }
 
     private static bool Approximately(float a, float b) =>
-        Math.Abs(a - b) < Math.Max(1e-6f * Math.Max(Math.Abs(a), Math.Abs(b)), 8 * float.Epsilon);
+        Abs((float)(a - b)) < Math.Max(1e-6f * Math.Max(Abs(a), Abs(b)), 8 * float.Epsilon);
 
     private struct Channel
     {
@@ -919,6 +921,8 @@ internal sealed partial class VirtualFloorStore
         internal Ease Ease;
         internal int Order;
         internal Channel(float value) : this() { From = To = value; }
+        // The same for a channel that is all zero.
+        internal void Rest(float value) { From = value; To = value; }
         internal float At(double clock)
         {
             if (Duration <= 0 || clock >= Start + Duration) return To;
@@ -1011,9 +1015,9 @@ internal sealed partial class VirtualFloorStore
     private void ApplyRange(ref State s, in Cursor cursor, int id, int parity, Vector3 origin, int order, int mask = -1)
     {
         var r = cursor.Range;
-        var d = r.Descriptor;
-        d.Mask &= mask;
-        var activation = cursor.Current;
+        ref readonly var d = ref r.Descriptor;
+        mask &= d.Mask;
+        ref readonly var activation = ref cursor.Current;
         double start = activation.Clock, at = activation.Scrub ? scrubTime / songPitch : start;
         if ((id - d.Lo) % d.Stride != 0)
         {
@@ -1023,20 +1027,20 @@ internal sealed partial class VirtualFloorStore
         float duration = activation.Complete ? 0 : r.Duration;
         if (d.Type == E.MoveTrack)
         {
-            if ((d.Mask & 1) != 0)
+            if ((mask & 1) != 0)
             {
                 Axis(ref s.X, s.VectorX, origin.x + d.Offset.x, start, at, duration, r.Ease, order);
                 Axis(ref s.Y, s.VectorY, origin.y + d.Offset.y, start, at, duration, r.Ease, order);
             }
-            if ((d.Mask & 2) != 0) s.Rotation.Write(d.Rotation, start, duration, r.Ease, order, true);
-            if ((d.Mask & 4) != 0)
+            if ((mask & 2) != 0) s.Rotation.Write(d.Rotation, start, duration, r.Ease, order, true);
+            if ((mask & 4) != 0)
             {
                 float capturedX = Combined(s.SX, s.VectorSX, at);
                 Axis(ref s.SX, s.VectorSX, d.Scale.x, start, at, duration, r.Ease, order);
                 Axis(ref s.SY, s.VectorSY, d.Scale.y, start, at, duration, r.Ease, order,
                     !Approximately(capturedX, Combined(s.SX, s.VectorSX, at)));
             }
-            if ((d.Mask & 8) != 0) s.Alpha.Write(d.Opacity, start, duration, r.Ease, order);
+            if ((mask & 8) != 0) s.Alpha.Write(d.Opacity, start, duration, r.Ease, order);
             if (activation.Scrub && parity < 0)
             {
                 s.X.Scrub(activation); s.Y.Scrub(activation); s.Rotation.Scrub(activation);
@@ -1052,7 +1056,7 @@ internal sealed partial class VirtualFloorStore
             s.OldUnity = activation.Unity;
             s.OldVolume = activation.Volume;
             s.Glow.Duration = 0;
-            PatchPaint(ref s.Paint, in r.Paint, d.Mask, true);
+            PatchPaint(ref s.Paint, in r.Paint, mask, true);
             // Rainbow keeps the renderer's existing alpha.
             if (s.Paint.Mode == TrackColorType.Rainbow)
                 s.Paint.Alpha = Pixel(in s.OldPaint, id, parity, s.OldUnity, s.OldVolume).a;
@@ -1063,7 +1067,7 @@ internal sealed partial class VirtualFloorStore
                 s.ColorMix = new Channel(0);
                 s.ColorMix.Write(1, start, duration, r.Ease, order);
             }
-            if ((d.Mask & 512) != 0 && parity < 0) s.Glow.Write(s.Paint.Glow, start, duration, r.Ease, order);
+            if ((mask & 512) != 0 && parity < 0) s.Glow.Write(s.Paint.Glow, start, duration, r.Ease, order);
         }
     }
 
@@ -1293,7 +1297,7 @@ internal sealed partial class VirtualFloorStore
             for (int i = last.Serial; indexed ? heapCount != 0 : i < serial; i++)
             {
                 var cursor = indexed ? Pop() : journal[i];
-                var d = cursor.Range.Descriptor;
+                ref readonly var d = ref cursor.Range.Descriptor;
                 if (id < d.Lo || id > d.Hi || (id - d.Lo) % d.Stride != 0 && d.Type != E.RecolorTrack) continue;
                 double at = cursor.Current.Song;
                 if (at > song || arrive && at <= times.Appear || depart && at <= times.Disappear) goto Rebuild;
@@ -1303,15 +1307,13 @@ internal sealed partial class VirtualFloorStore
         }
     Rebuild:
         order = 0;
-        s = new State
-        {
-            X = new Channel(origin.x), Y = new Channel(origin.y), VectorX = new Channel(origin.x), VectorY = new Channel(origin.y),
-            SX = new Channel(a.Scale), SY = new Channel(a.Scale), VectorSX = new Channel(a.Scale), VectorSY = new Channel(a.Scale),
-            Rotation = new Channel(a.Rotation), Alpha = new Channel(parity < 0 ? a.Opacity : 1),
-            ColorMix = new Channel(1), Paint = paints[a.Paint], Order = (100 + Count - id) * 5
-        };
+        s = default;
+        s.X.Rest(origin.x); s.Y.Rest(origin.y); s.VectorX.Rest(origin.x); s.VectorY.Rest(origin.y);
+        s.SX.Rest(a.Scale); s.SY.Rest(a.Scale); s.VectorSX.Rest(a.Scale); s.VectorSY.Rest(a.Scale);
+        s.Rotation.Rest(a.Rotation); s.Alpha.Rest(parity < 0 ? a.Opacity : 1); s.ColorMix.Rest(1);
+        s.Paint = paints[a.Paint]; s.Order = (100 + Count - id) * 5;
         s.Paint.Duration /= songPitch;
-        s.Glow = new Channel(s.Paint.Glow);
+        s.Glow.Rest(s.Paint.Glow);
         s.Extend = -1;
         if (brief && !tried)
         {
@@ -1367,7 +1369,7 @@ internal sealed partial class VirtualFloorStore
     // A seek from tile 0 scrubs in floor order. Every other pass runs by time, then floor.
     private bool Precedes(in Cursor cursor, int id, double time)
     {
-        var a = cursor.Current;
+        ref readonly var a = ref cursor.Current;
         int floor = commands[(int)cursor.Range.Descriptor.Key].FloorId;
         return floorOrder && a.Scrub && time <= scrubTime ? floor <= id : a.Song < time || a.Song == time && floor <= id;
     }
@@ -1383,20 +1385,17 @@ internal sealed partial class VirtualFloorStore
         bool ccw = (bits & Ccw) != 0;
         float arc = swirl ? (float)M((float)entryAngle[id], (float)exitAngle[id], ccw ? -1 : 1) : 0;
         float alpha = s.Alpha.At(clock);
-        pose = new TilePose
-        {
-            Position = new Vector3(Combined(s.X, s.VectorX, clock), Combined(s.Y, s.VectorY, clock)),
-            Scale = new Vector3(Combined(s.SX, s.VectorSX, clock), Combined(s.SY, s.VectorSY, clock), 1),
-            Euler = new Vector3(0, 0, s.Rotation.At(clock)), Order = s.Order, Opacity = alpha, HoldOpacity = alpha,
-            Extend = s.Extend, Glow = s.Glow.At(clock), Color = color, Shadow = s.Paint.Shadow, IconColor = Color.white,
-            TopGlow = color, BottomGlow = color, TextureId = s.Paint.Texture, TextureScale = s.Paint.TextureScale,
-            Style = s.Paint.Style, Outline = s.Paint.Outline, Body = true, Top = true, Bottom = true,
-            Icon = icon, IconScale = (bits & HideIcon) != 0 ? 0 : 1, CustomIcon = (bits & Custom) != 0,
-            FlipIcon = swirl && ccw, RedSwirl = swirl && (arc > 1e-6f || (bits & Mid) != 0) && arc < 3.1415918f,
-            GraySpeed = id <= currentId, IconId = -1, SpriteId = -1, OutlineId = -1,
-            Flash = 0, FlashColor = 0, UV2Offset = default, IconAngle = 0, SortingLayerId = 0,
-            Layer = 0, DontChangeSprite = true, DisableGlow = false
-        };
+        // An object initializer would fill a copy first and clear that copy on every call.
+        pose = default;
+        pose.Position.x = Combined(s.X, s.VectorX, clock); pose.Position.y = Combined(s.Y, s.VectorY, clock);
+        pose.Scale.x = Combined(s.SX, s.VectorSX, clock); pose.Scale.y = Combined(s.SY, s.VectorSY, clock); pose.Scale.z = 1;
+        pose.Euler.z = s.Rotation.At(clock); pose.Order = s.Order; pose.Opacity = pose.HoldOpacity = alpha;
+        pose.Extend = s.Extend; pose.Glow = s.Glow.At(clock); pose.Color = color; pose.Shadow = s.Paint.Shadow; pose.IconColor = Color.white;
+        pose.TopGlow = color; pose.BottomGlow = color; pose.TextureId = Skin(s.Paint); pose.TextureScale = s.Paint.TextureScale;
+        pose.Style = s.Paint.Style; pose.Outline = s.Paint.Outline; pose.Body = pose.Top = pose.Bottom = true;
+        pose.Icon = icon; pose.IconScale = (bits & HideIcon) != 0 ? 0 : 1; pose.CustomIcon = (bits & Custom) != 0;
+        pose.FlipIcon = swirl && ccw; pose.RedSwirl = swirl && (arc > 1e-6f || (bits & Mid) != 0) && arc < 3.1415918f;
+        pose.GraySpeed = id <= currentId; pose.IconId = pose.SpriteId = pose.OutlineId = -1; pose.DontChangeSprite = true;
     }
 
     private bool Reached(int id, float time) => !capped || time < frontier || time == frontier && id < frontierId;

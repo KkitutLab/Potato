@@ -15,7 +15,7 @@ internal sealed partial class VirtualFixture
             store.At(next).Source = e;
             store.Index(next++, e.GetString("tag"));
         }
-        bool[] rows = store.Classify(game, level.version < 15);
+        bool[] rows = store.Classify(game);
         bool Missing(string file) => !File.Exists(Path.Combine(Path.GetDirectoryName(path), file));
         for (int i = 0; i < rows.Length; i++)
             if (rows[i] && Missing(store.At(i).Source.GetString("decorationImage")))

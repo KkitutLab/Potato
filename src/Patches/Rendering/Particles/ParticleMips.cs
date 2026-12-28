@@ -204,7 +204,7 @@ internal static unsafe class ParticleMips
                         ((uint*)b)[y * w + x] = ((uint*)a)[Math.Min(y, height - 1) * width + Math.Min(x, width - 1)];
         }
         var blocks = new byte[w * h];
-        fixed (byte* from = full, to = blocks) BlockCodec.Encode((IntPtr)from, w, 4, (IntPtr)to, 0, h / 4);
+        fixed (byte* from = full, to = blocks) NativeCodec.Encode((IntPtr)from, w, 4, (IntPtr)to, 0, h / 4);
         return blocks;
     }
 
