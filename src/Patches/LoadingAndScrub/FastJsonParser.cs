@@ -257,28 +257,18 @@ public static unsafe class FastJsonParser
             return BoxFloat((negative ? -n : n) / (float)scale);
         }
 
+        // MiniJSON reads a word with a decimal point as a float and any other as an int. What does not parse is zero.
         private object SlowNumber()
         {
             char* start = pos;
             Word();
             var word = new ReadOnlySpan<char>(start, (int)(pos - start));
-            // TryParse alone permits leading zeroes, missing fraction digits and trailing NULs.
-            int first = word[0] == '-' ? 1 : 0;
-            if (first == word.Length || (uint)(word[first] - '0') > 9 ||
-                (uint)(word[word.Length - 1] - '0') > 9 ||
-                word[first] == '0' && word.Length > first + 1 && (uint)(word[first + 1] - '0') <= 9)
-                throw new FormatException("Invalid JSON number");
-            int marker = word.IndexOfAny('.', 'e', 'E');
-            if (marker < 0)
+            if (word.IndexOf('.') < 0)
             {
-                if (!int.TryParse(word, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int integer))
-                    throw new FormatException("Invalid JSON integer");
+                int.TryParse(word, NumberStyles.Integer, CultureInfo.InvariantCulture, out int integer);
                 return Integer(integer);
             }
-            if (word[marker] == '.' && (uint)(word[marker + 1] - '0') > 9 ||
-                !float.TryParse(word, NumberStyles.Float, CultureInfo.InvariantCulture, out float value) ||
-                !float.IsFinite(value))
-                throw new FormatException("Invalid JSON number");
+            float.TryParse(word, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out float value);
             return value;
         }
 

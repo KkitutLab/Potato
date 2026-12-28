@@ -11,7 +11,7 @@ namespace Potato;
 // the clock always come from the current session.
 internal sealed class ChartBinaryCache
 {
-    private const int Format = 3, MaxBytes = 128 << 20, Chunk = 1 << 20;
+    private const int Format = 4, MaxBytes = 128 << 20, Chunk = 1 << 20;
     private readonly string directory, path;
     private readonly byte[] key;
     private readonly bool editor;

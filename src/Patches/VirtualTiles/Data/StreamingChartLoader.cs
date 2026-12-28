@@ -288,53 +288,33 @@ internal static partial class StreamingChartLoader
             return result;
         }
 
+        // As MiniJSON: a word with a decimal point is a float, any other an int, and what does not parse is zero.
         private float Number()
         {
             int n = 0;
             bool negative = Peek() == '-';
             if (negative) { number[n++] = (byte)'-'; pos++; }
             int c = Peek();
-            if ((uint)(c - '0') > 9) throw Error();
-            bool zero = c == '0';
             long value = 0;
-            do
+            while ((uint)(c - '0') <= 9)
             {
-                if (n >= number.Length) throw Error();
+                if (n == number.Length) throw Error();
                 number[n++] = (byte)c;
-                value = value * 10 + c - '0';
+                if (value < 1L << 40) value = value * 10 + c - '0';
                 pos++;
                 c = Peek();
-            } while (!zero && (uint)(c - '0') <= 9);
-            if (c != '.' && c != 'e' && c != 'E')
-            {
-                WordEnd(c);
-                if (n > 11 || value > (negative ? 2147483648L : int.MaxValue)) throw Error("Integer overflow");
-                return negative ? -value : value;
             }
-            if (c == '.')
+            if (n == 0) throw Error();
+            if (WordEnd(c)) return value > (negative ? 2147483648L : int.MaxValue) ? 0 : negative ? -value : value;
+            bool point = false;
+            do
             {
-                if (n >= number.Length) throw Error();
+                if (n == number.Length) throw Error();
+                point |= c == '.';
                 number[n++] = (byte)c;
                 pos++;
-                Digits(ref n);
-            }
-            else if (start >= 0)
-            {
-                // Keep saved records readable by MiniJSON, which needs a decimal point for floats.
-                Capture();
-                start = pos;
-                if (used + 2 > scratch.Length) Array.Resize(ref scratch, used + 2);
-                scratch[used++] = (byte)'.';
-                scratch[used++] = (byte)'0';
-            }
-            if (Peek() == 'e' || Peek() == 'E')
-            {
-                if (n >= number.Length - 2) throw Error();
-                number[n++] = buffer[pos++];
-                if (Peek() == '+' || Peek() == '-') number[n++] = buffer[pos++];
-                Digits(ref n);
-            }
-            WordEnd(Peek());
+                c = Peek();
+            } while (!WordEnd(c));
             int bucket = 0;
             for (int i = 0; i < n; i++) bucket = (bucket * 31 + number[i]) & 255;
             var cached = decimalKeys[bucket];
@@ -346,28 +326,24 @@ internal static partial class StreamingChartLoader
             }
             Span<char> digits = stackalloc char[n];
             for (int i = 0; i < n; i++) digits[i] = (char)number[i];
-            if (!float.TryParse(digits, NumberStyles.Float, CultureInfo.InvariantCulture,
-                    out var result) || !float.IsFinite(result)) throw Error("Invalid float");
+            float result;
+            if (point) float.TryParse(digits, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out result);
+            else
+            {
+                int.TryParse(digits, NumberStyles.Integer, CultureInfo.InvariantCulture, out int whole);
+                result = whole;
+            }
             if (cached == null || cached.Length != n) cached = decimalKeys[bucket] = new byte[n];
             Buffer.BlockCopy(number, 0, cached, 0, n);
             decimalValues[bucket] = result;
             return result;
         }
 
-        private void Digits(ref int n)
+        // The end of a worker's buffer is not the end of a word.
+        private bool WordEnd(int c)
         {
-            do
-            {
-                if (n >= number.Length || (uint)(Peek() - '0') > 9) throw Error();
-                number[n++] = buffer[pos++];
-            } while ((uint)(Peek() - '0') <= 9);
-        }
-
-        // Missing commas cannot split a single MiniJSON word such as 01 or truefalse.
-        private void WordEnd(int c)
-        {
-            if (c is not (',' or ']' or '}' or ' ' or '\t' or '\r' or '\n' or '{' or '[' or '"'))
-                throw Error();
+            if (c < 0) throw Error();
+            return c is ',' or ']' or '}' or ' ' or '\t' or '\r' or '\n' or '{' or '[' or ':' or '"';
         }
 
         private readonly Dictionary<string, LevelEventType> eventTypes = new(StringComparer.Ordinal);
@@ -545,7 +521,7 @@ internal static partial class StreamingChartLoader
             else if (c == 't') { pos++; Expect('r'); Expect('u'); Expect('e'); }
             else if (c == 'f') { pos++; Expect('a'); Expect('l'); Expect('s'); Expect('e'); }
             else { Number(); return; }
-            WordEnd(Peek());
+            if (!WordEnd(Peek())) throw Error();
         }
 
         private void Quoted()

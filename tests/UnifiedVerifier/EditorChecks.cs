@@ -62,7 +62,7 @@ internal sealed partial class VirtualFixture
                 catch (FormatException e) when (e.Message == "Effect anchor budget exceeded") { }
             }
             const string fixture = """
-                {"settings":{"version":19,"bpm":120,"tileShape":"Long"},"angleData":[0,999,360,1E-05,90,180,0,90,0,0,90,0],
+                {"settings":{"version":19,"bpm":120,"tileShape":"Long"},"angleData":[0,999,360,1.0E-05,90,180,0,90,0,0,90,0],
                  "actions":[{"floor":2,"eventType":"Twirl"},{"floor":1,"eventType":"Bookmark"},
                  {"floor":2,"eventType":"MultiPlanet","planets":"ThreePlanets"},
                  {"floor":2,"eventType":"Twirl"},{"floor":2,"eventType":"Twirl","active":false,"extension":{"x":1}},
@@ -84,7 +84,7 @@ internal sealed partial class VirtualFixture
             var loader = new EditorLoader();
             Check(loader.Probe(path, VirtualTileMode.Off, out _) == OpenRoute.Stock &&
                 loader.Probe(path, VirtualTileMode.On, out _) == OpenRoute.Virtual, "small routing");
-            var original = Decode(fixture.Replace("1E-05", "1.0E-05").Replace("1e5", "1.0e5"));
+            var original = Decode(fixture);
             using var d = Open(path);
             Project(d);
             Check(d.Count == 13 && d.CountRows(2, E.Twirl, false) == 3 && d.AngleOf(4) == 1e-5f &&
@@ -110,7 +110,7 @@ internal sealed partial class VirtualFixture
                 stock.levelEvents.Select(Payload).SequenceEqual(original.levelEvents.OrderBy(e => e.floor).Select(Payload)) &&
                 stock.decorations.Select(Payload).SequenceEqual(original.decorations.Select(Payload)) &&
                 stock.decorations.Single().floor == 3 && stock.decorations.Single().GetString("decText") == "🧊" &&
-                json.Contains("\"extension\":{\"x\":1}") && json.Contains("\"x\":{\"n\":1.0e5}"), "stock decode parity");
+                json.Contains("\"extension\":{\"x\":1}") && json.Contains("\"x\":{\"n\":1e5}"), "stock decode parity");
             Console.WriteLine("3.1 small stock/editor parity, mixed Twirls, RepeatEvents, editorOnly and decorations PASS");
             Versions(path, Path.Combine(dir, "legacy.adofai"), Decode);
             SpriteTiles(path);

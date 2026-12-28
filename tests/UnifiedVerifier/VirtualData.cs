@@ -28,7 +28,7 @@ internal sealed partial class VirtualFixture
                     d.TwirlBits[0] == 2 && d.Presence[0] == 6, d.Reason ?? "reordered path");
                 Check(((string)StreamingChartLoader.ScanSettingsOnly(path)["song"]).EndsWith("☃\"한글"), "settings");
             }
-            File.WriteAllText(path, "{\"settings\":{\"version\":19,\"offset\":1e5},\"actions\":[],\"angleData\":[1E-05,-2e+1]}");
+            File.WriteAllText(path, "{\"settings\":{\"version\":19,\"offset\":1.0e5},\"actions\":[],\"angleData\":[1.0E-05,-2.0e+1]}");
             using (var d = StreamingChartLoader.Scan(path, default, true))
                 Check(!d.UseStock && Convert.ToSingle(d.Settings["offset"]) == 100000 && d.Angles[0] == 1e-5f &&
                     d.Angles[1] == -20 && System.Text.Encoding.UTF8.GetString(d.SettingsSource).Contains("1.0e5"), "scientific input");
@@ -57,7 +57,25 @@ internal sealed partial class VirtualFixture
                 try { FastJsonParser.Parse(cut); throw new Exception("accepted a cut string"); }
                 catch (FormatException) { }
             }
-            foreach (string bad in new[] { "1e", "1e-", "1.E2", "1e++2", "1e999", "01", "tru", "\"x\\u1x00\"", "[1}", new string('[', 513) + new string(']', 513) })
+            // Every reader gives a number the value that MiniJSON gives it.
+            foreach (string word in new[] { "10000000000", "-10000000000", "2147483647", "2147483648", "-2147483648", "-2147483649",
+                "99999999999999999999999999", "0000000000000000000000012", "01", "-01", "007.5", "1E+08", "1e5", "1e", "1x", "1.E2", "5.", "1.2.3",
+                "1.0e", "1.0e++2", "1.0e999", "-1.0e999", "1.0E+08", "-0", "-0.0", "-", "-.5", "-Infinity", "0x10", "1\f", "1\ufeff", "123456789.25" })
+            {
+                object stock = GDMiniJSON.Json.Deserialize(word);
+                int bits = BitConverter.SingleToInt32Bits(Convert.ToSingle(stock));
+                bool Same(object value) => value.GetType() == stock.GetType() && BitConverter.SingleToInt32Bits(Convert.ToSingle(value)) == bits;
+                foreach (bool pool in new[] { false, true })
+                    Check(Same(FastJsonParser.Parse(word, pool)) && Same(((List<object>)FastJsonParser.Parse("[" + word + "]", pool))[0]), "number " + word);
+                File.WriteAllText(path, "{\"settings\":{\"version\":19,\"offset\":" + word + "},\"angleData\":[" + word + ",0],\"actions\":[]," +
+                    "\"decorations\":[{\"eventType\":\"AddDecoration\",\"depth\":" + word + "}]}");
+                foreach (bool edit in new[] { false, true })
+                    using (var d = StreamingChartLoader.Scan(path, default, edit))
+                        Check(d.Status == LoadResult.Successful && Same(d.Settings["offset"]) && Same(d.Decode(d.Decorations[0])["depth"]) &&
+                            BitConverter.SingleToInt32Bits(d.Angles[0]) == bits &&
+                            System.Text.Encoding.UTF8.GetString(d.SettingsSource).Contains(":" + word + "}"), "number in a chart " + word + ": " + d.Reason);
+            }
+            foreach (string bad in new[] { "tru", "\"x\\u1x00\"", "[1}", new string('[', 513) + new string(']', 513) })
             {
                 File.WriteAllText(path, "{\"settings\":{\"version\":19},\"actions\":[],\"angleData\":[0],\"extra\":" + bad + ",\"n\":1}");
                 using var d = StreamingChartLoader.Scan(path, CancellationToken.None);
@@ -86,7 +104,7 @@ internal sealed partial class VirtualFixture
                 for (int i = 0; i < words.Length; i++)
                 {
                     float expected = float.Parse(words[i], System.Globalization.CultureInfo.InvariantCulture);
-                    if (words[i] == "-0") expected = 0; // A whole number has no sign at zero.
+                    if (words[i] is "-0" or "1E-05") expected = 0; // Without a decimal point it is an int, which has no sign at zero.
                     Check(BitConverter.SingleToInt32Bits(d.Angles[i]) == BitConverter.SingleToInt32Bits(expected), "angle " + words[i]);
                 }
             }
