@@ -188,6 +188,15 @@ internal sealed class VirtualFilterScheduler
         foreground.Capacity = background.Capacity = groups.Count;
     }
 
+    // The components that some event switches on.
+    internal void Collect(HashSet<Filter> enabled, HashSet<MonoBehaviour> found)
+    {
+        foreach (var key in enabled)
+            if (vfx.filterToComp.TryGetValue(key, out var component)) found.Add(component);
+        foreach (var cmd in commands)
+            if (cmd.Enable && cmd.Target != null) found.Add(cmd.Target.Component);
+    }
+
     private void Remove(Lane lane)
     {
         if (lane.Slot < 0) return;

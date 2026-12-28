@@ -44,15 +44,15 @@ internal static class IdleUi
         harmony.Patch(Method<ScrollRect>("LateUpdate"), prefix: Hook(nameof(Scroll)));
     }
 
-    internal static void Prepare()
+    internal static void Prepare(MonoBehaviour[] scripts)
     {
         events = RenderGuard.Exclusive(Method<EventSystem>("Update"));
         busy = true;
         hidden.Clear();
         if (ADOBase.isLevelEditor)
         {
-            Collect<RectMask2D>(nameof(RectMask2D.PerformClipping));
-            Collect<ScrollRect>("LateUpdate");
+            Collect<RectMask2D>(nameof(RectMask2D.PerformClipping), scripts);
+            Collect<ScrollRect>("LateUpdate", scripts);
         }
         // The only OnGUI body of these two is a debug label at a fixed position.
         input = RenderGuard.Exclusive(Method<AsyncInputManager>("OnGUI")) ? UnityEngine.Object.FindAnyObjectByType<AsyncInputManager>(FindObjectsInactive.Include) : null;
@@ -63,11 +63,12 @@ internal static class IdleUi
         if (popups == null || windows == null || !RenderGuard.Exclusive(Method<UnityModManager.UI>("OnGUI"))) manager = null;
     }
 
-    private static void Collect<T>(string method) where T : Component
+    private static void Collect<T>(string method, MonoBehaviour[] scripts) where T : Component
     {
         if (!RenderGuard.Exclusive(Method<T>(method))) return;
-        foreach (var item in UnityEngine.Object.FindObjectsByType<T>(FindObjectsSortMode.None))
+        foreach (var script in scripts)
         {
+            if (script is not T item) continue;
             // A disabled canvas still leaves its nested canvases drawing.
             var parents = item.GetComponentsInParent<Canvas>(true);
             var children = item.GetComponentsInChildren<Canvas>(true);

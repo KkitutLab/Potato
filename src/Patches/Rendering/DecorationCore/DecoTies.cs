@@ -76,12 +76,18 @@ internal sealed partial class DecoStore
         internal Interval(int id, double start, double end) => (Id, Start, End) = (id, start, end);
     }
 
+    private static bool FreeOrder => Persistence.forceVisualSettings || GCS.practiceMode;
+
+    private static bool NormalSpeed(bool scene) => scnGame.instance?.levelData?.pitch == 100 &&
+        (!scene || !GCS.speedTrialMode && GCS.currentSpeedTrial == 1 &&
+            (!ADOBase.isLevelEditor || ADOBase.editor.playbackSpeed == 1));
+
     // Full-quality scheduled moves run in start-time order during playback and scrub.
     // Keep easing and interrupted lanes potentially drawable through the latest
     // possible completion. Equal-time boundaries overlap, independent of tie order.
     private Dictionary<int, List<Interval>> Windows(Manifest manifest, bool[] inert, bool[] blended, HashSet<int> crowded)
     {
-        if (manifest.Timeline.Count == 0 || manager is not null && (Persistence.forceVisualSettings || GCS.practiceMode)) return null;
+        if (manifest.Timeline.Count == 0 || manager is not null && FreeOrder) return null;
         bool mixed = false;
         for (int i = 0; i < Count; i++) if (!inert[i] && Reasons[i] != Reject.None) { mixed = true; break; }
         if (!mixed) return null;
@@ -93,9 +99,7 @@ internal sealed partial class DecoStore
         const double Never = double.PositiveInfinity;
         // A seek just before the unscaled end can restart the entire tween.
         // Use this tighter bound only at ordinary, fixed 1x pitch.
-        bool normal = scnGame.instance?.levelData?.pitch == 100 &&
-            (manager is null || !GCS.speedTrialMode && GCS.currentSpeedTrial == 1 &&
-                (!ADOBase.isLevelEditor || ADOBase.editor.playbackSpeed == 1));
+        bool normal = NormalSpeed(manager is not null);
         var unknown = new bool[Count];
         for (int id = 0; id < Count; id++)
         {

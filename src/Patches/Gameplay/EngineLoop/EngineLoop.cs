@@ -26,7 +26,9 @@ internal static class EngineLoop
     private static readonly AccessTools.FieldRef<scrController> controller =
         AccessTools.StaticFieldRefAccess<scrController>(AccessTools.Field(typeof(scrController), "_instance"));
     private static PlayerLoopSystem original;
-    private static bool prepared, changing, failed;
+    private static bool changing, failed;
+    private const int Steps = 3;
+    private static int step;
     // Waking a worker costs more than the small culling jobs of a virtual chart save.
     private const int Workers = 2;
     private static int stockWorkers;
@@ -35,7 +37,8 @@ internal static class EngineLoop
 
     internal static void Install(Harmony harmony)
     {
-        failed = prepared = false;
+        failed = false;
+        step = 0;
         static HarmonyMethod Hook(string name) => new(typeof(EngineLoop), name) { priority = Priority.First };
         harmony.Patch(AccessTools.DeclaredMethod(typeof(scrCamera), "Update", Type.EmptyTypes), prefix: Hook(nameof(Enter)));
         harmony.Patch(AccessTools.DeclaredMethod(typeof(PlayerLoop), nameof(PlayerLoop.GetCurrentPlayerLoop)), prefix: Hook(nameof(ForeignRead)));
@@ -48,7 +51,7 @@ internal static class EngineLoop
 
     internal static void Reset()
     {
-        prepared = false;
+        step = 0;
         IdleScripts.Forget();
         if (RenderGuard.Active<DOTweenBatchAndHudHandlesModule>()) return;
         Restore();
@@ -71,18 +74,33 @@ internal static class EngineLoop
         if (Active || failed || !Attempt(out var state)) return;
         try
         {
-            // Scan during the countdown, before the first beat.
-            if (!prepared && state is States.Start or States.Countdown or States.Checkpoint or States.PlayerControl)
-            {
-                prepared = true;
-                IdleUi.Prepare();
-                CameraChain.Prepare();
-                FilterChain.Prepare();
-                IdleScripts.Prepare();
-            }
+            // Scan during the countdown, before the first beat, and one part a frame.
+            if (step < Steps && state is States.Start or States.Countdown or States.Checkpoint or States.PlayerControl)
+                do Prepare(step++);
+                while (step < Steps && state == States.PlayerControl);
             if (state == States.PlayerControl) Strip();
         }
         catch (Exception ex) { Fail(ex); }
+    }
+
+    private static void Prepare(int step)
+    {
+        switch (step)
+        {
+            case 0:
+                // Unity goes through every script of the scene for each such search, so do it once.
+                var scripts = UnityEngine.Object.FindObjectsByType<MonoBehaviour>(FindObjectsSortMode.None);
+                IdleUi.Prepare(scripts);
+                IdleScripts.Prepare(scripts);
+                break;
+            case 1:
+                CameraChain.Prepare();
+                break;
+            case 2:
+                FilterChain.Prepare();
+                SmoothPlanets.Prepare();
+                break;
+        }
     }
 
     private static void Strip()
@@ -145,12 +163,14 @@ internal static class EngineLoop
             IdleUi.BeforeGui();
             CameraChain.Begin();
             FilterChain.Begin();
+            SmoothPlanets.Begin();
         }
         catch (Exception ex) { Fail(ex); }
     }
 
     private static void End()
     {
+        SmoothPlanets.End();
         CameraChain.End();
         FilterChain.End();
     }
@@ -179,6 +199,7 @@ internal static class EngineLoop
     private static void Fail(Exception ex)
     {
         failed = true;
+        IdleScripts.Forget();
         Restore();
         Main.Warn($"Engine loop left stock: {ex}");
     }

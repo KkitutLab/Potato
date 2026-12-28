@@ -350,10 +350,11 @@ internal sealed partial class EditorDocument
             {
                 running.GetAwaiter().GetResult();
                 token.ThrowIfCancellationRequested();
-                if (play && !Store.RestoreProgram(Revision, clock, PlayFilter))
+                // Selecting a tile raises the revision too. The state is only replaced by an edit.
+                if (play && !Store.RestoreProgram(StateId, clock, PlayFilter))
                 {
                     Store.CompilePlay();
-                    Store.SaveProgram(Revision, clock, PlayFilter);
+                    Store.SaveProgram(StateId, clock, PlayFilter);
                 }
                 token.ThrowIfCancellationRequested();
                 projected = true; playing = play; lastClock = clock;

@@ -64,6 +64,7 @@ internal sealed class FilterRenderOptModule : IPotatoModule
             typeof(PolarScreen), typeof(CameraMotionBlur), typeof(VideoBloom)
         }));
         FilterChain.Apply(harmony);
+        FilterPrewarm.Apply(harmony);
         Installed = true;
     }
 
@@ -90,6 +91,7 @@ internal sealed class FilterRenderOptModule : IPotatoModule
         cache = new();
         owners = new();
         FilterFusion.Shutdown();
+        FilterPrewarm.Release();
     }
 
     internal sealed class Uniforms

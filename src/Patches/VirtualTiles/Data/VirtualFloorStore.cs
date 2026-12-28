@@ -914,6 +914,7 @@ internal sealed partial class VirtualFloorStore : IDisposable
     public void Dispose()
     {
         Count = 0;
+        indexCache = null; Program = null;
         entryAngle = exitAngle = angleLength = entryBeat = entryTime = null;
         x = y = offsetX = offsetY = speed = angles = null;
         rawX = rawY = null; boundaries = null; leaves = null; presence = null;
