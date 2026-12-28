@@ -10,10 +10,21 @@ namespace Potato;
 internal sealed class HitsoundClipBank
 {
     private readonly Dictionary<AudioClip, HitsoundPcm> cache = new();
-    private int remaining = 16 * 1024 * 1024; // 64 MiB of retained PCM per level.
+    private const int Budget = 16 * 1024 * 1024; // 64 MiB of retained PCM per level.
+    private int remaining = Budget;
     internal readonly int Rate;
 
     internal HitsoundClipBank(int rate) => Rate = rate;
+
+    // The next attempt starts with an empty bank when this one is half full or holds a clip that is gone or failed.
+    internal bool Reusable
+    {
+        get
+        {
+            foreach (var pair in cache) if (!pair.Key || pair.Value == null) return false;
+            return remaining >= Budget / 2;
+        }
+    }
 
     internal HitsoundPcm Read(AudioClip clip)
     {
@@ -114,7 +125,7 @@ internal sealed class PotatoHitsoundPremixer : MonoBehaviour
             installed = false;
         }
         if (unpatch || audioGeneration != LevelLifecycle.AudioGeneration)
-            DisposeAll(unpatch);
+            DisposeAll(unpatch, !unpatch);
         audioGeneration = LevelLifecycle.AudioGeneration;
     }
 
@@ -264,14 +275,15 @@ internal sealed class PotatoHitsoundPremixer : MonoBehaviour
         }
     }
 
-    internal static void DisposeAll(bool restore = false)
+    // A restart plays the same clips again. Loading a level flushes the audio, which drops them.
+    internal static void DisposeAll(bool restore = false, bool keepClips = false)
     {
         var c = owner;
         Stop();
         Release(ref hits);
         Release(ref effects);
         effectGroup = null;
-        bank = null;
+        if (!keepClips || bank?.Reusable != true) bank = null;
         if (restore && c && c.isActiveAndEnabled && c.song && (c.hasSongStarted || c.song.isPlaying))
             c.PlayHitTimes();
     }

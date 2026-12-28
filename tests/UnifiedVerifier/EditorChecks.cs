@@ -51,6 +51,14 @@ internal sealed partial class VirtualFixture
                 Check(logical.Facade.bgShapeType == BGShapeType.Default && logical.Store.Commands.Count >= 600, "legacy shape and cameras");
                 VirtualEventHost.Validate(logical.Store, logical.Facade, 1);
                 Check(VirtualFloorProxyPool.AnchorLimit == 512 && VirtualFloorProxyPool.RootLimit == 256, "proxy limits");
+                var holds = new int[VirtualFloorProxyPool.HoldLimit];
+                int near = 0, shown = 0;
+                for (int i = 0; i < 100; i++) near = VirtualTileRuntime.Collect(holds, near, i, false);
+                Check(near == 16, "holds off screen " + near);
+                for (int i = 0; i < 100; i++) shown = VirtualTileRuntime.Collect(holds, near + i, 200 + i, true);
+                Check(shown == 116 && holds[115] == 299 && VirtualTileRuntime.Collect(holds, shown, 299, true) == shown, "holds on screen " + shown);
+                Check(((int[])AccessTools.Field(typeof(VirtualTileRuntime), "priority").GetValue(null)).Length >=
+                    VirtualFloorProxyPool.RootLimit + 3 * VirtualFloorProxyPool.HoldLimit, "window of a screen full of holds");
                 using var native = Tiny(new float[600]);
                 for (int i = 1; i <= 513; i++)
                     native.Add(Event(i, E.SetInputEvent, new() { ["targetEventTag"] = "pin" }), i);

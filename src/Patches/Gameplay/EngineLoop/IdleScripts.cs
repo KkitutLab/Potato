@@ -45,26 +45,54 @@ internal static class IdleScripts
             postfix: new HarmonyMethod(typeof(IdleScripts), nameof(Emitted)));
     }
 
+    // The scans of Pause are slow, so they run during the countdown. It checks again what they found.
+    private static Component[][] foundPanel;
+    private static PlanetSprite[] foundSprites;
+    private static PlanetRenderer[] foundBodies;
+    private static scrParticleDecoration[] foundRows;
+    private static ParticleSystem[] foundSystems;
+
+    internal static void Prepare()
+    {
+        if (ADOBase.isLevelEditor && ADOBase.editor.levelEditorCanvas is var canvas && canvas)
+            foundPanel = Array.ConvertAll(panel, type => canvas.GetComponentsInChildren(type, false));
+        foundSprites = Find<PlanetSprite>();
+        foundBodies = Find<PlanetRenderer>();
+        foundRows = Find<scrParticleDecoration>();
+        foundSystems = Find<ParticleSystem>();
+    }
+
+    internal static void Forget()
+    {
+        foundPanel = null;
+        foundSprites = null;
+        foundBodies = null;
+        foundRows = null;
+        foundSystems = null;
+    }
+
+    private static T[] Find<T>() where T : Component => UnityEngine.Object.FindObjectsByType<T>(FindObjectsSortMode.None);
+
     internal static void Pause()
     {
         if (ADOBase.isLevelEditor && ADOBase.editor.levelEditorCanvas is var canvas && canvas && !canvas.enabled)
-            foreach (var type in panel)
-                if (Stock(type))
-                    foreach (var item in canvas.GetComponentsInChildren(type, false))
-                        if (item is MonoBehaviour { enabled: true } script && item.GetType() == type) Stop(script);
+            for (int i = 0; i < panel.Length; i++)
+                if (Stock(panel[i]))
+                    foreach (var item in foundPanel?[i] ?? canvas.GetComponentsInChildren(panel[i], false))
+                        if (item is MonoBehaviour script && script && script.isActiveAndEnabled && item.GetType() == panel[i]) Stop(script);
         // Its only callback animates the texture of a sprite that is not drawn.
         if (Stock(typeof(PlanetSprite)))
-            foreach (var sprite in UnityEngine.Object.FindObjectsByType<PlanetSprite>(FindObjectsSortMode.None))
-                if (sprite.enabled && sprite.meshRenderer && !sprite.visible)
+            foreach (var sprite in foundSprites ?? Find<PlanetSprite>())
+                if (sprite && sprite.isActiveAndEnabled && sprite.meshRenderer && !sprite.visible)
                 {
                     Stop(sprite);
                     planets.Add(sprite);
                 }
         // A planet object never plays: its scripts return at once unless it is a rainbow or has a face.
         if (Stock(typeof(PlanetRenderer)) && Stock(typeof(scrPlanet)))
-            foreach (var body in UnityEngine.Object.FindObjectsByType<PlanetRenderer>(FindObjectsSortMode.None))
+            foreach (var body in foundBodies ?? Find<PlanetRenderer>())
             {
-                if (!body.objectDecoration) continue;
+                if (!body || !body.gameObject.activeInHierarchy || !body.objectDecoration) continue;
                 if (body.enabled && !body.rainbow && !body.emojiMode)
                 {
                     Stop(body);
@@ -77,8 +105,8 @@ internal static class IdleScripts
         if (RenderGuard.Active<DecorationRuntimeFastPathModule>() && Stock(typeof(scrParticleDecoration)))
         {
             var rows = new List<Emitter>();
-            foreach (var row in UnityEngine.Object.FindObjectsByType<scrParticleDecoration>(FindObjectsSortMode.None))
-                if (row.enabled && !row.isPreview && row.GetType() == typeof(scrParticleDecoration))
+            foreach (var row in foundRows ?? Find<scrParticleDecoration>())
+                if (row && row.isActiveAndEnabled && !row.isPreview && row.GetType() == typeof(scrParticleDecoration))
                 {
                     Stop(row);
                     rows.Add(new Emitter { Row = row, Speed = float.NaN });
@@ -87,12 +115,16 @@ internal static class IdleScripts
         }
         int seen = 0;
         foreach (var camera in Camera.allCameras) seen |= camera.cullingMask;
-        foreach (var system in UnityEngine.Object.FindObjectsByType<ParticleSystem>(FindObjectsSortMode.None))
-            if (system.isPlaying && (seen & (1 << system.gameObject.layer)) == 0)
+        // A zoom of zero switches the main camera off until the next zoom.
+        var main = scrCamera.instance;
+        if (main && main.camobj) seen |= main.camobj.cullingMask;
+        foreach (var system in foundSystems ?? Find<ParticleSystem>())
+            if (system && system.isPlaying && (seen & (1 << system.gameObject.layer)) == 0)
             {
                 system.Pause(false);
                 particles.Add(system);
             }
+        Forget();
     }
 
     // Call at the time of the scripts' own Update.

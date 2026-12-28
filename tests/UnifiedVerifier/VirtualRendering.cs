@@ -132,6 +132,11 @@ internal static class VerifyRendering
     {
         static List<CodeInstruction> Body(Type type, string method) =>
             PatchProcessor.GetOriginalInstructions(AccessTools.DeclaredMethod(type, method));
+        // The camera is off at a zoom of zero. Its particles must still run when it comes back.
+        Check(Body(typeof(IdleScripts), "Pause").Any(c => c.LoadsField(AccessTools.Field(typeof(scrCamera), "camobj"))), "particles at a zoom of zero");
+        var prepare = AccessTools.Method(typeof(IdleScripts), "Prepare");
+        Check(prepare != null && Body(typeof(EngineLoop), "Enter").Any(c => c.Calls(prepare)) &&
+            Body(typeof(EngineLoop), "Reset").Any(c => c.Calls(AccessTools.Method(typeof(IdleScripts), "Forget"))), "scene scans during the countdown");
         var view = typeof(EditorView);
         var selection = Body(view, "SetSelection");
         var hide = AccessTools.Method(view, "HideIndicators");

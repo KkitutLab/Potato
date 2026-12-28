@@ -202,8 +202,12 @@ static partial class Program
                 Console.WriteLine("4.1 checkpoint 3 ×2 pitch, Fail/Fail2 retirement and hotkey reschedule PASS");
                 stage.SetValue(session, EditorStage.PausedPlay);
                 c.PlayHitTimes();
+                var bank = Field<HitsoundClipBank>(typeof(Mixer), "bank");
                 VirtualAudioBridge.Reset();
                 Require(!Pending(), "reset retained pending schedule");
+                Require(bank != null && ReferenceEquals(Field<HitsoundClipBank>(typeof(Mixer), "bank"), bank), "a restart reads every clip again");
+                Mixer.DisposeAll();
+                Require(Field<HitsoundClipBank>(typeof(Mixer), "bank") == null, "clips kept after a flush");
                 Console.WriteLine("#37 editor resume after schedule / retirement: 16 stereo impulses, 0 sample error, 0 ghosts PASS");
             }
             finally

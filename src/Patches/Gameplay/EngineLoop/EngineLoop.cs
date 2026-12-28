@@ -49,6 +49,7 @@ internal static class EngineLoop
     internal static void Reset()
     {
         prepared = false;
+        IdleScripts.Forget();
         if (RenderGuard.Active<DOTweenBatchAndHudHandlesModule>()) return;
         Restore();
         Main.RenderRestoreHook -= Restore;
@@ -77,6 +78,7 @@ internal static class EngineLoop
                 IdleUi.Prepare();
                 CameraChain.Prepare();
                 FilterChain.Prepare();
+                IdleScripts.Prepare();
             }
             if (state == States.PlayerControl) Strip();
         }
