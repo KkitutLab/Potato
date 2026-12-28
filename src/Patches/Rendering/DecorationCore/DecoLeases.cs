@@ -9,7 +9,7 @@ internal sealed partial class DecoStore
 {
     // OFF mode keeps every native object. The batch owns a separate snapshot only
     // while the source has no camera dependency, scheduled writes or native readers.
-    private static readonly Dictionary<scrVisualDecoration, int> leases = new();
+    private static readonly Dictionary<scrVisualDecoration, int> leases = new(RefComparer<scrVisualDecoration>.Instance);
     private static scrDecorationManager scanned;
 
     internal static bool Leased(scrVisualDecoration image) => leases.Count != 0 && leases.ContainsKey(image);
@@ -38,8 +38,10 @@ internal sealed partial class DecoStore
         {
             store.FollowEdits();
             store.FollowPlanets();
-            store.PlaceMasks();
-            store.PlaceObjects();
+            DecoBatch.Pose pose = default;
+            bool read = false;
+            store.PlaceMasks(ref pose, ref read);
+            store.PlaceObjects(ref pose, ref read);
         }
         if (scanned is not null || Current != null || VirtualTileRuntime.Active || !ADOBase.isScnGame ||
             ADOBase.isLevelEditor || ADOBase.isInternalLevel || !ADOBase.controller.disableV15Features) return;

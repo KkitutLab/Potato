@@ -30,17 +30,20 @@ public sealed partial class DOTweenBatchAndHudHandlesModule
 
     private static void LabelColor(TMP_Text text, Color color)
     {
-        if (text.color == color) return;
-        Color32 value = color;
+        ref var current = ref FontColor(text);
+        if (current.r == color.r && current.g == color.g && current.b == color.b && current.a == color.a) return;
+        Color32 value = Scalar.PackColor32(in color);
         // TMP keeps the packed color of the built vertices, for the label and its border alike.
-        if (Same(FontColor32(text), value)) { FontColor(text) = color; return; }
+        if (Same(FontColor32(text), value)) { current = color; return; }
         if (!Simple(text)) { text.color = color; return; }
-        FontColor(text) = color;
+        current = color;
         FontColor32(text) = value;
         var info = text.textInfo.meshInfo[0];
-        for (int i = 0; i < info.vertexCount; i++) info.colors32[i] = value;
+        var colors = info.colors32;
+        int n = info.vertexCount;
+        for (int i = 0; i < n; i++) colors[i] = value;
         // Bounds and layout stay, so no renderer has to hear about it.
-        info.mesh.SetColors(info.colors32, 0, info.colors32.Length, MeshUpdateFlags.DontNotifyMeshUsers |
+        info.mesh.SetColors(colors, 0, colors.Length, MeshUpdateFlags.DontNotifyMeshUsers |
             MeshUpdateFlags.DontRecalculateBounds | MeshUpdateFlags.DontValidateIndices);
     }
 
@@ -68,7 +71,7 @@ public sealed partial class DOTweenBatchAndHudHandlesModule
         internal float age, delay, fade, fadeAge, alpha, duration;
         internal Vector3 scale, punch;
         internal int steps;
-        internal float elasticity, interval;
+        internal float elasticity, scaleU;
         internal bool parked, owned;
 
         // Animate then does the work of the label's own Update and of TextMeshPro's scale check.
@@ -89,29 +92,29 @@ public sealed partial class DOTweenBatchAndHudHandlesModule
             if (bordered) CheckScale(mesh.xPerfectBorder);
         }
 
-        // DOPunchScale uses successively longer OutQuad segments and alternating,
-        // shrinking displacements. Retain the parameters instead of three arrays.
+        // Closed-form DOPunchScale: segment lengths form a triangular sum T_k = duration * k*(k+1) / (N*(N+1)),
+        // and every waypoint lies along punch with amplitude <= |punch|.
         internal Vector3 ScaleAt(float elapsed)
         {
-            if (elapsed >= duration) return scale;
-            float total = 0, amplitude = punch.magnitude, decrement = amplitude / steps;
-            Vector3 from = scale;
-            for (int i = 0; i < steps; ++i)
+            if (elapsed >= duration || elapsed <= 0) return scale;
+            float u = elapsed * scaleU;
+            int k = (int)Math.Ceiling((-3.0 + Math.Sqrt(1.0 + 4.0 * u)) * 0.5);
+            if (k < 0) k = 0;
+            else if (k >= steps) k = steps - 1;
+            while (k > 0 && u <= k * (k + 1)) k--;
+            while (k + 1 < steps && u > (k + 1) * (k + 2)) k++;
+            float t = (u - k * (k + 1)) / (2 * (k + 1));
+            float c0 = Coeff(k - 1), c1 = Coeff(k);
+            float w = c0 + (c1 - c0) * (t * (2f - t));
+            return new Vector3(scale.x + punch.x * w, scale.y + punch.y * w, scale.z + punch.z * w);
+
+            float Coeff(int i)
             {
-                float length = duration * ((float)(i + 1) / steps) * interval;
-                Vector3 to = scale + (i == steps - 1 ? Vector3.zero : i == 0 ? punch :
-                    (i & 1) != 0 ? -Vector3.ClampMagnitude(punch, amplitude * elasticity) :
-                    Vector3.ClampMagnitude(punch, amplitude));
-                if (elapsed <= total + length)
-                {
-                    float t = (elapsed - total) / length;
-                    return from + (to - from) * (-t * (t - 2));
-                }
-                from = to;
-                total += length;
-                amplitude -= decrement;
+                if ((uint)i >= (uint)(steps - 1)) return 0f;
+                if (i == 0) return 1f;
+                float c = 1f - (float)i / steps;
+                return (i & 1) != 0 ? -c * elasticity : c;
             }
-            return scale;
         }
 
         internal void Park(bool hide)
@@ -124,7 +127,7 @@ public sealed partial class DOTweenBatchAndHudHandlesModule
         }
     }
 
-    private static readonly Dictionary<scrHitTextMesh, Label> pooled = new();
+    private static readonly Dictionary<scrHitTextMesh, Label> pooled = new(RefComparer<scrHitTextMesh>.Instance);
     internal static readonly List<Label> playing = new(100);
     internal static void Play(Label label)
     {
@@ -178,9 +181,7 @@ public sealed partial class DOTweenBatchAndHudHandlesModule
         label.steps = Math.Max(2, (int)(vibrato * duration));
         label.punch = punch;
         label.elasticity = Mathf.Clamp01(elasticity);
-        float sum = 0;
-        for (int i = 1; i <= label.steps; ++i) sum += duration * ((float)i / label.steps);
-        label.interval = duration / sum;
+        label.scaleU = duration > 0 ? (float)((double)label.steps * (label.steps + 1) / duration) : 0f;
         Play(label);
     }
 
@@ -207,14 +208,8 @@ public sealed partial class DOTweenBatchAndHudHandlesModule
         }
     }
 
-    private sealed class ByReference : IEqualityComparer<ErrorMeterTick>
-    {
-        public bool Equals(ErrorMeterTick a, ErrorMeterTick b) => ReferenceEquals(a, b);
-        public int GetHashCode(ErrorMeterTick tick) => RuntimeHelpers.GetHashCode(tick);
-    }
-
     internal static readonly List<TickFade> fading = new(60);
-    internal static readonly Dictionary<ErrorMeterTick, int> fadeSlots = new(60, new ByReference());
+    internal static readonly Dictionary<ErrorMeterTick, int> fadeSlots = new(60, RefComparer<ErrorMeterTick>.Instance);
     internal static void Fade(in TickFade fade)
     {
         if (fadeSlots.TryGetValue(fade.tick, out int slot)) { fading[slot] = fade; return; }
@@ -239,9 +234,10 @@ public sealed partial class DOTweenBatchAndHudHandlesModule
         ____hitMarginColors ??= RDConstants.data.hitMarginColoursUI;
         Color color = __1 ?? ____hitMarginColors.SelectByHitMargin(perfect && !preset.IsShowXPerfect()
             ? HitMargin.PerfectMinus : __0);
-        TickColors.Set(__instance.tick, color);
-        TickColors.Set(__instance.tickOutline, new Color(1, 1, 1, outline ? 1 : 0));
-        Fade(new TickFade { tick = __instance, duration = __3, color = color, shown = color, edge = 255, outlined = outline });
+        var packed = Scalar.PackColor32(in color);
+        TickColors.Set(__instance.tick, color, packed, rebind: true);
+        TickColors.Set(__instance.tickOutline, new Color(1, 1, 1, outline ? 1 : 0), new Color32(255, 255, 255, outline ? (byte)255 : (byte)0), rebind: outline);
+        Fade(new TickFade { tick = __instance, duration = __3, color = color, shown = packed, edge = 255, outlined = outline });
         return false;
     }
 
@@ -306,7 +302,25 @@ public sealed partial class DOTweenBatchAndHudHandlesModule
     {
         if (playing.Count + fading.Count + hands.Count == 0) return;
         float dt = (DOTween.useSmoothDeltaTime ? Time.smoothDeltaTime : Time.deltaTime) * DOTween.timeScale;
-        if (dt <= 0) return;
+        if (dt <= 0)
+        {
+            if (Time.deltaTime > 0)
+                for (int i = playing.Count - 1; i >= 0; --i)
+                {
+                    var label = playing[i];
+                    var mesh = label.mesh;
+                    if (!mesh || mesh.dead) { StopAt(i); continue; }
+                    if (label.owned && (Timer(mesh) += Time.deltaTime) > 1.25f)
+                    {
+                        mesh.dead = true;
+                        Kill(label.transform, false);
+                        Kill(mesh.text, false);
+                        Sleep(mesh.gameObject, mesh);
+                        StopAt(i);
+                    }
+                }
+            return;
+        }
         for (int i = playing.Count - 1; i >= 0; --i)
         {
             var label = playing[i];
@@ -337,13 +351,14 @@ public sealed partial class DOTweenBatchAndHudHandlesModule
             }
             else label.fadeAge += dt;
             float t = Mathf.Min(1, label.fadeAge / label.fade);
-            float ease = -t * (t - 2);
-            color.a = label.alpha - label.alpha * ease;
+            float remain = 1f - t;
+            remain *= remain;
+            color.a = label.alpha * remain;
             LabelColor(mesh.text, color);
             if (label.bordered)
             {
                 var border = LastColor(mesh);
-                LabelColor(mesh.xPerfectBorder, border.WithAlpha(border.a - border.a * ease));
+                LabelColor(mesh.xPerfectBorder, border.WithAlpha(border.a * remain));
             }
             if (t == 1 && label.age >= label.duration && !label.owned) StopAt(i);
         }
@@ -358,17 +373,22 @@ public sealed partial class DOTweenBatchAndHudHandlesModule
                 continue;
             }
             float t = f.elapsed / f.duration;
-            var color = f.color.WithAlpha(f.color.a * (1 - t * t));
-            Color32 packed = color;
-            // UI vertices store packed colors. Assigning an equal one would still rebuild the canvas.
-            if (!Same(f.shown, packed)) TickColors.Set(f.tick.tick, color);
-            f.shown = packed;
+            float fade = 1 - t * t;
+            float alpha = f.color.a * fade;
+            byte a = Scalar.PackChannel(alpha);
+            if (a != f.shown.a)
+            {
+                f.shown.a = a;
+                TickColors.Set(f.tick.tick, new Color(f.color.r, f.color.g, f.color.b, alpha), f.shown);
+            }
             if (f.outlined)
             {
-                var edge = Color.white.WithAlpha(1 - t * t);
-                packed = edge;
-                if (packed.a != f.edge) TickColors.Set(f.tick.tickOutline, edge);
-                f.edge = packed.a;
+                byte ea = Scalar.PackChannel(fade);
+                if (ea != f.edge)
+                {
+                    f.edge = ea;
+                    TickColors.Set(f.tick.tickOutline, new Color(1, 1, 1, fade), new Color32(255, 255, 255, ea));
+                }
             }
             fading[i] = f;
         }

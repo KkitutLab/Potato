@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using ADOFAI;
 using DG.Tweening;
-using DG.Tweening.Core.Easing;
 using UnityEngine;
 using static Potato.Scalar;
 using E = ADOFAI.LevelEventType;
@@ -932,13 +931,8 @@ internal sealed partial class VirtualFloorStore
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private float EvaluateAt(double clock)
-        {
-            float elapsed = (float)(clock - Start);
-            float p = Ease is Ease.Linear or Ease.Unset ? elapsed / Duration :
-                EaseManager.Evaluate(Ease, null, elapsed, Duration, Ease is >= Ease.Flash and <= Ease.InOutFlash ? 1 : 1.70158f, 0);
-            return From + (To - From) * p;
-        }
+        private float EvaluateAt(double clock) =>
+            From + (To - From) * VirtualTween.Eval(Ease, (float)(clock - Start), Duration);
         internal void Write(float target, double start, float duration, Ease ease, int order, bool rotation = false, bool force = false)
         {
             if (float.IsNaN(target)) return;

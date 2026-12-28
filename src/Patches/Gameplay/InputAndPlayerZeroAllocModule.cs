@@ -139,10 +139,25 @@ public sealed class InputAndPlayerZeroAllocModule : IPotatoModule
     private static readonly Func<KeyLabel, ButtonState, bool> AsyncCheck = (Func<KeyLabel, ButtonState, bool>)Delegate.CreateDelegate(
         typeof(Func<KeyLabel, ButtonState, bool>), Method<RDInputType_AsyncKeyboard>("CheckKeyState", typeof(KeyLabel), typeof(ButtonState)));
     private static ConditionalWeakTable<KeyCode[], Mapping> mappings = new();
+    private static bool fastWentDown, fastSpecial;
+
+    private static void RefreshInputGuards()
+    {
+        fastWentDown = RenderGuard.Exclusive(UnityCheck.Method) &&
+            RenderGuard.Exclusive(AccessTools.PropertyGetter(typeof(Input), nameof(Input.anyKeyDown))) &&
+            RenderGuard.Exclusive(AccessTools.Method(typeof(Input), nameof(Input.GetKeyDown), new[] { typeof(KeyCode) }));
+        fastSpecial = fastWentDown &&
+            RenderGuard.Exclusive(Method<RDInputType_Keyboard>("CountSpecialInput")) &&
+            RenderGuard.Exclusive(Method<RDInputType_Keyboard>("Cancel", typeof(ButtonState))) &&
+            RenderGuard.Exclusive(Method<RDInputType_Keyboard>("Left", typeof(ButtonState))) &&
+            RenderGuard.Exclusive(Method<RDInputType_Keyboard>("Right", typeof(ButtonState)));
+    }
+
     public void OnResetCaches()
     {
         mappings = new();
         hitboxes = null;
+        RefreshInputGuards();
     }
 
     public void Apply(Harmony harmony, PotatoContext ctx)
@@ -178,7 +193,9 @@ public sealed class InputAndPlayerZeroAllocModule : IPotatoModule
                 harmony.Patch(Method<scrController>(name), transpiler: Patch(nameof(PlayerLoops)));
         harmony.Patch(Method<RDInputType_Keyboard>("CheckAnyKeyState", typeof(KeyCode[]), typeof(ButtonState)), prefix: Patch(nameof(AnyUnity)));
         harmony.Patch(Method<RDInputType_AsyncKeyboard>("CheckAnyKeyState", typeof(KeyLabel[]), typeof(ButtonState)), prefix: Patch(nameof(AnyAsync)));
-        harmony.Patch(Method<RDInputType_Keyboard>("CountSpecialInput"), transpiler: Patch(nameof(Special)));
+        RefreshInputGuards();
+        harmony.Patch(Method<RDInputType_Keyboard>("CountSpecialInput"),
+            prefix: fastSpecial ? Patch(nameof(NoSpecialDown)) : null, transpiler: Patch(nameof(Special)));
         harmony.Patch(Method<RDInputType_AsyncKeyboard>("GetSpecialInput", typeof(List<AsyncKeyCode>)), transpiler: Patch(nameof(Special)));
         harmony.Patch(Method<RDInputType_Keyboard>("MainIgnoreActive", typeof(ButtonState)), transpiler: Patch(nameof(Keys)));
         harmony.Patch(Method<RDInputType_AsyncKeyboard>("Main", typeof(ButtonState)), transpiler: Patch(nameof(Keys)));
@@ -469,6 +486,19 @@ public sealed class InputAndPlayerZeroAllocModule : IPotatoModule
             if (AsyncCheck(key, ButtonState.WentDown)) keys.Add(new AsyncKeyCode(key));
     }
 
+    private static bool NoSpecialDown(List<KeyCode> ___specialInputBuffer, ref List<KeyCode> __result)
+    {
+        if (!fastSpecial || Input.anyKeyDown) return true;
+        ___specialInputBuffer.Clear();
+        __result = ___specialInputBuffer;
+        return false;
+    }
+
+    private static readonly MethodInfo StartsWithCulture =
+        AccessTools.DeclaredMethod(typeof(string), nameof(string.StartsWith), new[] { typeof(string) });
+    private static readonly MethodInfo StartsWithComparison =
+        AccessTools.DeclaredMethod(typeof(string), nameof(string.StartsWith), new[] { typeof(string), typeof(StringComparison) });
+
     private static IEnumerable<CodeInstruction> Special(IEnumerable<CodeInstruction> instructions, MethodBase original, ILGenerator generator)
     {
         var c = new List<CodeInstruction>(instructions);
@@ -480,6 +510,12 @@ public sealed class InputAndPlayerZeroAllocModule : IPotatoModule
         int loops = 0;
         for (int i = c.Count - 1; i > store; --i)
         {
+            if (c[i].Calls(StartsWithCulture))
+            {
+                c[i].operand = StartsWithComparison;
+                c.Insert(i, new(OpCodes.Ldc_I4, (int)StringComparison.Ordinal));
+                continue;
+            }
             if (c[i].opcode != OpCodes.Ldloc_0) continue;
             if (c[i+1].LoadsField((FieldInfo)c[store].operand))
                 Replace(c, i, i+2, new CodeInstruction(OpCodes.Ldloc, keys));
@@ -506,7 +542,8 @@ public sealed class InputAndPlayerZeroAllocModule : IPotatoModule
     private static KeyCode[] Filter(KeyCode[] keys, HashSet<KeyCode> allowed, ButtonState state)
     {
         // The caller already cleared and stamped the held-key cache. Releases still need a full scan.
-        if (state == ButtonState.IsDown && !Input.anyKey) return Array.Empty<KeyCode>();
+        if (state == ButtonState.IsDown && !Input.anyKey || fastWentDown && state == ButtonState.WentDown && !Input.anyKeyDown)
+            return Array.Empty<KeyCode>();
         if (allowed.Count == 0 || !RDInput.useKeyLimiter) return keys;
         var map = mappings.GetOrCreateValue(keys);
         if (map.allowed != null && map.allowed.Count == allowed.Count)

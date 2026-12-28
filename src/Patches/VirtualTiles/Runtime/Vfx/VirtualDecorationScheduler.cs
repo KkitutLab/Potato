@@ -17,13 +17,18 @@ internal struct VirtualTween
     internal float Duration;
     internal Ease Ease;
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static float Eval(Ease ease, float elapsed, float duration) =>
+        ease == Ease.Linear ? elapsed / duration :
+        EaseManager.Evaluate(ease, null, elapsed, duration, ease is >= Ease.Flash and <= Ease.InOutFlash ? 1f : 1.70158f, 0f);
+
     internal Vector4 Sample(double song, out bool complete)
     {
         float elapsed = (float)(song - Start);
         complete = elapsed >= Duration || Duration <= 0;
         if (complete) return To;
         if (elapsed <= 0) return From;
-        return From + (To - From) * EaseManager.Evaluate(Ease, null, elapsed, Duration, 1.70158f, 0);
+        return From + (To - From) * Eval(Ease, elapsed, Duration);
     }
 }
 
@@ -680,8 +685,7 @@ internal sealed class VirtualDecorationScheduler
             float elapsed = (float)(song - from);
             running = !(elapsed >= length || length <= 0);
             Before = elapsed <= 0;
-            Value = !running || Before ? 0 : curve == Ease.Linear ? elapsed / length :
-                EaseManager.Evaluate(curve, null, elapsed, length, 1.70158f, 0);
+            Value = !running || Before ? 0 : VirtualTween.Eval(curve, elapsed, length);
         }
 
         internal Vector4 Sample(in VirtualTween lane, double song, out bool complete)
