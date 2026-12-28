@@ -495,7 +495,7 @@ internal static partial class StreamingChartLoader
             start = -1;
         }
 
-        private void Skip(int depth)
+        private void Skip(int depth, bool element = false)
         {
             int c = Peek();
             if (c == '[' || c == '{')
@@ -513,16 +513,28 @@ internal static partial class StreamingChartLoader
                         Expect(':');
                         Space();
                     }
-                    Skip(depth + 1);
+                    Skip(depth + 1, c == '[');
                 } while (More(close));
                 return;
             }
             if (c == '"') { Quoted(); return; }
-            if (c == 'n') { pos++; Expect('u'); Expect('l'); Expect('l'); }
-            else if (c == 't') { pos++; Expect('r'); Expect('u'); Expect('e'); }
-            else if (c == 'f') { pos++; Expect('a'); Expect('l'); Expect('s'); Expect('e'); }
-            else { Number(); return; }
-            if (!WordEnd(Peek())) throw Error();
+            if (c == '-' || (uint)(c - '0') <= 9) { Number(); return; }
+            int n = 0;
+            for (; !WordEnd(c); c = Peek())
+            {
+                if (n == number.Length) throw Error();
+                number[n++] = (byte)c;
+                pos++;
+            }
+            // MiniJSON takes a word such as NaN for null. In an array it also ends the list, which only MiniJSON can follow.
+            if (n == 0 || element && !Spells(n, "null") && !Spells(n, "true") && !Spells(n, "false")) throw Error();
+        }
+
+        private bool Spells(int n, string word)
+        {
+            if (n != word.Length) return false;
+            for (int i = 0; i < n; i++) if (number[i] != word[i]) return false;
+            return true;
         }
 
         private void Quoted()
@@ -537,7 +549,9 @@ internal static partial class StreamingChartLoader
                 if (c == '\\')
                 {
                     int esc = Peek();
-                    if (esc < 0 || "\"\\/bfnrtu".IndexOf((char)esc) < 0) throw Error("Bad escape");
+                    if (esc < 0) throw Error("Bad escape");
+                    // MiniJSON drops an escape it does not know. The next round checks the bytes of a longer character.
+                    if (esc >= 128) continue;
                     pos++;
                     if (esc == 'u')
                         for (int i = 0; i < 4; i++)

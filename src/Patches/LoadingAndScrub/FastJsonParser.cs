@@ -32,7 +32,7 @@ public static unsafe class FastJsonParser
         }
     }
 
-    private enum Token { Object, EndObject, Array, EndArray, Colon, Comma, String, Number, True, False, Null }
+    private enum Token { Object, EndObject, Array, EndArray, Colon, Comma, String, Number, True, False, Null, Unknown }
 
     private ref struct Reader
     {
@@ -81,7 +81,7 @@ public static unsafe class FastJsonParser
                 4 when Equal(start, "true") => Token.True,
                 4 when Equal(start, "null") => Token.Null,
                 5 when Equal(start, "false") => Token.False,
-                _ => throw new FormatException("Invalid JSON literal")
+                _ => Token.Unknown
             };
         }
 
@@ -140,7 +140,8 @@ public static unsafe class FastJsonParser
                 else
                 {
                     var item = Next();
-                    value = item == Token.Array && depth < 512 && key.Length == 9 && key == "angleData"
+                    // MiniJSON takes a word such as NaN for null. In an array it also ends the list, which Value refuses.
+                    value = item == Token.Unknown ? null : item == Token.Array && depth < 512 && key.Length == 9 && key == "angleData"
                         ? Array(depth + 1, AngleCapacity()) : Value(item, depth + 1);
                 }
                 map[key] = value;
@@ -342,7 +343,7 @@ public static unsafe class FastJsonParser
                     case 'r': buffer.Append('\r'); break;
                     case 't': buffer.Append('\t'); break;
                     case 'u': buffer.Append(Unicode()); break;
-                    default: throw new FormatException("Invalid JSON escape");
+                    // MiniJSON drops any other escape.
                 }
                 start = pos;
             }

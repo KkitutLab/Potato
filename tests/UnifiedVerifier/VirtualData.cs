@@ -75,7 +75,7 @@ internal sealed partial class VirtualFixture
                             BitConverter.SingleToInt32Bits(d.Angles[0]) == bits &&
                             System.Text.Encoding.UTF8.GetString(d.SettingsSource).Contains(":" + word + "}"), "number in a chart " + word + ": " + d.Reason);
             }
-            foreach (string bad in new[] { "tru", "\"x\\u1x00\"", "[1}", new string('[', 513) + new string(']', 513) })
+            foreach (string bad in new[] { "[tru]", "[NaN,1]", "\"x\\u1x00\"", "[1}", new string('[', 513) + new string(']', 513) })
             {
                 File.WriteAllText(path, "{\"settings\":{\"version\":19},\"actions\":[],\"angleData\":[0],\"extra\":" + bad + ",\"n\":1}");
                 using var d = StreamingChartLoader.Scan(path, CancellationToken.None);
@@ -86,6 +86,25 @@ internal sealed partial class VirtualFixture
             File.WriteAllText(path, "{\"settings\":{\"version\":15},\"angleData\":[0],\"actions\":[{\"floor\":0,\"active\":false,\"eventType\":\"Pause\"}]}");
             using (var d = StreamingChartLoader.Scan(path, CancellationToken.None))
                 Check(!d.UseStock && d.Status == LoadResult.Successful, "v15 virtual admission");
+            // A word the game does not know is null and an escape it does not know is nothing.
+            foreach (string odd in new[] { "NaN", "tru", "Infinity", "nullx", "\"a\\qb\"", "\"a\\한b\"", "\"a\\🧊\"", "\"\\U0041\"" })
+            {
+                string chart = "{\"settings\":{\"version\":19,\"song\":" + odd + ",\"offset\":5},\"angleData\":[0],\"actions\":[{\"floor\":1,\"eventType\":\"Flash\",\"x\":" +
+                    odd + ",\"duration\":2}],\"n\":" + odd + ",\"decorations\":[]}";
+                string stock = GDMiniJSON.Json.Serialize(GDMiniJSON.Json.Deserialize(chart));
+                foreach (bool pool in new[] { false, true })
+                    Check(GDMiniJSON.Json.Serialize(FastJsonParser.Parse(chart, pool)) == stock, "unknown word " + odd);
+                File.WriteAllText(path, chart);
+                foreach (bool edit in new[] { false, true })
+                    using (var d = StreamingChartLoader.Scan(path, default, edit))
+                        Check(d.Status == LoadResult.Successful && Equals(d.Settings["offset"], 5) && Equals(d.Decode(d.Actions[0])["duration"], 2) &&
+                            stock.Contains(GDMiniJSON.Json.Serialize(d.Settings)) && stock.Contains(GDMiniJSON.Json.Serialize(d.Decode(d.Actions[0]))),
+                            "unknown word in a chart " + odd + ": " + d.Reason);
+            }
+            // The rest of a damaged chart is read by MiniJSON itself.
+            var whole = AccessTools.DeclaredMethod(typeof(FastJsonAndDecodeModule), "ParseChart");
+            object Whole(string chart) => whole.Invoke(null, new object[] { chart });
+            Check(Whole("{\"a\":,\"b\":2}") is Dictionary<string, object> { Count: 2 } && Whole("{\"a\":[1,2") == null && Whole("") == null, "damaged charts");
             // The game stops at the end of the first value.
             Check(Equals(FastJsonParser.Parse("1 junk"), 1) && Equals(FastJsonParser.Parse("true false"), true), "text after a value");
             foreach (string rest in new[] { "}", "garbage", ",\"actions\":[]}", "\0\0", "{\"settings\":{}}" })

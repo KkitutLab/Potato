@@ -77,7 +77,7 @@ static partial class Program
             Require(((List<object>)legacy["actions"]).SequenceEqual(new object[] { null, true, false, .00001f, -20f }) &&
                 ((List<object>)legacy["decorations"]).Count == 0 && Equals(legacy["visible"], false), "legacy full JSON");
             foreach (string bad in new[] {
-                "{\"visible\":truX}", "{\"visible\":true", "[nulX]", "NaN", "Infinity"
+                "{\"visible\":true", "[nulX]", "NaN", "Infinity"
             })
             {
                 try { FastJsonParser.Parse(bad, pool); throw new Exception($"accepted {bad}, pool={pool}"); }

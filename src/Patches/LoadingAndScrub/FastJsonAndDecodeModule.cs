@@ -148,8 +148,12 @@ public sealed class FastJsonAndDecodeModule : IPotatoModule
             Interlocked.Increment(ref PotatoStats.JsonFastParses);
             return result;
         }
-        // Retrying invalid numbers with MiniJSON would silently substitute zero.
-        catch (FormatException) { return null; }
+        catch (FormatException)
+        {
+            // MiniJSON gets something out of many damaged charts. One that makes it throw is refused.
+            try { return Json.Deserialize(json); }
+            catch (Exception ex) when (ex is FormatException or OverflowException or ArgumentException) { return null; }
+        }
         catch (Exception) { return Json.Deserialize(json); }
     }
 
@@ -383,7 +387,6 @@ public sealed class FastJsonAndDecodeModule : IPotatoModule
             Interlocked.Increment(ref PotatoStats.JsonFastParses);
             return false;
         }
-        catch (FormatException) { __result = null; return false; }
         catch (Exception) { return true; }
     }
 
