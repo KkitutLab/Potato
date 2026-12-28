@@ -86,6 +86,18 @@ internal sealed partial class VirtualFixture
             File.WriteAllText(path, "{\"settings\":{\"version\":15},\"angleData\":[0],\"actions\":[{\"floor\":0,\"active\":false,\"eventType\":\"Pause\"}]}");
             using (var d = StreamingChartLoader.Scan(path, CancellationToken.None))
                 Check(!d.UseStock && d.Status == LoadResult.Successful, "v15 virtual admission");
+            // The game stops at the end of the first value.
+            Check(Equals(FastJsonParser.Parse("1 junk"), 1) && Equals(FastJsonParser.Parse("true false"), true), "text after a value");
+            foreach (string rest in new[] { "}", "garbage", ",\"actions\":[]}", "\0\0", "{\"settings\":{}}" })
+            {
+                string chart = "{\"settings\":{\"version\":19},\"actions\":[],\"angleData\":[0,90]}\n" + rest;
+                foreach (bool pool in new[] { false, true })
+                    Check(FastJsonParser.Parse(chart, pool) is Dictionary<string, object> { Count: 3 }, "text after the chart: " + rest);
+                File.WriteAllText(path, chart);
+                foreach (bool edit in new[] { false, true })
+                    using (var d = StreamingChartLoader.Scan(path, default, edit))
+                        Check(d.Status == LoadResult.Successful && d.Angles.Length == 2, "text after the scanned chart: " + rest);
+            }
             // Large arrays are split between workers and most decimals skip the parser.
             var random = new System.Random(264);
             var words = new string[400000];

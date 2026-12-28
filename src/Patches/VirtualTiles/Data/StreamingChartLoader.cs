@@ -233,7 +233,8 @@ internal static partial class StreamingChartLoader
                 }
                 else Skip(1);
             } while (More('}'));
-            if (Space() != -1 || draft.Settings == null || draft.Angles == null || actionsOffset < 0) throw Error();
+            // MiniJSON does not look at what follows the root.
+            if (draft.Settings == null || draft.Angles == null || actionsOffset < 0) throw Error();
             if (path != null && (draft.Version < 5 || draft.Settings.TryGetValue("legacySpriteTiles", out var legacy) && legacy is true))
             {
                 draft.LegacyPath = path;

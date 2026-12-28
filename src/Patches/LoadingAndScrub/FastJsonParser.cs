@@ -55,14 +55,8 @@ public static unsafe class FastJsonParser
 
         internal object Read()
         {
-            var result = Value(Next(), 0);
-            RequireEnd();
-            return result;
-        }
-
-        private void RequireEnd()
-        {
-            if (Space(pos) != end) throw new FormatException("Trailing JSON content");
+            // MiniJSON does not look at what follows the first value.
+            return Value(Next(), 0);
         }
 
         private Token Next()
