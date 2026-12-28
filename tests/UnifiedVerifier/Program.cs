@@ -86,64 +86,85 @@ static partial class Program
             VirtualFixture.EditorChecks(true);
             return;
         }
-        VirtualFixture.Synthetic();
-        Verify41();
-        Verify43();
-        TextureBounds.Check();
-        VirtualFixture.PaddedCheck();
-        Verify40();
-        VirtualFixture.EditorChecks();
-        FreeRoamCells.Check();
-        ParticleOpacity52.Check();
-        VirtualFixture.IdleWork();
-        VirtualFixture.MergedCameras();
-        VirtualFixture.MotionBlur();
-        VerifyRendering.Run();
-        VirtualFixture.FloorGpu45();
-        VirtualFixture.DecoGpu45();
-        VirtualFixture.NextTile45();
-        Console.WriteLine("Defaults / On");
-        int count = Verify(ctx);
-        CheckEditorRelease();
-        settings.TraceCameraPasses =
-            settings.BulkEditorPicking = settings.PrewarmRecolorMeshes =
-            settings.EnableTelemetryOverlay = settings.ExperimentalDeferGcInPlay = settings.DisableRewired = true;
-        settings.FilterResolutionScale = 0.5f;
-        settings.VirtualTileMode = VirtualTileMode.On;
-        Require(typeof(PotatoSettings).GetFields().Where(f => f.FieldType == typeof(bool) && !f.IsStatic)
-            .All(f => (bool)f.GetValue(settings)), "Incomplete all-ON profile");
-        Console.WriteLine("All switches ON / On, half-resolution intermediates");
-        Require(Verify(ctx) > count, "Missing opt-in patches");
-        Coexist(ctx, true);
-        Coexist(ctx, false);
-        if (!VirtualFixture.Without("QuartzFixture", "Quartz before and after Potato, installed companion mods, OpenLevelCo with virtual tiles on"))
+        NativeCodec.Folder = AppDomain.CurrentDomain.BaseDirectory;
+        var onlyArg = args.FirstOrDefault(a => a.StartsWith("only=", StringComparison.OrdinalIgnoreCase));
+        HashSet<string> only = onlyArg != null
+            ? new HashSet<string>(onlyArg.Substring(5).Split(',', StringSplitOptions.RemoveEmptyEntries), StringComparer.OrdinalIgnoreCase)
+            : null;
+        bool timing = args.Contains("--time") || only != null;
+        var times = new List<(string Name, long Ms)>();
+        void RunSuite(string name, Action body)
         {
-            CheckQuartz(ctx, false);
-            CheckQuartz(ctx, true);
+            if (only != null && !only.Contains(name)) return;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            body();
+            long ms = sw.ElapsedMilliseconds;
+            times.Add((name, ms));
+            if (timing) Console.WriteLine($"[{name}: {ms}ms]");
         }
-        settings.VirtualTileMode = VirtualTileMode.Off;
-        Apply(ctx, false);
-        Require(registry.Applied.SequenceEqual(registry.Modules.Take(20)) && registry.Failures.Count == 0 &&
-            !Harmony.GetAllPatchedMethods().Any(m => Harmony.GetPatchInfo(m).Prefixes
-                .Concat(Harmony.GetPatchInfo(m).Transpilers).Concat(Harmony.GetPatchInfo(m).Postfixes)
-                .Concat(Harmony.GetPatchInfo(m).Finalizers).Any(p => p.owner == PatchRegistry.HarmonyId &&
-                    (p.PatchMethod.DeclaringType.Name.StartsWith("Virtual") ||
-                     p.PatchMethod.DeclaringType == typeof(EditorHooks) || p.PatchMethod.DeclaringType == typeof(EditorSession)))),
-            "Virtual hooks remain in Off mode");
-        EditorOpen.Check(null, AccessTools.DeclaredMethod(typeof(scnEditor), "OpenLevelCo"));
-        Off(registry);
-        Console.WriteLine("VirtualTileMode.Off bypass: 20/20 PASS");
-        foreach (var field in typeof(PotatoSettings).GetFields().Where(f => f.FieldType == typeof(bool) && !f.IsStatic))
-            field.SetValue(settings, false);
-        settings.FastJsonAndDecode = settings.CachePropertyEnums = true;
-        Toggle(true);
-        Require(registry.Failures.Count == 0 && registry.Applied.Count == 2 &&
-            registry.Applied[0] is FastJsonAndDecodeModule && registry.Applied[1] is ClsAndScalingOptModule &&
-            Calls(typeof(scnCLS), "CreateFloors", "SavedKeys") &&
-            !Calls(typeof(TextureManager), "GetOrAddSprite", "GuardSprite") &&
-            Calls(typeof(LevelEvent), "Decode", "BoxProperty"), "isolated property cache");
-        Off(registry);
-        Console.WriteLine("Isolated FastJson + property enum switch: 2/2 (decode + CLS) PASS");
+        RunSuite("synthetic", VirtualFixture.Synthetic);
+        RunSuite("v41", Verify41);
+        RunSuite("v43", Verify43);
+        RunSuite("bounds", TextureBounds.Check);
+        RunSuite("padded", VirtualFixture.PaddedCheck);
+        RunSuite("v40", Verify40);
+        RunSuite("editor", () => VirtualFixture.EditorChecks());
+        RunSuite("freeroam", FreeRoamCells.Check);
+        RunSuite("particles", ParticleOpacity52.Check);
+        RunSuite("idle", VirtualFixture.IdleWork);
+        RunSuite("cameras", VirtualFixture.MergedCameras);
+        RunSuite("blur", VirtualFixture.MotionBlur);
+        RunSuite("rendering", VerifyRendering.Run);
+        RunSuite("floor", VirtualFixture.FloorGpu45);
+        RunSuite("deco", VirtualFixture.DecoGpu45);
+        RunSuite("nexttile", VirtualFixture.NextTile45);
+        RunSuite("patches", () =>
+        {
+            Console.WriteLine("Defaults / On");
+            int count = Verify(ctx);
+            CheckEditorRelease();
+            settings.TraceCameraPasses =
+                settings.BulkEditorPicking = settings.PrewarmRecolorMeshes =
+                settings.EnableTelemetryOverlay = settings.ExperimentalDeferGcInPlay = settings.DisableRewired = true;
+            settings.FilterResolutionScale = 0.5f;
+            settings.VirtualTileMode = VirtualTileMode.On;
+            Require(typeof(PotatoSettings).GetFields().Where(f => f.FieldType == typeof(bool) && !f.IsStatic)
+                .All(f => (bool)f.GetValue(settings)), "Incomplete all-ON profile");
+            Console.WriteLine("All switches ON / On, half-resolution intermediates");
+            Require(Verify(ctx) > count, "Missing opt-in patches");
+            Coexist(ctx, true);
+            Coexist(ctx, false);
+            if (!VirtualFixture.Without("QuartzFixture", "Quartz before and after Potato, installed companion mods, OpenLevelCo with virtual tiles on"))
+            {
+                CheckQuartz(ctx, false);
+                CheckQuartz(ctx, true);
+            }
+            settings.VirtualTileMode = VirtualTileMode.Off;
+            Apply(ctx, false);
+            Require(registry.Applied.SequenceEqual(registry.Modules.Take(20)) && registry.Failures.Count == 0 &&
+                !Harmony.GetAllPatchedMethods().Any(m => Harmony.GetPatchInfo(m).Prefixes
+                    .Concat(Harmony.GetPatchInfo(m).Transpilers).Concat(Harmony.GetPatchInfo(m).Postfixes)
+                    .Concat(Harmony.GetPatchInfo(m).Finalizers).Any(p => p.owner == PatchRegistry.HarmonyId &&
+                        (p.PatchMethod.DeclaringType.Name.StartsWith("Virtual") ||
+                         p.PatchMethod.DeclaringType == typeof(EditorHooks) || p.PatchMethod.DeclaringType == typeof(EditorSession)))),
+                "Virtual hooks remain in Off mode");
+            EditorOpen.Check(null, AccessTools.DeclaredMethod(typeof(scnEditor), "OpenLevelCo"));
+            Off(registry);
+            Console.WriteLine("VirtualTileMode.Off bypass: 20/20 PASS");
+            foreach (var field in typeof(PotatoSettings).GetFields().Where(f => f.FieldType == typeof(bool) && !f.IsStatic))
+                field.SetValue(settings, false);
+            settings.FastJsonAndDecode = settings.CachePropertyEnums = true;
+            Toggle(true);
+            Require(registry.Failures.Count == 0 && registry.Applied.Count == 2 &&
+                registry.Applied[0] is FastJsonAndDecodeModule && registry.Applied[1] is ClsAndScalingOptModule &&
+                Calls(typeof(scnCLS), "CreateFloors", "SavedKeys") &&
+                !Calls(typeof(TextureManager), "GetOrAddSprite", "GuardSprite") &&
+                Calls(typeof(LevelEvent), "Decode", "BoxProperty"), "isolated property cache");
+            Off(registry);
+            Console.WriteLine("Isolated FastJson + property enum switch: 2/2 (decode + CLS) PASS");
+        });
+        if (timing)
+            Console.WriteLine("Timings: " + string.Join(", ", times.OrderByDescending(t => t.Ms).Select(t => $"{t.Name}={t.Ms}ms")));
     }
 
     static void Toggle(bool on) => Require((bool)AccessTools.Method(typeof(Potato.Main), "OnToggle")
