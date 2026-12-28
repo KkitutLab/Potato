@@ -50,8 +50,6 @@ internal sealed class FloorObjectKit
         return new FloorObjectKit(body);
     }
 
-    // shortcut: every step of an angle tween keeps its mesh until the store goes, as stock's static cache does.
-    // Reuse one mesh per row if a chart tweens many angles.
     internal Mesh Shape(in FloorLook look)
     {
         Size(look, out float width, out float length);
@@ -62,6 +60,16 @@ internal sealed class FloorObjectKit
         mesh.SetIndices(source.Indices, MeshTopology.Triangles, 0);
         mesh.UploadMeshData(true);
         return meshes[key] = mesh;
+    }
+
+    // The shape of one step of an angle tween, in a mesh of the row.
+    internal Mesh Fill(ref Mesh mesh, in FloorLook look)
+    {
+        if (look.Style == TrackStyle.Gems || hex) return Shape(look);
+        Size(look, out float width, out float length);
+        if (!mesh) (mesh = new Mesh { hideFlags = HideFlags.HideAndDontSave }).MarkDynamic();
+        templates.Fill(mesh, -180, 180 - look.Angle, width, length, look.Midspin ? 3 : 40, inset);
+        return mesh;
     }
 
     internal Vector2[] Outline(in FloorLook look)
@@ -100,6 +108,7 @@ internal sealed class FloorObject
     private readonly GameObject owner;
     private readonly Transform transform;
     private readonly MeshFilter filter;
+    private Mesh turning;
     private readonly Material material;
     private float sink;
     internal readonly MeshRenderer Renderer;
@@ -346,8 +355,8 @@ internal sealed class FloorObject
         if (sized) material.SetFloat(IconScale, sized.texture.width / sized.pixelsPerUnit);
         material.SetInt(IconFlipped, Look.Flipped ? 1 : 0);
         material.SetFloat(IconAngle, -Look.IconAngle * (MathF.PI / 180f));
-        var mesh = kit.Shape(Look);
-        if (filter.sharedMesh == mesh) return;
+        var mesh = Turn is { active: true } ? kit.Fill(ref turning, Look) : kit.Shape(Look);
+        if (filter.sharedMesh == mesh && mesh != turning) return;
         filter.sharedMesh = mesh;
         // Unity sorts equal orders by distance first. Only the box moves away from the camera, not the mesh.
         var box = mesh.bounds;
@@ -430,5 +439,6 @@ internal sealed class FloorObject
         Stop();
         if (owner) Object.DestroyImmediate(owner);
         if (material) Object.Destroy(material);
+        if (turning) Object.Destroy(turning);
     }
 }

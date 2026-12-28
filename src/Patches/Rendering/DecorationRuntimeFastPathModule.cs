@@ -114,6 +114,7 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
     public void Apply(Harmony harmony, PotatoContext ctx)
     {
         DecoStore.Install(harmony, lookup);
+        TurningFloors.Install(harmony);
         if (!ctx.Settings.RenderCulling) RenderCullingModule.Watch(harmony);
         Main.RenderRestoreHook -= RestoreLegacy;
         Main.RenderRestoreHook += RestoreLegacy;

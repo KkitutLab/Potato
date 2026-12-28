@@ -173,6 +173,26 @@ internal sealed class FloorTemplateCache
         return mesh;
     }
 
+    private readonly Dictionary<(int Vertices, int Indices), Template> scratches = new();
+
+    // A tween gives a floor another shape in each frame. Those shapes are not kept.
+    internal void Fill(Mesh mesh, float entry, float exit, float width, float length, int curvature, bool inset)
+    {
+        var shape = Step(entry, exit, width, length, curvature, inset);
+        mesh.Clear();
+        mesh.SetVertices(shape.Vertices);
+        mesh.SetColors(shape.Colors);
+        mesh.SetUVs(0, shape.UV0);
+        mesh.SetUVs(1, shape.UV1);
+        mesh.SetIndices(shape.Indices, MeshTopology.Triangles, 0);
+    }
+
+    internal Template Step(float entry, float exit, float width, float length, int curvature, bool inset)
+    {
+        indices.Clear();
+        return Polygon(entry, exit, width, length, curvature, inset, true);
+    }
+
     private static Color[] White(int count)
     {
         if (whites.TryGetValue(count, out var colors)) return colors;
@@ -209,7 +229,7 @@ internal sealed class FloorTemplateCache
     }
 
     // GetPositions replaces some of its static lists. Snapshot them synchronously on the game thread.
-    private Template Polygon(float entry, float exit, float width, float length, int curvature, bool inset)
+    private Template Polygon(float entry, float exit, float width, float length, int curvature, bool inset, bool reuse = false)
     {
         insetFlag(scratch) = inset;
         positions(scratch, entry * Mathf.Deg2Rad, exit * Mathf.Deg2Rad, width, length, curvature);
@@ -236,7 +256,10 @@ internal sealed class FloorTemplateCache
             }
             offset += points[i].Count;
         }
-        var mesh = new Template(count, points[0].ToArray(), indices.ToArray(), White(count));
+        Template mesh = null;
+        if (reuse && scratches.TryGetValue((count, indices.Count), out mesh)) indices.CopyTo(mesh.Indices);
+        mesh ??= new Template(count, reuse ? Array.Empty<Vector2>() : points[0].ToArray(), indices.ToArray(), White(count));
+        if (reuse) scratches[(count, indices.Count)] = mesh;
         float y = 1, d = diamond();
         int vertex = 0;
         var min = new Vector2(float.PositiveInfinity, float.PositiveInfinity);
