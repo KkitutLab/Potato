@@ -8,11 +8,10 @@ namespace Potato;
 // of the countdown and then leaves the heap alone until play itself has made a fair amount.
 internal static class GcPace
 {
-    private const ulong CountdownSlice = 1_000_000, SongSlice = 500_000;
+    private const ulong Slice = 500_000;
     private const long Worth = 16L << 20, Budget = 64L << 20;
     private static bool playing;
-    private static int cycles;
-    private static ulong slice;
+    private static int cycles, seen = -1;
     private static ulong normal;
     private static long floor, limit;
 
@@ -32,9 +31,16 @@ internal static class GcPace
         {
             if (GC.GetTotalMemory(false) < limit) return;
             cycles = 1;
-            slice = SongSlice;
         }
-        if (!GarbageCollector.CollectIncremental(slice) && --cycles == 0) limit = (floor = GC.GetTotalMemory(false)) + Budget;
+        // One call begins a cycle. Unity then goes on with it each frame, and further calls would run its last step twice.
+        if (seen < 0)
+        {
+            seen = GC.CollectionCount(0);
+            GarbageCollector.CollectIncremental(Slice);
+        }
+        if (GC.CollectionCount(0) == seen) return;
+        seen = -1;
+        if (--cycles == 0) limit = (floor = GC.GetTotalMemory(false)) + Budget;
     }
 
     private static void Begin()
@@ -42,16 +48,15 @@ internal static class GcPace
         if (!GarbageCollector.isIncremental || GarbageCollector.GCMode != GarbageCollector.Mode.Enabled) return;
         playing = true;
         GarbageCollector.GCMode = GarbageCollector.Mode.Manual;
-        // Unity goes on with a cycle by itself once it has begun.
         normal = GarbageCollector.incrementalTimeSliceNanoseconds;
-        if (normal > SongSlice) GarbageCollector.incrementalTimeSliceNanoseconds = SongSlice;
+        if (normal > Slice) GarbageCollector.incrementalTimeSliceNanoseconds = Slice;
         long used = GC.GetTotalMemory(false);
         floor = Math.Min(floor, used);
         limit = used + Budget;
         // A quick retry leaves nothing to collect. The first cycle may only finish one that began during the load,
         // which keeps what died since.
         cycles = used - floor > Worth ? 2 : 0;
-        slice = CountdownSlice;
+        seen = -1;
     }
 
     internal static void End()
@@ -59,7 +64,7 @@ internal static class GcPace
         if (!playing) return;
         playing = false;
         cycles = 0;
-        if (GarbageCollector.incrementalTimeSliceNanoseconds == SongSlice) GarbageCollector.incrementalTimeSliceNanoseconds = normal;
+        if (GarbageCollector.incrementalTimeSliceNanoseconds == Slice) GarbageCollector.incrementalTimeSliceNanoseconds = normal;
         if (GarbageCollector.GCMode == GarbageCollector.Mode.Manual) GarbageCollector.GCMode = GarbageCollector.Mode.Enabled;
     }
 }
