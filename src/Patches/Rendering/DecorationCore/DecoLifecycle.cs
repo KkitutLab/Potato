@@ -286,14 +286,18 @@ internal sealed partial class DecoStore
         var floors = VirtualTileRuntime.Store;
         // The editor has no event program until Play compiles it.
         bool edit = ADOBase.isLevelEditor && !preparing.HasValue;
-        var store = Load(game);
+        // Play has classified this chart already when the editor's store did not fit.
+        var ready = candidate;
+        candidate = default;
+        bool classified = !edit && ready.Store != null && ReferenceEquals(ready.Store.manager, game.decManager);
+        var store = classified ? ready.Store : Load(game);
         if (store == null || Restrictions(floors, edit).Script) return true;
         int count = store.Count;
         var manager = game.decManager;
         manager.ClearDecorations();
         try
         {
-            var eligible = store.Prepare(game, floors, edit);
+            var eligible = classified ? ready.Eligible : store.Prepare(game, floors, edit);
             manifests.Remove(floors);
             int virtualCount = 0;
             for (int id = 0; id < count; id++)
@@ -343,6 +347,7 @@ internal sealed partial class DecoStore
 
     private static (long, EditorClock, LevelEventType)? preparing;
     private (long, EditorClock, LevelEventType)? prepared;
+    private static (DecoStore Store, bool[] Eligible) candidate;
 
     // Edit ignores events, so check the store against the compiled program once per revision.
     internal static void PreparePlay(scnGame game, long revision, EditorClock clock, LevelEventType filter)
@@ -361,6 +366,7 @@ internal sealed partial class DecoStore
         finally
         {
             preparing = null;
+            candidate = default;
             manifests.Remove(floors);
         }
     }
@@ -373,9 +379,14 @@ internal sealed partial class DecoStore
         if (next?.Count != Count) return false;
         var eligible = next.Prepare(game, floors, false);
         for (int id = 0; id < Count; id++)
+            if (!ReferenceEquals(next.states[id].Source, states[id].Source) || eligible[id] != states[id].Native is null)
+            {
+                candidate = (next, eligible);
+                return false;
+            }
+        for (int id = 0; id < Count; id++)
         {
             ref var state = ref next.states[id];
-            if (!ReferenceEquals(state.Source, states[id].Source) || eligible[id] != states[id].Native is null) return false;
             if (eligible[id]) next.initial[id] = state;
             else state = new DecoState { Source = state.Source, Native = states[id].Native };
         }

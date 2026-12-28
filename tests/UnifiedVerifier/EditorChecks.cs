@@ -36,6 +36,7 @@ internal sealed partial class VirtualFixture
             EditDecorations46(Path.Combine(dir, "decorations.adofai"));
             LayeredImages(Path.Combine(dir, "layers.adofai"));
             SlotRanks(Path.Combine(dir, "ranks.adofai"));
+            FileTimes(dir);
             SharedPlay(Path.Combine(dir, "shared.adofai"));
             string path = Path.Combine(dir, "small.adofai");
             var ids = Enumerable.Range(1, 600);
@@ -135,6 +136,22 @@ internal sealed partial class VirtualFixture
             store.Index(i, store.At(i).Source.GetString("tag"));
         }
         return (store.Classify(d.Store, legacy, edit, interleave), store);
+    }
+
+    static void FileTimes(string dir)
+    {
+        var times = new List<(string, DateTime)>();
+        for (int i = 0; i < 150; i++)
+        {
+            string file = Path.Combine(dir, "time" + i);
+            File.WriteAllText(file, "");
+            times.Add((file, File.GetLastWriteTimeUtc(file)));
+        }
+        Check(EditorSession.Unchanged(new()) && EditorSession.Unchanged(times), "Unchanged files");
+        File.SetLastWriteTimeUtc(times[149].Item1, DateTime.UtcNow.AddMinutes(-5));
+        Check(!EditorSession.Unchanged(times), "Changed last file");
+        times[149] = (Path.Combine(dir, "gone"), times[149].Item2);
+        Check(!EditorSession.Unchanged(times), "Missing file");
     }
 
     // Charts reuse a few rows at one depth after another. Records that change together must lie together.
