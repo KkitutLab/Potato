@@ -14,10 +14,14 @@
     <AutomaticallyUseReferenceAssemblyPackages>false</AutomaticallyUseReferenceAssemblyPackages>
     <NoStdLib>true</NoStdLib>
     <DebugType>none</DebugType>
+    <GameDir Condition="'$(GameDir)' == '' and $([MSBuild]::IsOSPlatform('Windows')) and Exists('C:/Program Files (x86)/Steam/steamapps/common/A Dance of Fire and Ice')">C:/Program Files (x86)/Steam/steamapps/common/A Dance of Fire and Ice</GameDir>
+    <GameDir Condition="'$(GameDir)' == '' and $([MSBuild]::IsOSPlatform('Windows')) and Exists('D:/SteamLibrary/steamapps/common/A Dance of Fire and Ice')">D:/SteamLibrary/steamapps/common/A Dance of Fire and Ice</GameDir>
+    <GameDir Condition="'$(GameDir)' == '' and $([MSBuild]::IsOSPlatform('Windows')) and Exists('E:/SteamLibrary/steamapps/common/A Dance of Fire and Ice')">E:/SteamLibrary/steamapps/common/A Dance of Fire and Ice</GameDir>
     <GameDir Condition="'$(GameDir)' == '' and $([MSBuild]::IsOSPlatform('OSX'))">$(HOME)/Library/Application Support/Steam/steamapps/common/A Dance of Fire and Ice</GameDir>
     <GameDir Condition="'$(GameDir)' == ''">$(HOME)/.local/share/Steam/steamapps/common/A Dance of Fire and Ice</GameDir>
     <Managed>$(GameDir)/ADanceOfFireAndIce_Data/Managed</Managed>
-    <Managed Condition="Exists('$(GameDir)/ADanceOfFireAndIce.app')">$(GameDir)/ADanceOfFireAndIce.app/Contents/Resources/Data/Managed</Managed>
+    <Managed Condition="!Exists('$(Managed)') and Exists('$(GameDir)/A Dance of Fire and Ice_Data/Managed')">$(GameDir)/A Dance of Fire and Ice_Data/Managed</Managed>
+    <Managed Condition="!Exists('$(Managed)') and Exists('$(GameDir)/ADanceOfFireAndIce.app')">$(GameDir)/ADanceOfFireAndIce.app/Contents/Resources/Data/Managed</Managed>
     <UMM>$(Managed)/UnityModManager</UMM>
     <UMM Condition="Exists('$(GameDir)/UnityModManager/UnityModManager.dll')">$(GameDir)/UnityModManager</UMM>
     <FrameworkPathOverride>$(Managed)</FrameworkPathOverride>
