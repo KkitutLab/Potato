@@ -66,7 +66,7 @@ internal static class VirtualAudioBridge
     internal static void Reset()
     {
         ClearSchedule();
-        PotatoHitsoundPremixer.DisposeAll();
+        PotatoHitsoundPremixer.DisposeAll(keepClips: true);
     }
 
     private static void ClearSchedule()
