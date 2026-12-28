@@ -109,18 +109,18 @@ internal sealed partial class VirtualFloorStore
         if (song <= scrubTime) return true;
         int count = frames.Count;
         if (count == 0) return false;
-        var last = frames[count - 1];
+        ref var last = ref frames[count - 1];
         if (last.Song == song && last.Clock == clock) return true;
         if (count > 1)
         {
-            var prev = frames[count - 2];
+            ref var prev = ref frames[count - 2];
             if (prev.Song == song && prev.Clock == clock) return true;
         }
         int lo = 0, hi = count;
         while (lo < hi)
         {
             int mid = (lo + hi) >> 1;
-            var f = frames[mid];
+            ref var f = ref frames[mid];
             if (f.Song < song || f.Song == song && f.Clock < clock) lo = mid + 1; else hi = mid;
         }
         return lo < count && frames[lo].Song == song && frames[lo].Clock == clock;

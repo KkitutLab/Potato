@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using ADOFAI;
 using UnityEngine;
+using static Potato.Scalar;
 using State = Potato.VirtualDrawBuffers.State;
 using Template = Potato.FloorTemplateCache.Template;
 
