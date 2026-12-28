@@ -112,7 +112,8 @@ internal static class PaddedImages
 
     private static void Show(scrVisualDecoration __instance, ref TextureManager.CustomSprite __0)
     {
-        if (__instance.repeatX != 1 || __instance.repeatY != 1) __0 = Exact(__0);
+        // The mesh of a V15 image shows the whole texture.
+        if (__instance.repeatX != 1 || __instance.repeatY != 1 || ADOBase.controller is { disableV15Features: false }) __0 = Exact(__0);
     }
 
     private static void Repeat(scrVisualDecoration __instance, TextureManager.CustomSprite ____sprite)
