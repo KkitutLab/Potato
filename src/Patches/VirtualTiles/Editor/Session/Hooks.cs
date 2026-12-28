@@ -78,7 +78,8 @@ internal sealed partial class EditorSession
     private static bool UpdateEditor(scnEditor __instance) =>
         opening == null || !ReferenceEquals(opening.Editor, __instance);
 
-    private readonly int[] assetLoads = new int[2];
+    private readonly int[] assetLoads = new int[2], assetsLoaded = new int[2];
+    private bool LoadingAssets => assetLoads[0] != assetsLoaded[0] || assetLoads[1] != assetsLoaded[1];
 
     private static void AssetLoad(scnGame __instance, MethodBase __originalMethod, bool __runOriginal, ref IEnumerator __result)
     {
@@ -87,14 +88,18 @@ internal sealed partial class EditorSession
         __result = Current.OwnedAssets(__result, __instance.levelPath, slot, ++Current.assetLoads[slot]);
     }
 
-    private IEnumerator OwnedAssets(IEnumerator inner, string path, int slot, int generation)
+    private IEnumerator OwnedAssets(IEnumerator inner, string path, int slot, int generation, bool nested = false)
     {
         try
         {
             while (Current == this && game && game.levelPath == path && assetLoads[slot] == generation && inner.MoveNext())
-                yield return inner.Current is IEnumerator child ? OwnedAssets(child, path, slot, generation) : inner.Current;
+                yield return inner.Current is IEnumerator child ? OwnedAssets(child, path, slot, generation, true) : inner.Current;
         }
-        finally { (inner as IDisposable)?.Dispose(); }
+        finally
+        {
+            if (!nested && assetLoads[slot] == generation) assetsLoaded[slot] = generation;
+            (inner as IDisposable)?.Dispose();
+        }
     }
 
     private static void StartEditor(scnEditor __instance, bool ___fromScnGame, out bool __state)
