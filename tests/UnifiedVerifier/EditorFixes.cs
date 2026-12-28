@@ -15,6 +15,42 @@ internal sealed partial class VirtualFixture
         BackupBesideEdits(dir);
         Archives(dir);
         ImpliedFields(dir);
+        LargeHistory(dir);
+    }
+
+    static void LargeHistory(string dir)
+    {
+        string path = Path.Combine(dir, "history.adofai");
+        File.WriteAllText(path, ChartText("\"version\":19,\"bpm\":120", new string[0], new string[0]));
+        using var d = Open(path);
+        Project(d);
+        var here = LogicalSelection.Range(1, 1);
+        long clean = d.StateId;
+        // More than the whole history may hold, once added and once deleted.
+        var add = d.Begin(d.Revision, here, true);
+        var comment = new LevelEvent(2, E.EditorComment);
+        comment["comment"] = new string('c', 24000);
+        for (int i = 0; i < 4000; i++) add.Put(0, -1, comment, false);
+        Commit(d, add);
+        var remove = d.Begin(d.Revision, here, true);
+        remove.Splice(2, 1, Array.Empty<float>());
+        Commit(d, remove);
+        Check(d.Count == 4, "large range deleted");
+        Commit(d, d.History(false));
+        Check(d.CountRows(2, E.EditorComment, false) == 4000 && d.History(false) == null && d.StateId != clean, "large range restored");
+        for (int i = 0; i < 100; i++)
+        {
+            var turn = d.Begin(d.Revision, here, true);
+            turn.SetAngle(1, i + 1);
+            Commit(d, turn);
+        }
+        for (int i = 0; i < 100; i++) Commit(d, d.History(false));
+        var select = d.Begin(d.Revision, here, false);
+        select.Select(LogicalSelection.Range(3, 3));
+        Commit(d, select);
+        for (int i = 0; i < 100; i++) Commit(d, d.History(true));
+        Check(d.AngleOf(1) == 100, "selection keeps 100 redos");
+        Console.WriteLine("Large history PASS");
     }
 
     // Older rows have no parallax. The game derives it from the depth.

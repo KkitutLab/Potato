@@ -94,6 +94,7 @@ internal sealed partial class EditorDocument
         };
     }
 
+    // Counts the oldest records that have to go, or returns -1 when a selection finds no room beside the redos.
     private int Retain(Record next, bool keepRedo)
     {
         var seen = new HashSet<object>();
@@ -103,10 +104,10 @@ internal sealed partial class EditorDocument
             foreach (var pair in record.Retained)
                 if (seen.Add(pair.Key)) bytes += pair.Value;
         }
+        // Stock has no limit, so a large command only costs the records before it.
         Add(next);
-        if (bytes > Budget) throw new InvalidOperationException("Command exceeds 64 MiB history budget");
         if (keepRedo) foreach (var r in redo) Add(r);
-        if (keepRedo && (redo.Count >= 100 || bytes > Budget)) throw new InvalidOperationException("History budget exhausted");
+        if (keepRedo && (redo.Count >= 100 || bytes > Budget)) return -1;
         int count = keepRedo ? redo.Count : 0;
         for (int i = undo.Count - 1; i >= 0; i--)
         {
@@ -222,6 +223,7 @@ internal sealed partial class EditorDocument
                 record.Account(work, current, cmd.After);
                 keepRedo = !changed && !cmd.ClearRedo;
                 discard = Retain(record, keepRedo);
+                if (discard < 0) record = null;
             }
             int first = changed ? Math.Min(cmd.First, work.Count - 1) : 0;
             Dirty mask = cmd.Mask;

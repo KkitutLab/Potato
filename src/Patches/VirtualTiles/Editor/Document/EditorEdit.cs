@@ -408,7 +408,7 @@ internal sealed partial class EditorDocument
                     }
                     bytes += p.Bytes;
                     foreach (var row in p.Rows) bytes += PayloadSize(row);
-                    if (bytes > Budget) throw new InvalidOperationException("Clipboard exceeds 64 MiB");
+                    if (bytes > Budget) throw new InvalidOperationException("Clipboard exceeds 256 MiB");
                     clip.Pages.Add(p);
                     clip.Count = checked(clip.Count + n);
                     id += n;
