@@ -256,7 +256,9 @@ internal static unsafe class TextureCache
                 if (used.TryGetValue(file.FullName, out int last) && last >= load) continue;
                 used.Remove(file.FullName);
             }
-            file.Delete();
+            // Something still has it open. It goes the next time.
+            try { file.Delete(); }
+            catch (IOException) { continue; }
             if ((total -= file.Length) <= Cap) return fits;
         }
         return false;

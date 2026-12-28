@@ -224,7 +224,7 @@ internal sealed partial class DecoStore
             if (!manifest.Entries.TryGetValue(command.Source, out var entry)) continue;
             // Resolve returns one array per expression.
             var ids = Resolve(TagField.Get<string>(entry.Source));
-            if (entry.Depth.HasValue && (budget -= ids.Length) >= 0)
+            if (entry.Depth.HasValue && budget >= 0 && (budget -= ids.Length) >= 0)
             {
                 int slot = Slot(entry.Depth.Value);
                 foreach (int id in ids) memberRanks.TryAdd(MemberKey(id, slot), next);
