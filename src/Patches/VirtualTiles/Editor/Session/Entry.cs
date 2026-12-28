@@ -256,7 +256,8 @@ internal sealed partial class EditorSession
             bool untitled = create && path == null;
             if (!untitled && Archive(path))
             {
-                var extract = candidate.extracting = Task.Run(() => Extract(path, out candidate.extracted, token), token);
+                bool downloaded = download != null;
+                var extract = candidate.extracting = Task.Run(() => Extract(path, downloaded, out candidate.extracted, token), token);
                 while (!extract.IsCompleted) yield return null;
                 path = extract.GetAwaiter().GetResult();
                 candidate.extracting = null;

@@ -13,6 +13,32 @@ internal sealed partial class VirtualFixture
     {
         dir = Directory.CreateDirectory(Path.Combine(dir, "fixes")).FullName;
         BackupBesideEdits(dir);
+        Archives(dir);
+    }
+
+    static void Archives(string dir)
+    {
+        string zip = Path.Combine(dir, "My song.zip");
+        var assembly = System.Reflection.Assembly.Load("System.IO.Compression, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089");
+        var archive = assembly.GetType("System.IO.Compression.ZipArchive", true);
+        using (var file = File.Create(zip))
+        using (var output = (IDisposable)Activator.CreateInstance(archive, file, Enum.ToObject(assembly.GetType("System.IO.Compression.ZipArchiveMode", true), 1)))
+            foreach (string name in new[] { "main.adofai", "sub/a.png" })
+            {
+                object entry = archive.GetMethod("CreateEntry", new[] { typeof(string) }).Invoke(output, new object[] { name });
+                using var stream = (Stream)entry.GetType().GetMethod("Open").Invoke(entry, null);
+                stream.WriteByte(65);
+            }
+        foreach (string expected in new[] { "My song", "My song0" })
+        {
+            string chart = EditorSession.Extract(zip, false, out string folder, default);
+            Check(folder == Path.Combine(dir, expected) && chart == Path.Combine(folder, "main.adofai") &&
+                File.Exists(Path.Combine(folder, "sub", "a.png")), "archive unpacked to " + folder);
+        }
+        EditorSession.Extract(zip, true, out string temp, default);
+        Check(!temp.StartsWith(dir), "download unpacked to " + temp);
+        Directory.Delete(temp, true);
+        Console.WriteLine("Archives PASS");
     }
 
     static string ChartText(string settings, IEnumerable<string> actions, IEnumerable<string> decorations, int floors = 4) =>
