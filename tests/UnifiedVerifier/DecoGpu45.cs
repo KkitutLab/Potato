@@ -404,9 +404,9 @@ internal sealed partial class VirtualFixture
     private static void Guard45()
     {
         var modules = Registry45();
-        bool Active() => RenderGuard.Active<AlphaMaskObbZeroAllocModule>();
+        bool Active() => RenderGuard.Active<FilterGpuPassModule>();
         Check(!Active(), "empty registry");
-        IPotatoModule mask = new AlphaMaskObbZeroAllocModule(), filter = new FilterRenderOptModule(), cull = new RenderCullingModule();
+        IPotatoModule mask = new FilterGpuPassModule(), filter = new FilterRenderOptModule(), cull = new RenderCullingModule();
         modules.AddRange(new[] { filter, cull, mask });
         Check(Active() && Active() && RenderGuard.Active<FilterRenderOptModule>(), "applied module");
         modules.Reverse();

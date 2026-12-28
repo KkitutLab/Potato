@@ -150,14 +150,16 @@ internal static partial class DecoBatch
         return shapes[sprite] = result;
     }
 
+    internal static bool Finite(float x) => !float.IsNaN(x) && !float.IsInfinity(x);
+
     internal static bool Supports(in DecoState state)
     {
         if (state.Placement is not (DecPlacementType.Tile or DecPlacementType.Global or
             DecPlacementType.Camera or DecPlacementType.CameraAspect or DecPlacementType.RedPlanet or DecPlacementType.BluePlanet or DecPlacementType.GreenPlanet) ||
             state.Multiplier.x == 0 || state.Multiplier.y == 0 ||
             state.TextureScale.x == 0 || state.TextureScale.y == 0 ||
-            !MeshChunkBuilder.Finite(state.Tile) || !MeshChunkBuilder.Finite(state.Color) ||
-            !MeshChunkBuilder.Finite(state.Opacity) || Image(state.Sprite) is not { } image ||
+            !Finite(state.Tile.x) || !Finite(state.Tile.y) || !Finite(state.Color.r) || !Finite(state.Color.g) ||
+            !Finite(state.Color.b) || !Finite(state.Color.a) || !Finite(state.Opacity) || Image(state.Sprite) is not { } image ||
             // Repeating would show the extra texels. The game's own renderer gets another copy of the image.
             !image.Extent.Equals(Vector2.one) && !state.Tile.Equals(Vector2.one)) return false;
         if (state.Legacy)

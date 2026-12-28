@@ -43,7 +43,6 @@ public sealed class PotatoSettings : UnityModManager.ModSettings
     public bool DisableRewired = false;
 
     // Rendering & Decos
-    public bool AlphaMaskObbZeroAlloc = true;
     public bool DecorationRuntimeFastPath = true;
     public bool ReuseTextMeasurements = true;
     public bool FastMoveTagLookup = true;
@@ -52,11 +51,6 @@ public sealed class PotatoSettings : UnityModManager.ModSettings
     // Render counters follow EnableTelemetry. Per-camera callbacks are opt-in.
     public bool RenderTelemetry = true;
     public bool TraceCameraPasses = false;
-    // Only reuse unchanged mask outputs and audited full-overwrite filter chains.
-    public bool MaskCompositeCache = true;
-    public bool DecorationFilterPingPong = true;
-    // Eligible chunks bake opacity and tiling into the TiledSpriteWithGap mesh.
-    public bool EliminateNoneBlendGrabPass = true;
     public bool FilterPropertyIds = true;
     // Leaves out the pass of a filter at a value that changes nothing.
     public bool RestIdleFilters = true;
@@ -67,10 +61,6 @@ public sealed class PotatoSettings : UnityModManager.ModSettings
     public float FilterResolutionScale = 1.0f;
     // Requires evidence of a safe late boundary and equivalent camera inputs.
     public bool SuppressDuplicateCameraPasses = false;
-    // Batch/cull only when the renderer owner proves eligibility.
-    public bool FloorMeshChunks = true;
-    public bool DecorationMeshChunks = true;
-    public bool SharedRenderMaterials = true;
     public bool RenderCulling = true;
     // Off ties a depth to its text, masks and native images, so none of its images is batched.
     public bool InterleaveNativeImages = true;

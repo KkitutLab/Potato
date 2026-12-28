@@ -102,8 +102,7 @@ public sealed class FilterReflectionAndBlitFixModule : IPotatoModule
     public string DisplayName => "Filter bindings and temporary textures";
     public string Category => "Rendering & Decos";
     public bool IsEnabled(PotatoSettings settings) => settings.FilterReflectionAndBlitFix;
-    private static ConditionalWeakTable<MonoBehaviour, Action<RenderTexture, RenderTexture>> renderers = new();
-    public void OnResetCaches() => renderers = new();
+    public void OnResetCaches() { }
     private static int checkedGeneration = -1;
     private static bool exclusive;
     private static readonly Type[] gated = { typeof(CameraFilterPack_Glow_Glow), typeof(CameraFilterPack_Glow_Glow_Color),
@@ -136,7 +135,6 @@ public sealed class FilterReflectionAndBlitFixModule : IPotatoModule
             count++;
         }
         if (count != 4) throw new InvalidOperationException("Unexpected advanced filter tween setters");
-        harmony.Patch(AccessTools.DeclaredMethod(typeof(scrVisualDecoration), "UpdateShader"), transpiler: Patch(nameof(Render)));
         harmony.Patch(AccessTools.DeclaredMethod(typeof(VideoBloom), "BloomBlit"), prefix: Patch(nameof(Bloom)));
         harmony.Patch(AccessTools.DeclaredMethod(typeof(CameraFilterPack_Glow_Glow), "OnRenderImage"), prefix: Patch(nameof(Glow)));
         harmony.Patch(AccessTools.DeclaredMethod(typeof(CameraFilterPack_Blur_Tilt_Shift), "OnRenderImage"), prefix: Patch(nameof(Tilt)));
@@ -266,45 +264,6 @@ public sealed class FilterReflectionAndBlitFixModule : IPotatoModule
         }
         if (found != 1 && found != 8) throw new InvalidOperationException("Unexpected filter assignment IL");
         return code;
-    }
-
-    private static IEnumerable<CodeInstruction> Render(IEnumerable<CodeInstruction> instructions)
-    {
-        var code = instructions.ToList();
-        int i = code.FindIndex(c => c.opcode == OpCodes.Newarr && c.operand as Type == typeof(object));
-        if (i < 1 || i + 11 >= code.Count || !code[i - 1].LoadsConstant(2) ||
-            code[i + 1].opcode != OpCodes.Dup || !code[i + 2].LoadsConstant(0) || code[i + 4].opcode != OpCodes.Stelem_Ref ||
-            code[i + 5].opcode != OpCodes.Dup || !code[i + 6].LoadsConstant(1) || code[i + 9].opcode != OpCodes.Stelem_Ref ||
-            code[i + 10].operand is not MethodInfo { Name: "Invoke" } || code[i + 11].opcode != OpCodes.Pop)
-            throw new InvalidOperationException("Unexpected decoration filter invocation IL");
-        // Leave the original method, component, source and destination loads on the stack.
-        foreach (int offset in new[] { -1, 0, 1, 2, 4, 5, 6, 9, 11 })
-        {
-            code[i + offset].opcode = OpCodes.Nop;
-            code[i + offset].operand = null;
-        }
-        code[i + 10].opcode = OpCodes.Call;
-        code[i + 10].operand = AccessTools.Method(typeof(FilterReflectionAndBlitFixModule), nameof(Invoke));
-        return code;
-    }
-
-    internal static void Invoke(MethodInfo method, MonoBehaviour target, RenderTexture source, RenderTexture destination)
-    {
-        if (ADOBase.isScnGame && !ADOBase.isLevelEditor)
-        {
-            if (!renderers.TryGetValue(target, out var render))
-            {
-                render = Delegate.CreateDelegate(typeof(Action<RenderTexture, RenderTexture>), target, method, false)
-                    as Action<RenderTexture, RenderTexture>;
-                if (render != null) renderers.Add(target, render);
-            }
-            if (render != null)
-            {
-                render(source, destination);
-                return;
-            }
-        }
-        method.Invoke(target, new object[] { source, destination });
     }
 
     private static float seenSize, steadySize;

@@ -450,7 +450,7 @@ internal sealed partial class DecoStore
             if (s.External)
             {
                 Setup(ref s, null, legacy, floors.Count);
-                if (s.Multiplier.x == 0 || !MeshChunkBuilder.Finite(s.Opacity)) RejectRow(id, Reject.Object);
+                if (s.Multiplier.x == 0 || !DecoBatch.Finite(s.Opacity)) RejectRow(id, Reject.Object);
                 continue;
             }
             var image = Load(DecorationImageField.Get<string>(s.Source));

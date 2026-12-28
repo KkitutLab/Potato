@@ -23,13 +23,8 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
     private static bool shaderSafe;
 
     private static readonly List<int> detectors = new();
-    private static readonly Dictionary<scrVisualDecoration, ImageState> images = new();
     private static readonly Dictionary<scrVisualDecoration, SpriteRenderer> empty = new();
     private static bool legacy;
-    // On mostly moving charts a second full scan for order ties costs more than it saves.
-    internal static bool ShouldScan(int count) => allowStatic && images.Count != 0 &&
-        (!VirtualTileRuntime.Active || count <= 2048 || images.Count >= count / 8);
-    private static readonly HashSet<string> movingTags = new();
     private static readonly Dictionary<ParticleSystem, ParticleSystemRenderer> particleRenderers = new();
     private static readonly Dictionary<ParticleSystem, Gradients> gradients = new();
     private static readonly AccessTools.FieldRef<scrVisualDecoration, MaskingType> masking =
@@ -38,10 +33,6 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
         AccessTools.FieldRefAccess<scrVisualDecoration, DecorationBlendMode>("blendMode");
     private static scrDecorationManager owner;
     private static int indexedCount = -1;
-    private static bool classified, allowStatic;
-    private static Camera camera;
-    private static Matrix4x4 view, projection;
-    private static Rect viewport;
     private static scrCustomBackgroundSprite background;
     private static Sprite backgroundSprite;
     private static Vector2 screenSize, imageSize, textureScale;
@@ -103,9 +94,7 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
         generator = null;
         slots = null;
         spareCursor = null;
-        StaticRenderBatchModule.RestoreAll();
         owner = null;
-        camera = null;
         background = null;
         backgroundSprite = null;
         Array.Clear(loops, 0, loops.Length);
@@ -114,10 +103,7 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
         applied = Array.Empty<Applied>();
         StopRows();
         restless.Clear();
-        classified = allowStatic = false;
         detectors.Clear();
-        images.Clear();
-        movingTags.Clear();
         gradients.Clear();
         particleRenderers.Clear();
     }
@@ -125,6 +111,7 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
     public void Apply(Harmony harmony, PotatoContext ctx)
     {
         DecoStore.Install(harmony, lookup);
+        if (!ctx.Settings.RenderCulling) RenderCullingModule.Watch(harmony);
         Main.RenderRestoreHook -= RestoreLegacy;
         Main.RenderRestoreHook += RestoreLegacy;
         HarmonyMethod Patch(string name) => new(typeof(DecorationRuntimeFastPathModule), name);
@@ -158,7 +145,7 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
             postfix: Patch(nameof(StopRows)));
         foreach (var method in AccessTools.GetDeclaredMethods(typeof(scrVisualDecoration)))
             if (method.Name is "SetSprite" or "SetMaskingDepth") harmony.Patch(method, prefix: Patch(nameof(Dirty)));
-        Prefix(typeof(scrVisualDecoration), "UpdateShader", nameof(Shader));
+        Prefix(typeof(scrVisualDecoration), "UpdateShader", nameof(Dirty));
         harmony.Patch(move, prefix: Patch(nameof(Move)), transpiler: ctx.Settings.FastMoveTagLookup ? Patch(nameof(MoveTags)) : null);
         if (ctx.Settings.ReuseTextMeasurements && iterator != null)
             harmony.Patch(iterator, prefix: Patch(nameof(BeginMeasure)), transpiler: Patch(nameof(Measure)), finalizer: Patch(nameof(EndMeasure)));
@@ -624,8 +611,6 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
             if (suppressed) suppressed.forceRenderingOff = false;
         }
         DecoStore.ReleaseLease(image);
-        StaticRenderBatchModule.BeforeImageChange(image);
-        if (images.Count != 0) images.Remove(image);
     }
 
     private static void Move(ffxMoveDecorationsPlus __instance)
@@ -637,18 +622,13 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
                 restless.Add(d);
                 Wake(d);
             }
-        if (!Gameplay) return;
-        foreach (var tag in __instance.targetTags)
-        {
-            if (!movingTags.Add(tag) || __instance.decManager == null ||
-                !__instance.decManager.taggedDecorations.TryGetValue(tag, out var matches)) continue;
-            foreach (var d in matches) Dirty(d);
-        }
     }
 
     private static void CameraChanged(scrDecorationManager __instance)
     {
-        bool gameplay = RenderGuard.Playing && !ADOBase.isInternalLevel && !ADOBase.customLevel.isLoading;
+        // The game draws every image itself when a chart has V15 features, which no chart has in r152.
+        bool gameplay = RenderGuard.Playing && !ADOBase.isInternalLevel && !ADOBase.customLevel.isLoading &&
+            ADOBase.controller.disableV15Features;
         // Stock rewrites every row while the editor is paused, so an edit is never compared with old input.
         cursor = gameplay ? 0 : -1;
         if (!gameplay) applied = Array.Empty<Applied>();
@@ -657,66 +637,8 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
             if (applied.Length != __instance.allDecorations.Count) applied = new Applied[__instance.allDecorations.Count];
             WatchCamera(ADOBase.controller.camy);
         }
-        legacy = gameplay && Gameplay && ADOBase.controller.disableV15Features &&
-            string.IsNullOrEmpty(ADOBase.customLevel.levelData.miscSettings.GetString("customClass"));
+        legacy = gameplay && Gameplay && string.IsNullOrEmpty(ADOBase.customLevel.levelData.miscSettings.GetString("customClass"));
         if (!legacy) RestoreLegacy();
-        allowStatic = gameplay && !ADOBase.controller.disableV15Features;
-        if (!allowStatic)
-        {
-            StaticRenderBatchModule.RestoreAll();
-            images.Clear();
-            // The editor can change the events before the next playtest.
-            if (ADOBase.isLevelEditor && classified)
-            {
-                classified = false;
-                movingTags.Clear();
-            }
-            return;
-        }
-        if (!classified)
-        {
-            var level = ADOBase.customLevel;
-            if (level.levelData.miscSettings.TryGet<string>("customClass", out var custom) && !string.IsNullOrEmpty(custom))
-            {
-                allowStatic = false;
-                return;
-            }
-            // Compact commands don't instantiate ffxMoveDecorationsPlus or populate level.events.
-            // Classify their original sources once, before any image can acquire a batch lease.
-            var store = VirtualTileRuntime.Store;
-            if (store != null)
-                for (int i = 0; i < store.SourceCount; i++) Classify(store.Materialize(i));
-            else
-                foreach (var ev in level.events) Classify(ev);
-            classified = true;
-
-            static void Classify(LevelEvent ev)
-            {
-                if (ev?.eventType != LevelEventType.MoveDecorations) return;
-                string tag = ev.GetString("tag");
-                if (string.IsNullOrEmpty(tag)) movingTags.Add("NO TAG");
-                else if (tag.IndexOf(' ') < 0) movingTags.Add(tag);
-                else
-                {
-                    var tags = tag.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-                    if (tags.Length == 0) movingTags.Add("NO TAG");
-                    else movingTags.UnionWith(tags);
-                }
-            }
-        }
-        var cam = ADOBase.controller.camy.camobj;
-        var nextView = cam.worldToCameraMatrix;
-        var nextProjection = cam.projectionMatrix;
-        var rect = cam.pixelRect;
-        if (cam != camera || !view.Equals(nextView) || !projection.Equals(nextProjection) || !viewport.Equals(rect))
-        {
-            StaticRenderBatchModule.RestoreAll();
-            images.Clear();
-        }
-        camera = cam;
-        view = nextView;
-        projection = nextProjection;
-        viewport = rect;
     }
 
     private static IEnumerable<CodeInstruction> Logic(IEnumerable<CodeInstruction> instructions)
@@ -738,85 +660,6 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
             }
             yield return code;
         }
-    }
-
-    private readonly struct ImageState
-    {
-        private readonly Sprite sprite;
-        private readonly Material material;
-        private readonly MeshRenderer renderer;
-        private readonly Transform parent;
-        private readonly Vector2 pivot, scale, multiplier, tile;
-        private readonly float angle, start, opacity;
-        private readonly Color color;
-        private readonly Matrix4x4 world, meshWorld;
-        private readonly int width, height;
-        private readonly bool smoothing;
-        private readonly FilterMode filter;
-        private readonly TextureWrapMode wrapU, wrapV;
-
-        public ImageState(scrVisualDecoration d)
-        {
-            sprite = d.spriteRenderer.sprite;
-            renderer = d.meshRenderer;
-            material = renderer.sharedMaterial;
-            meshWorld = renderer.localToWorldMatrix;
-            smoothing = d.smoothing;
-            parent = d.pivotTrans.parent;
-            pivot = d.pivotPosVec;
-            scale = d.scaleVec;
-            multiplier = d.trueScaleMultiplier;
-            angle = d.rotAngle;
-            start = d.startRot;
-            opacity = d.opacity;
-            color = d.color;
-            tile = new Vector2(d.repeatX, d.repeatY);
-            world = d.pivotTrans.localToWorldMatrix;
-            var texture = sprite.texture;
-            filter = texture.filterMode;
-            wrapU = texture.wrapModeU;
-            wrapV = texture.wrapModeV;
-            width = texture.width;
-            height = texture.height;
-        }
-
-        public bool Matches(scrVisualDecoration d)
-        {
-            if (smoothing != d.smoothing || !pivot.Equals(d.pivotPosVec) || !scale.Equals(d.scaleVec) || !multiplier.Equals(d.trueScaleMultiplier) ||
-                angle != d.rotAngle || start != d.startRot || opacity != d.opacity || !color.Equals(d.color) ||
-                tile.x != d.repeatX || tile.y != d.repeatY || sprite != d.spriteRenderer.sprite ||
-                renderer != d.meshRenderer || material != renderer.sharedMaterial || parent != d.pivotTrans.parent ||
-                !world.Equals(d.pivotTrans.localToWorldMatrix) || !d.meshRendererObj.activeSelf ||
-                d.spriteRenderer.enabled || !StableMesh || renderer.HasPropertyBlock()) return false;
-            var texture = sprite.texture;
-            return texture && texture.width == width && texture.height == height && material.mainTexture == texture &&
-                texture.filterMode == filter && texture.wrapModeU == wrapU && texture.wrapModeV == wrapV &&
-                material.GetColor(ShaderPropertyIds.Color).Equals(color) && material.GetFloat(ShaderPropertyIds.Opacity) == opacity &&
-                material.GetVector(ShaderPropertyIds.Tile).Equals(new Vector4(tile.x, tile.y, 0, 0));
-        }
-
-        public bool StableMesh => meshWorld.Equals(renderer.localToWorldMatrix);
-    }
-
-    private static bool Plain(scrVisualDecoration d) =>
-        d.GetType() == typeof(scrVisualDecoration) && d.decType == DecorationType.Image &&
-        (d.placementType == DecPlacementType.Global || d.placementType == DecPlacementType.Tile) &&
-        d.parallax != null && d.parallax.multiplier_x == 0 && d.parallax.multiplier_y == 0 &&
-        !d.lockScale && !d.lockRotation && !d.stickToFloor && !d.syncFloorDepth && !d.useHitbox &&
-        !d.hasConditionalChange && d.followPlanet == null && d.hitEffects.Count == 0 && d.eventTweens.Count == 0 &&
-        !d.parallax.enabled && !d.parallax.clampToScreen && !d.parallax.dontAlterX && !d.parallax.dontAlterY &&
-        d.parallaxOffset.Equals(Vector2.zero) && d.pivotOffsetVec.Equals(Vector2.zero) && d.croppedPivotOffset.Equals(Vector2.zero) &&
-        d.cfpCache is { Length: 0 } && masking(d) == MaskingType.None && blend(d) == DecorationBlendMode.None &&
-        d.GetVisible() && d.spriteRenderer.sprite != null && d.meshRenderer.enabled &&
-        d.meshRenderer.sharedMaterial != null && d.meshRenderer.sharedMaterial.shader == scrDecorationManager.visualDecoShader;
-
-    internal static bool Clean(scrVisualDecoration image)
-    {
-        if (!allowStatic || !classified || image.tags == null || !images.TryGetValue(image, out var state) ||
-            !Plain(image) || !state.Matches(image)) return false;
-        foreach (var tag in image.tags)
-            if (movingTags.Contains(tag)) return false;
-        return true;
     }
 
     private static void UpdateImage(scrDecoration decoration, bool disable)
@@ -844,28 +687,8 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
             }
             return;
         }
-        if (!allowStatic || disable || decoration is not scrVisualDecoration image)
-        {
-            Dirty(decoration);
-            UpdateRow(decoration, disable);
-            return;
-        }
-        if (Clean(image))
-        {
-            PotatoStats.StaticDecoUpdatesSkipped++;
-            return;
-        }
-        // Stock clears the mask texture of a hidden image every frame. It draws that texture again before showing it.
-        if (shaderSafe && !image.useHitbox && !meshEnabled(image) && !image.GetVisible() && !image.spriteRenderer.enabled) return;
-        Dirty(image);
-        image.LogicUpdate(false);
-        // A culled renderer can return before uploading its uniforms. Never mark that pass clean.
-        if (!Plain(image) || !image.meshRenderer.isVisible || !image.meshRendererObj.activeSelf ||
-            image.tags == null || image.sourceLevelEvent == null ||
-            (image.sourceLevelEvent.TryGet<string>("components", out var extra) && !string.IsNullOrEmpty(extra))) return;
-        foreach (var tag in image.tags)
-            if (movingTags.Contains(tag)) return;
-        images[image] = new ImageState(image);
+        Dirty(decoration);
+        UpdateRow(decoration, disable);
     }
 
     [Flags]
@@ -1041,8 +864,7 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
     // Returns how many rows the stock loop still has to visit.
     private static int VisitRows(List<scrDecoration> all)
     {
-        if (cursor != 0 || !positionSafe || !shaderSafe || listVersion == null || !ADOBase.controller.disableV15Features ||
-            !RenderGuard.StockPlay())
+        if (cursor != 0 || !positionSafe || !shaderSafe || listVersion == null || !RenderGuard.StockPlay())
         {
             StopRows();
             return all.Count;
@@ -1126,13 +948,6 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
         foreach (var r in empty.Values) if (r) r.forceRenderingOff = false;
         empty.Clear();
         DecoStore.ReleaseLeases();
-    }
-
-    private static bool Shader(scrVisualDecoration __instance, bool disable)
-    {
-        if (!disable && RenderGuard.Playing && Clean(__instance)) return false;
-        Dirty(__instance);
-        return true;
     }
 
     private static bool TextEffect(ffxSetTextPlus __instance)

@@ -207,14 +207,10 @@ public static class Main
         PotatoHitsoundPremixer.PlayEveryEnabled = s.PlayEveryHitsound;
         GUI.enabled = enabled;
 
-        if (Toggle("Rendering & GPU Optimization", out on, stackalloc[] { s.AlphaMaskObbZeroAlloc, s.DecorationRuntimeFastPath,
-            s.FilterReflectionAndBlitFix, s.MaskCompositeCache, s.DecorationFilterPingPong, s.EliminateNoneBlendGrabPass,
-            s.FilterPropertyIds, s.ExtraFilterLifetimeFix, s.DecorationMeshChunks, s.SharedRenderMaterials,
-            s.RenderCulling, s.FloorMeshChunks, s.ReuseTextMeasurements, s.CacheFilterResets, s.FastMoveTagLookup }))
-            s.AlphaMaskObbZeroAlloc = s.DecorationRuntimeFastPath = s.FilterReflectionAndBlitFix = s.MaskCompositeCache =
-                s.DecorationFilterPingPong = s.EliminateNoneBlendGrabPass = s.FilterPropertyIds = s.ExtraFilterLifetimeFix =
-                s.DecorationMeshChunks = s.SharedRenderMaterials = s.RenderCulling = s.FloorMeshChunks =
-                s.ReuseTextMeasurements = s.CacheFilterResets = s.FastMoveTagLookup = on;
+        if (Toggle("Rendering & GPU Optimization", out on, stackalloc[] { s.DecorationRuntimeFastPath, s.FilterReflectionAndBlitFix,
+            s.FilterPropertyIds, s.ExtraFilterLifetimeFix, s.RenderCulling, s.ReuseTextMeasurements, s.CacheFilterResets, s.FastMoveTagLookup }))
+            s.DecorationRuntimeFastPath = s.FilterReflectionAndBlitFix = s.FilterPropertyIds = s.ExtraFilterLifetimeFix =
+                s.RenderCulling = s.ReuseTextMeasurements = s.CacheFilterResets = s.FastMoveTagLookup = on;
         GUI.enabled = enabled && s.FilterPropertyIds;
         s.RestIdleFilters = GUILayout.Toggle(s.RestIdleFilters, "    Skip filters that change nothing — Less work for the graphics card while a chart keeps a filter on at zero.");
         s.FastMotionBlur = GUILayout.Toggle(s.FastMotionBlur, "    Faster motion blur — Same picture, about half the work for a slow graphics card. Direct3D 11 only.");

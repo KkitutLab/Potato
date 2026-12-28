@@ -494,56 +494,6 @@ public static partial class PlayerCheck
         Log($"gated filter uniforms: {images} images, 0 differ PASS");
     }
 
-    static void Masks45()
-    {
-        var composite = AccessTools.Method(typeof(AlphaMaskObbZeroAllocModule), "Composite");
-        var host = new GameObject("mask probe");
-        host.SetActive(false);
-        var target = host.AddComponent<scrVisualDecoration>();
-        target.transform.position = new Vector3(1, 2);
-        var random = new System.Random(9);
-        var masks = Enumerable.Range(0, 9).Select(i =>
-        {
-            var mask = new GameObject("mask " + i).AddComponent<SpriteAlphaMask>();
-            mask.sprite = sprites45[i % 6];
-            mask.pivotTrans = mask.transform;
-            mask.transform.position = new Vector3(1 + Next45(random, -.4f, .4f), 2 + Next45(random, -.4f, .4f));
-            mask.transform.rotation = Quaternion.Euler(0, 0, Next45(random, 0, 360));
-            mask.transform.localScale = new Vector3(Next45(random, 1, 3), Next45(random, 1, 3), 1);
-            return mask;
-        }).ToArray();
-        var editor = scnEditor.instance;
-        var pre = Noise45(97, 64, 3);
-        var outputs = new[] { new RenderTexture(97, 64, 0), new RenderTexture(97, 64, 0) };
-        try
-        {
-            foreach (bool outside in new[] { false, true })
-                foreach (int count in new[] { 0, 1, 4, 5, 9 })
-                {
-                    target.alphaMaskCache = masks.Take(count).ToList();
-                    // Inside the editor the prefix always runs the stock method.
-                    target.ApplyAlphaMaskToRT(new Vector3(2, 1.5f), pre, outputs[0], outside);
-                    scnEditor.instance = null;
-                    try
-                    {
-                        Check(ADOBase.isScnGame, "mask scene");
-                        Check(!(bool)composite.Invoke(null, new object[] { target, new Vector3(2, 1.5f), pre, outputs[1], outside }), "mask path");
-                    }
-                    finally { scnEditor.instance = editor; }
-                    Check(Pixels45(outputs[0]).SequenceEqual(Pixels45(outputs[1])), $"masks {count} outside={outside}");
-                }
-            Check(Pixels45(outputs[0]).Distinct().Count() > 16, "mask image");
-        }
-        finally
-        {
-            foreach (var mask in masks) UnityEngine.Object.Destroy(mask.gameObject);
-            foreach (var output in outputs) UnityEngine.Object.Destroy(output);
-            UnityEngine.Object.Destroy(pre);
-            UnityEngine.Object.Destroy(host);
-        }
-        Log("0/1/4/5/9 masks equal the stock composite PASS");
-    }
-
     // The telemetry bar: absent when off, a few text writes per second, and no other allocation.
     static IEnumerator Overlay46()
     {
@@ -712,7 +662,6 @@ public static partial class PlayerCheck
         {
             var overlay = Overlay46();
             while (overlay.MoveNext()) yield return overlay.Current;
-            Masks45();
             var filters = Filters45();
             while (filters.MoveNext()) yield return filters.Current;
             var chains = FilterChains(2000);
