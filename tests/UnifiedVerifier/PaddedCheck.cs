@@ -228,7 +228,7 @@ internal sealed partial class VirtualFixture
                 CacheWriter.Add(image);
                 CacheWriter.Start();
                 var running = AccessTools.Field(typeof(CacheWriter), "running");
-                for (int i = 0; (bool)running.GetValue(null); i++) { Check(i < 3000, "cache writer finishes"); Thread.Sleep(10); }
+                for (int i = 0; (int)running.GetValue(null) != 0; i++) { Check(i < 3000, "cache writer finishes"); Thread.Sleep(10); }
                 Check(TextureCache.Find(path, image.Length, image.Time) == null && TextureCache.Find(path, image.Length, image.Time, TextureCache.Packed) == null,
                     "a padded image under the name of another form");
                 var owner = new TexturePrefetch();
@@ -255,7 +255,7 @@ internal sealed partial class VirtualFixture
                 Check(resized.Length == 700 * 600 && !resized.SequenceEqual(new byte[resized.Length]), "nothing resized");
                 CacheWriter.Add(again);
                 CacheWriter.Start();
-                for (int i = 0; (bool)running.GetValue(null); i++) { Check(i < 3000, "cache writer finishes"); Thread.Sleep(10); }
+                for (int i = 0; (int)running.GetValue(null) != 0; i++) { Check(i < 3000, "cache writer finishes"); Thread.Sleep(10); }
                 again = new Image { Path = path, Use = Use.Other, Owner = owner };
                 Check(again.Probe() && again.PackedEntry is { Width: 700, Height: 600 } && again.Width == w, "resized image not found again");
                 again = new Image { Path = path, Use = use, Owner = owner };

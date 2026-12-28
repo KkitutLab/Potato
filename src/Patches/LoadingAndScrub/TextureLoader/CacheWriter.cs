@@ -8,7 +8,7 @@ using UnityEngine;
 
 namespace Potato;
 
-// Fills the disk cache after a load, on one low-priority thread that waits while a level plays. Images an earlier level
+// Fills the disk cache after a load, on a few low-priority threads that wait while a level plays. Images an earlier level
 // left behind follow those of the latest one, and take only the room that leaves.
 internal static class CacheWriter
 {
@@ -18,7 +18,9 @@ internal static class CacheWriter
     // One queue per load, the latest last. None is empty.
     private static readonly List<Queue<TexturePrefetch.Image>> queue = new();
     private static long copied;
-    private static bool running;
+    // A chart can have thousands of images, and the next load needs all of them.
+    internal static int Threads = Math.Clamp(Environment.ProcessorCount / 4, 1, 4);
+    private static int running;
 
     // The pixels are gone once the texture is uploaded, so the writer decodes this file again.
     internal static void Add(TexturePrefetch.Image image)
@@ -87,9 +89,10 @@ internal static class CacheWriter
     {
         lock (queue)
         {
-            if (running || queue.Count == 0) return;
-            running = true;
-            new Thread(Run) { IsBackground = true, Name = "Potato image cache", Priority = System.Threading.ThreadPriority.Lowest }.Start();
+            int images = 0;
+            foreach (var load in queue) images += load.Count;
+            for (; running < Math.Min(Threads, images); running++)
+                new Thread(Run) { IsBackground = true, Name = "Potato image cache", Priority = System.Threading.ThreadPriority.Lowest }.Start();
         }
     }
 
@@ -102,7 +105,7 @@ internal static class CacheWriter
             TexturePrefetch.Image image;
             lock (queue)
             {
-                if (queue.Count == 0) { running = false; return; }
+                if (queue.Count == 0) { running--; return; }
                 image = Dequeue();
             }
             bool copy = image.Pixels != IntPtr.Zero;

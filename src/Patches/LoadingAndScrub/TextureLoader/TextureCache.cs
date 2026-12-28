@@ -18,7 +18,7 @@ internal static unsafe class TextureCache
     // Whole pixels for both 3 and 4 byte formats, and small enough to share one large image between workers.
     internal const int Block = 3 << 20;
     private const ulong Magic = 0x3130584554544f50;
-    private static readonly object gate = new();
+    private static readonly object gate = new(), placing = new();
     // The newest load that found or wrote each entry.
     private static readonly Dictionary<string, int> used = new(StringComparer.Ordinal);
     private static string directory, version;
@@ -174,7 +174,6 @@ internal static unsafe class TextureCache
         string name = Name(path + form, length, time), temporary = name + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            if (File.Exists(name)) File.Delete(name);
             int count = (int)(((long)size + Block - 1) / Block);
             var sizes = new int[count];
             var sums = new ulong[count];
@@ -214,12 +213,17 @@ internal static unsafe class TextureCache
                 }
                 output.Write(header);
             }
-            if (!Trim(new FileInfo(temporary).Length, load))
+            // One entry at a time, so that two of them never take the same room or the same name.
+            lock (placing)
             {
-                File.Delete(temporary);
-                return false;
+                if (File.Exists(name)) File.Delete(name);
+                if (!Trim(new FileInfo(temporary).Length, load))
+                {
+                    File.Delete(temporary);
+                    return false;
+                }
+                File.Move(temporary, name);
             }
-            File.Move(temporary, name);
             Use(name, load);
             return true;
         }

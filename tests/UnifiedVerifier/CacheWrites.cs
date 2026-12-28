@@ -65,7 +65,7 @@ internal sealed partial class VirtualFixture
         void Finish()
         {
             CacheWriter.Start();
-            for (int i = 0; (bool)running.GetValue(null); i++)
+            for (int i = 0; (int)running.GetValue(null) != 0; i++)
             {
                 Check(i < 3000, "cache writer finishes");
                 Thread.Sleep(10);
@@ -82,6 +82,9 @@ internal sealed partial class VirtualFixture
             return File.Exists(entry) ? TextureCache.Find(file.FullName, file.Length, file.LastWriteTimeUtc.Ticks)?.Width ?? -1 : 0;
         }
 
+        int threads = CacheWriter.Threads;
+        // The order of the writes decides these.
+        CacheWriter.Threads = 1;
         try
         {
             folder.SetValue(null, cache);
@@ -153,9 +156,27 @@ internal sealed partial class VirtualFixture
             Add("a");
             Finish();
             Check(Width("a") == side, "damaged entry kept");
+
+            // Several threads, with images that two loads missed.
+            CacheWriter.Threads = 4;
+            Fresh();
+            TextureCache.Open();
+            for (int i = 0; i < 40; i++) Add("many" + i, i % 3 != 0);
+            TextureCache.Open();
+            for (int i = 0; i < 40; i += 2) Add("many" + i, i % 3 != 0);
+            Finish();
+            Check(Enumerable.Range(0, 40).All(i => Width("many" + i) == side) && TextureCache.Enabled, "several writers");
+            // They share what is left without passing the cap.
+            Fresh();
+            TextureCache.Open();
+            Filler("most", cap - 5 * raw - 100_000, TextureCache.Load, 1);
+            for (int i = 0; i < 12; i++) Add("many" + i);
+            Finish();
+            Check(Enumerable.Range(0, 12).Count(i => Width("many" + i) == side) is > 0 and < 6 && TextureCache.Enabled, "several writers at the cap");
         }
         finally
         {
+            CacheWriter.Threads = threads;
             folder.SetValue(null, before[0]);
             opened.SetValue(null, before[1]);
             version.SetValue(null, before[2]);
