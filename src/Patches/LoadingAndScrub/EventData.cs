@@ -180,6 +180,13 @@ internal sealed class EventField
         return value is T result ? result : e.Get<T>(name);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal T Get<T>(LevelEvent e, T fallback)
+    {
+        if (!Find(EventData.Data(e), values, (int)e.eventType, out var value)) return fallback;
+        return value is T result ? result : e.Get(name, fallback);
+    }
+
     // False leaves a missing field or another type to the game's own code.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool TryGet<T>(LevelEvent e, out T result)

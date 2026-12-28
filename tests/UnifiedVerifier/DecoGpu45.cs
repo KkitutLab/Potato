@@ -1191,6 +1191,13 @@ internal sealed partial class VirtualFixture
             }
             Check(refN == gotN, $"fc Near count {vi}: {gotN} != {refN}");
         }
+
+        // 14. EventRouteTable.IsKnown parity, EventField.Get fallback, and white hex parity.
+        for (int v = -2; v < 300; v++)
+            Check(EventRouteTable.IsKnown((ADOFAI.LevelEventType)v) == Enum.IsDefined(typeof(ADOFAI.LevelEventType), (ADOFAI.LevelEventType)v),
+                $"IsKnown {v}");
+        Check(efMissing.Get(eA, 1.5f) == 1.5f && efNum.Get(eA, 9f) == eA.Get("duration", 9f) && efNum.Get(eB, 9f) == 3.5f, "EventField fallback");
+        Check(RDUtils.HexToColor("ffffff").Equals(Color.white) && RDUtils.HexToColor("FFFFFF").Equals(Color.white), "white hex");
     }
 
     // A registry holding the given modules, without Unity or Harmony setup.

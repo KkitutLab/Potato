@@ -18,7 +18,7 @@ internal sealed partial class VirtualFloorStore
     private int next;
     private bool cameraLow, paused, hasManager = true;
     private double frameSong;
-    internal IReadOnlyList<VirtualEvent> Commands => commands;
+    internal List<VirtualEvent> Commands => commands;
     internal IReadOnlyList<long> InputTargets(long key) =>
         inputs.TryGetValue(checked((int)key), out var list) ? list : Array.Empty<long>();
 

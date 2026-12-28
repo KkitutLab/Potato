@@ -42,15 +42,17 @@ internal sealed partial class DecoStore
     private readonly DecoState[] states, initial;
     private Dictionary<string, int[]> resolved = new(StringComparer.Ordinal);
     private Dictionary<string, List<int>> tags = new(StringComparer.Ordinal);
-    private Dictionary<LevelEvent, int> sources = new();
+    private Dictionary<LevelEvent, int> sources;
     private readonly List<int> union = new();
     private readonly int[] seen, versions;
-    private int generation;
+    private int generation, bgSortingLayer, defaultSortingLayer;
+    private bool sortingLayersReady;
 
     internal DecoStore(int count)
     {
         states = new DecoState[count];
         initial = new DecoState[count];
+        sources = new(count);
         seen = new int[count];
         versions = new int[count];
     }
@@ -148,11 +150,17 @@ internal sealed partial class DecoStore
         Mark(id, DecoDirty.Image | DecoDirty.Pose | DecoDirty.Visibility);
     }
 
-    private static void Order(ref DecoState s, int depth)
+    private void Order(ref DecoState s, int depth)
     {
+        if (!sortingLayersReady)
+        {
+            bgSortingLayer = SortingLayer.NameToID("Bg");
+            defaultSortingLayer = SortingLayer.NameToID("Default");
+            sortingLayersReady = true;
+        }
         s.Depth = depth;
         s.Layer = depth >= 0 ? 9 : 7;
-        s.SortingLayer = SortingLayer.NameToID(depth >= 0 ? "Bg" : "Default");
+        s.SortingLayer = depth >= 0 ? bgSortingLayer : defaultSortingLayer;
         s.Order = unchecked((short)-depth);
     }
 
