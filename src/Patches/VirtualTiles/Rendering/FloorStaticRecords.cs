@@ -95,6 +95,35 @@ internal sealed partial class VirtualFloorStore
         return result;
     }
 
+    // One floor for each shape that a recolour can add to the ones above.
+    internal List<(int Id, TrackStyle Style)> RecolouredShapes(int most)
+    {
+        var spans = new List<(TrackStyle Style, int Lo, int Hi)>();
+        foreach (var r in ranges.Values)
+            if (r.Descriptor.Type == ADOFAI.LevelEventType.RecolorTrack && (r.Writes & 64 << PaintShift) != 0)
+                spans.Add((r.Paint.Style, Math.Max(0, r.Descriptor.Lo), Math.Min(Count - 1, r.Descriptor.Hi)));
+        spans.Sort();
+        var seen = new HashSet<Shape>();
+        var result = new List<(int, TrackStyle)>();
+        int next = 0;
+        for (int i = 0; i < spans.Count; i++)
+        {
+            var (style, lo, hi) = spans[i];
+            if (i == 0 || spans[i - 1].Style != style) next = 0;
+            int id = Math.Max(lo, next);
+            for (int run = id <= hi ? RunAt(id) : 0; id <= hi; id++)
+            {
+                if (result.Count == most) return result;
+                while (run + 1 < runs.Count && runs[run + 1].First <= id) run++;
+                ref var a = ref runs[run];
+                if (paints[a.Paint].Style != style && seen.Add(new((float)entryAngle[id], (float)exitAngle[id], a.Width, a.Length,
+                    (flags[id] & Mid) != 0, style))) result.Add((id, style));
+            }
+            next = Math.Max(next, hi + 1);
+        }
+        return result;
+    }
+
     // Floors of a fixed leaf that can touch the camera, in ascending order. The radius covers every shape at
     // scale 1. Without one, the reach matches RenderBounds.
     internal int Near(int first, int end, FrustumCull frustum, Span<int> ids, float radius = 0)

@@ -52,15 +52,21 @@ internal sealed partial class VirtualFloorRenderer
             // Emit replaces a broken shape by a square.
             far = Math.Max(far, mesh.Valid ? Reach(mesh.Bounds, Matrix4x4.identity) : 2 * (Math.Max(width, length) + .11f));
         }
+        // The radius is only for fixed leaves, and no recolour reaches those.
+        if (shapes != null)
+            foreach (var (id, style) in store.RecolouredShapes(FloorTemplateCache.Capacity - shapes.Count))
+                WarmShape(templates, id, style, size, out _, out _);
         radius = shapes != null && shapes.Count < FloorTemplateCache.Capacity && float.IsFinite(far) ? far * 1.001f + .01f : 0;
         radiusEpoch = templates.Epoch;
         radiusSize = size;
     }
 
-    private Template WarmShape(FloorTemplateCache cache, int id, Vector2 size, out float width, out float length)
+    private Template WarmShape(FloorTemplateCache cache, int id, Vector2 size, out float width, out float length) =>
+        WarmShape(cache, id, store.InitialStyle(id), size, out width, out length);
+
+    private Template WarmShape(FloorTemplateCache cache, int id, TrackStyle style, Vector2 size, out float width, out float length)
     {
         store.Read(id, out var floor);
-        var style = store.InitialStyle(id);
         Dimensions(size, floor, style, out width, out length);
         return width > 0 && length > 0 && float.IsFinite(width + length) ? BodyTemplate(cache, floor, style, width, length, true) : null;
     }
@@ -93,7 +99,13 @@ internal sealed partial class VirtualFloorRenderer
         var search = Task.Run(() =>
         {
             // An edit can change the store meanwhile. Play finds its own shapes, so a wrong list only costs time.
-            try { return source.StaticTrack ? null : source.Shapes(FloorTemplateCache.Capacity); }
+            try
+            {
+                if (source.StaticTrack) return null;
+                var shapes = source.Shapes(FloorTemplateCache.Capacity).ConvertAll(id => (Id: id, Style: source.InitialStyle(id)));
+                shapes.AddRange(source.RecolouredShapes(FloorTemplateCache.Capacity - shapes.Count));
+                return shapes;
+            }
             catch (Exception) { return null; }
         });
         while (!search.IsCompleted) yield return null;
@@ -102,10 +114,10 @@ internal sealed partial class VirtualFloorRenderer
         cache.BeginPass();
         var size = ADOBase.controller.baseFloorDimensions;
         var watch = System.Diagnostics.Stopwatch.StartNew();
-        foreach (int id in search.Result)
+        foreach (var (id, style) in search.Result)
         {
             if (id >= source.Count) yield break;
-            WarmShape(cache, id, size, out _, out _);
+            WarmShape(cache, id, style, size, out _, out _);
             if (watch.ElapsedMilliseconds < 4) continue;
             yield return null;
             if (warmed != cache || store != source) yield break;

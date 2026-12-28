@@ -30,6 +30,7 @@ internal sealed partial class VirtualFloorStore
     {
         internal int Lo, Hi, Stride, Serial;
         internal double Song, End;
+        internal bool Paint;
     }
 
     private readonly RefList<Running> running = new();
@@ -94,6 +95,8 @@ internal sealed partial class VirtualFloorStore
             end = clock + Math.Max(scrubSpan, longest);
         }
         running.Add(new Running { Lo = d.Lo, Hi = d.Hi, Stride = recolor && scrub ? 1 : d.Stride, Serial = serial,
+            // A gem has its own size, so its box says nothing about the other styles.
+            Paint = recolor && !scrub && ((range.Writes & 64 << PaintShift) == 0 || range.Paint.Style != TrackStyle.Gems),
             Song = song, End = Math.Max(end, Clock(frameSong)) });
         runningGen++;
     }
@@ -139,17 +142,19 @@ internal sealed partial class VirtualFloorStore
 
     // False means every ID in the range must be evaluated.
     internal bool TryPoseChanges(in PoseStamp since, double song, int first, int end, Span<uint> dirty) =>
-        TryPoseChanges(since, song, first, end, dirty, dirty, true);
+        TryPoseChanges(since, song, first, end, dirty, dirty, dirty);
 
     // A tile that is only in tint keeps its whole pose apart from Color, TopGlow and BottomGlow.
     internal bool TryPoseChanges(in PoseStamp since, double song, int first, int end, Span<uint> dirty, Span<uint> tint) =>
-        TryPoseChanges(since, song, first, end, dirty, tint, false);
+        TryPoseChanges(since, song, first, end, dirty, tint, dirty);
 
-    private bool TryPoseChanges(in PoseStamp since, double song, int first, int end, Span<uint> dirty, Span<uint> tint, bool alias)
+    // A tile that is in paint but not in dirty was recoloured. It keeps its transform, opacity and order.
+    internal bool TryPoseChanges(in PoseStamp since, double song, int first, int end, Span<uint> dirty, Span<uint> tint, Span<uint> paint)
     {
         if (first < 0 || end <= first || end > Count || end - first > 256) throw new ArgumentOutOfRangeException(nameof(first));
         dirty = dirty.Slice(0, (end - first + 31) / 32);
         tint = tint.Slice(0, dirty.Length);
+        paint = paint.Slice(0, dirty.Length);
         if (!applied || capped || frames.Count == 0 || since.Attempt != AttemptVersion ||
             since.Revision < (Revision == activated ? stable : Revision) || since.Clock <= pruned ||
             song != frameSong || song < since.Song || unityTime < since.Unity) return false;
@@ -225,7 +230,8 @@ internal sealed partial class VirtualFloorStore
             else if (poseCacheLinkedFail) return false;
         }
         dirty.Clear();
-        if (!alias) tint.Clear();
+        tint.Clear();
+        paint.Clear();
         if (rc != 0 && poseCacheActiveCount != 0 && first <= poseCacheActiveHi && end > poseCacheActiveLo)
         {
             var act = poseCacheActive;
@@ -233,15 +239,16 @@ internal sealed partial class VirtualFloorStore
             {
                 ref var r = ref act[idx];
                 if (r.Hi < first || r.Lo >= end) continue;
+                var bits = r.Paint ? paint : dirty;
                 if (r.Stride == 1)
                 {
                     int loBit = (r.Lo > first ? r.Lo : first) - first;
                     int hiBit = (r.Hi < end - 1 ? r.Hi : end - 1) - first;
-                    if (loBit <= hiBit) MarkRange(dirty, loBit, hiBit);
+                    if (loBit <= hiBit) MarkRange(bits, loBit, hiBit);
                     continue;
                 }
                 int id = r.Lo >= first ? r.Lo : (int)(r.Lo + ((long)first - r.Lo + r.Stride - 1) / r.Stride * r.Stride);
-                for (long i = id, last = Math.Min(r.Hi, end - 1); i <= last; i += r.Stride) Mark(dirty, (int)i - first);
+                for (long i = id, last = Math.Min(r.Hi, end - 1); i <= last; i += r.Stride) Mark(bits, (int)i - first);
             }
         }
         int curLo = Math.Max(first, Math.Min(since.CurrentId, currentId) + 1);
