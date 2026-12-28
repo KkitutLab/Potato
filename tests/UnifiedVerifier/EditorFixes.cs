@@ -15,6 +15,7 @@ internal sealed partial class VirtualFixture
         BackupBesideEdits(dir);
         Archives(dir);
         ImpliedFields(dir);
+        DisabledRows(dir);
         LargeHistory(dir);
     }
 
@@ -51,6 +52,21 @@ internal sealed partial class VirtualFixture
         for (int i = 0; i < 100; i++) Commit(d, d.History(true));
         Check(d.AngleOf(1) == 100, "selection keeps 100 redos");
         Console.WriteLine("Large history PASS");
+    }
+
+    // Enough rows for the threads.
+    static void DisabledRows(string dir)
+    {
+        string path = Path.Combine(dir, "disabled.adofai");
+        File.WriteAllText(path, ChartText("\"version\":7,\"bpm\":120", Enumerable.Range(0, 5000).Select(i =>
+            "{\"floor\":" + (i % 4 + 1) + ",\"eventType\":\"MoveCamera\",\"enabled\": " + (i % 2 == 0 ? "true" : "false") + "}"),
+            new[] { Row("a", 1, ",\"enabled\": false") }));
+        using var d = Open(path);
+        for (int floor = 1; floor <= 4; floor++)
+            Check(d.CountRows(floor, E.MoveCamera, false) == 1250 && Enumerable.Range(0, 1250).All(i =>
+                d.EditCopy(d.RowAt(floor, E.MoveCamera, false, i).Key).active == (floor % 2 == 1)), "switched off at " + floor);
+        Check(!d.EditCopy(d.RowAt(1, E.AddDecoration, true, 0).Key).active && !d.Facade.decorations.Single().active, "decoration switched off");
+        Console.WriteLine("Disabled rows PASS");
     }
 
     // Older rows have no parallax. The game derives it from the depth.
