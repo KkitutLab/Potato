@@ -72,6 +72,9 @@ internal sealed class VirtualEventHost : IVirtualSink, IDisposable
     private static readonly Action<ffxFlashPlus> UpdateLayer = AccessTools.MethodDelegate<Action<ffxFlashPlus>>(
         AccessTools.DeclaredMethod(typeof(ffxFlashPlus), "UpdateFlashLayer"));
 
+    private static readonly AccessTools.FieldRef<Tween> ShakeTween =
+        AccessTools.StaticFieldRefAccess<Tween>(AccessTools.Field(typeof(ffxShakeScreenPlus), "shakeTween"));
+
     internal static HashSet<ffxPlusBase> Bucket(scrFloor f, int i) => i switch
     {
         0 => f.perfectEffects, 1 => f.earlyPerfectEffects, 2 => f.latePerfectEffects,
@@ -497,10 +500,22 @@ internal sealed class VirtualEventHost : IVirtualSink, IDisposable
         switch (phase)
         {
             case VirtualPhase.Prepare: fx.PrepVfx(); break;
-            case VirtualPhase.Scrub: fx.ScrubToTime(time); break;
+            case VirtualPhase.Scrub: if (!FinishShake(fx)) fx.ScrubToTime(time); break;
             case VirtualPhase.Timed: fx.StartEffect(); fx.triggered = true; break;
             default: fx.StartEffect(ADOBase.controller.chosenPlanet); break;
         }
+    }
+
+    // A scrub builds a shake's random path and completes it at once, which only leaves the camera at rest.
+    private bool FinishShake(ffxPlusBase fx)
+    {
+        if (fx is not ffxShakeScreenPlus shake) return false;
+        double end = shake.startTime + shake.duration;
+        if (time < shake.startTime || time < end && !Mathf.Approximately(time, (float)end)) return false;
+        ShakeTween()?.Kill(complete: true);
+        if (shake.duration != 0 && ADOBase.controller.visualEffects != VisualEffects.Minimum) shake.cam.shake = Vector3.zero;
+        shake.triggered = true;
+        return true;
     }
 
     internal void Seek(float t)
