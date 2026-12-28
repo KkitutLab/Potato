@@ -93,9 +93,9 @@ static partial class Program
             : null;
         bool timing = args.Contains("--time") || only != null;
         var times = new List<(string Name, long Ms)>();
-        void RunSuite(string name, Action body)
+        void RunSuite(string name, Action body, string group = null)
         {
-            if (only != null && !only.Contains(name)) return;
+            if (only != null && !only.Contains(name) && (group == null || !only.Contains(group))) return;
             var sw = System.Diagnostics.Stopwatch.StartNew();
             body();
             long ms = sw.ElapsedMilliseconds;
@@ -103,6 +103,14 @@ static partial class Program
             if (timing) Console.WriteLine($"[{name}: {ms}ms]");
         }
         RunSuite("synthetic", VirtualFixture.Synthetic);
+        string stepShard = only?.FirstOrDefault(s => s.StartsWith("stepback:", StringComparison.OrdinalIgnoreCase));
+        if (stepShard != null)
+        {
+            var p = stepShard.Substring(9).Split('/');
+            RunSuite(stepShard, () => VirtualFixture.StepBack(int.Parse(p[0]), int.Parse(p[1])));
+        }
+        else RunSuite("stepback", () => VirtualFixture.StepBack());
+        RunSuite("poseoracle", VirtualFixture.PoseOracle);
         RunSuite("v41", Verify41);
         RunSuite("v43", Verify43);
         RunSuite("bounds", TextureBounds.Check);
@@ -118,11 +126,15 @@ static partial class Program
         RunSuite("floor", VirtualFixture.FloorGpu45);
         RunSuite("deco", VirtualFixture.DecoGpu45);
         RunSuite("nexttile", VirtualFixture.NextTile45);
-        RunSuite("patches", () =>
+        int defaultCount = -1;
+        RunSuite("patches-defaults", () =>
         {
             Console.WriteLine("Defaults / On");
-            int count = Verify(ctx);
+            defaultCount = Verify(ctx);
             CheckEditorRelease();
+        }, "patches");
+        RunSuite("patches-allon", () =>
+        {
             settings.TraceCameraPasses =
                 settings.BulkEditorPicking = settings.PrewarmRecolorMeshes =
                 settings.EnableTelemetryOverlay = settings.ExperimentalDeferGcInPlay = settings.DisableRewired = true;
@@ -131,14 +143,28 @@ static partial class Program
             Require(typeof(PotatoSettings).GetFields().Where(f => f.FieldType == typeof(bool) && !f.IsStatic)
                 .All(f => (bool)f.GetValue(settings)), "Incomplete all-ON profile");
             Console.WriteLine("All switches ON / On, half-resolution intermediates");
-            Require(Verify(ctx) > count, "Missing opt-in patches");
+            int allOn = Verify(ctx);
+            Require(defaultCount < 0 ? allOn > 0 : allOn > defaultCount, "Missing opt-in patches");
+        }, "patches");
+        RunSuite("patches-coexist-quartz", () =>
+        {
+            settings.FilterResolutionScale = 0.5f;
+            settings.VirtualTileMode = VirtualTileMode.On;
             Coexist(ctx, true);
+        }, "patches");
+        RunSuite("patches-coexist-potato", () =>
+        {
+            settings.FilterResolutionScale = 0.5f;
+            settings.VirtualTileMode = VirtualTileMode.On;
             Coexist(ctx, false);
             if (!VirtualFixture.Without("QuartzFixture", "Quartz before and after Potato, installed companion mods, OpenLevelCo with virtual tiles on"))
             {
                 CheckQuartz(ctx, false);
                 CheckQuartz(ctx, true);
             }
+        }, "patches");
+        RunSuite("patches-off", () =>
+        {
             settings.VirtualTileMode = VirtualTileMode.Off;
             Apply(ctx, false);
             Require(registry.Applied.SequenceEqual(registry.Modules.Take(20)) && registry.Failures.Count == 0 &&
@@ -162,7 +188,7 @@ static partial class Program
                 Calls(typeof(LevelEvent), "Decode", "BoxProperty"), "isolated property cache");
             Off(registry);
             Console.WriteLine("Isolated FastJson + property enum switch: 2/2 (decode + CLS) PASS");
-        });
+        }, "patches");
         if (timing)
             Console.WriteLine("Timings: " + string.Join(", ", times.OrderByDescending(t => t.Ms).Select(t => $"{t.Name}={t.Ms}ms")));
     }

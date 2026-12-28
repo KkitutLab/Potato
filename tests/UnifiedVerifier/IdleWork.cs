@@ -35,7 +35,7 @@ internal sealed partial class VirtualFixture
     {
         T Shell<T>() => (T)FormatterServices.GetUninitializedObject(typeof(T));
         var rows = (HashSet<scrDecoration>)AccessTools.Field(typeof(DecorationRuntimeFastPathModule), "restless").GetValue(null);
-        var active = AccessTools.Field(typeof(Tween), "active");
+        var active = AccessTools.Property(typeof(Tween), "active");
         var tween = Shell<DG.Tweening.Core.TweenerCore<Vector2, Vector2, DG.Tweening.Plugins.Options.VectorOptions>>();
         var d = Shell<scrVisualDecoration>();
         d.eventTweens = new Dictionary<TweenType, Tween> { [TweenType.Parallax] = tween };

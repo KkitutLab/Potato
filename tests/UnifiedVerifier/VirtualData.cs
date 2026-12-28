@@ -816,12 +816,17 @@ internal sealed partial class VirtualFixture
     }
 
     // A frame whose song time steps back must pose like one whose song time creeps forward.
-    private static void StepBack()
+    internal static void StepBack(int part = 0, int parts = 1)
     {
-        var rng = new System.Random(4502);
+        mono_add_internal_call("UnityEngine.Random::Range(single,single)", Draw);
+        var master = new System.Random(4502);
+        var seeds = new int[60];
+        for (int i = 0; i < seeds.Length; i++) seeds[i] = master.Next();
         int backs = 0, known = 0, moved = 0;
-        for (int round = 0; round < 60; round++)
+        for (int round = 0; round < seeds.Length; round++)
         {
+            if (round % parts != part) continue;
+            var rng = new System.Random(seeds[round]);
             int seed = rng.Next(), drawn = 0, drawnAhead = 0;
             using var s = Moving(new System.Random(seed), round, out float pitch, out float cal);
             using var ahead = Moving(new System.Random(seed), round, out _, out _);
@@ -866,12 +871,13 @@ internal sealed partial class VirtualFixture
                 }
             }
         }
-        Check(backs > 3000 && known > backs * 9 / 10 && moved > 1000, $"step back: {known}/{backs} known, {moved} running");
-        Console.WriteLine($"Song time that steps back: {backs} frames, {known} without a full scan, poses equal to a creeping clock PASS");
+        Check(backs > 3000 / parts && known > backs * 9 / 10 && moved > 1000 / parts, $"step back: {known}/{backs} known, {moved} running");
+        Console.WriteLine($"Song time that steps back ({part + 1}/{parts}): {backs} frames, {known} without a full scan, poses equal to a creeping clock PASS");
     }
 
-    private static void PoseOracle()
+    internal static void PoseOracle()
     {
+        mono_add_internal_call("UnityEngine.Random::Range(single,single)", Draw);
         var rng = new System.Random(4501);
         long checks = 0, accepted = 0, dirtied = 0, tinted = 0, changed = 0, tiles = 0, bytes = 0;
         for (int round = 0; round < 90; round++)
@@ -1005,8 +1011,6 @@ internal sealed partial class VirtualFixture
         Eases();
         Console.WriteLine("4.5 track animation: held start, checkpoint window, setup order, scale, eases and recolour PASS");
         Schedule();
-        StepBack();
-        PoseOracle();
         Bursts();
     }
 }
