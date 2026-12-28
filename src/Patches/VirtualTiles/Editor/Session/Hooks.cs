@@ -78,7 +78,8 @@ internal sealed partial class EditorSession
     private static bool UpdateEditor(scnEditor __instance) =>
         opening == null || !ReferenceEquals(opening.Editor, __instance);
 
-    private readonly int[] assetLoads = new int[2];
+    private readonly int[] assetLoads = new int[2], assetsLoaded = new int[2];
+    private bool LoadingAssets => assetLoads[0] != assetsLoaded[0] || assetLoads[1] != assetsLoaded[1];
 
     private static void AssetLoad(scnGame __instance, MethodBase __originalMethod, bool __runOriginal, ref IEnumerator __result)
     {
@@ -87,14 +88,18 @@ internal sealed partial class EditorSession
         __result = Current.OwnedAssets(__result, __instance.levelPath, slot, ++Current.assetLoads[slot]);
     }
 
-    private IEnumerator OwnedAssets(IEnumerator inner, string path, int slot, int generation)
+    private IEnumerator OwnedAssets(IEnumerator inner, string path, int slot, int generation, bool nested = false)
     {
         try
         {
             while (Current == this && game && game.levelPath == path && assetLoads[slot] == generation && inner.MoveNext())
-                yield return inner.Current is IEnumerator child ? OwnedAssets(child, path, slot, generation) : inner.Current;
+                yield return inner.Current is IEnumerator child ? OwnedAssets(child, path, slot, generation, true) : inner.Current;
         }
-        finally { (inner as IDisposable)?.Dispose(); }
+        finally
+        {
+            if (!nested && assetLoads[slot] == generation) assetsLoaded[slot] = generation;
+            (inner as IDisposable)?.Dispose();
+        }
     }
 
     private static void StartEditor(scnEditor __instance, bool ___fromScnGame, out bool __state)
@@ -128,12 +133,38 @@ internal sealed partial class EditorSession
     {
         if (opening == null && download == null)
         {
-            if (Current == null || Current.Stage == EditorStage.Recovery) return true;
-            if (Current.Stage == EditorStage.Editing && Current.View.FlushInputs()) return true;
+            if (Current == null || Current.Stage == EditorStage.Recovery ||
+                Current.Stage is EditorStage.Playing or EditorStage.PausedPlay && !dirty(__instance)) return true;
+            if (Current.Stage == EditorStage.Editing)
+            {
+                bool ready = false, immediate = true;
+                Current.Flush(() =>
+                {
+                    if (immediate) ready = true;
+                    else Application.Quit();
+                });
+                immediate = false;
+                if (ready) return true;
+            }
+            else if (VirtualEditor.Owns(__instance))
+            {
+                Current.ReturnToEdit(null);
+                if (!Current.quitting) __instance.StartCoroutine(Current.QuitLater());
+            }
         }
-        if (VirtualEditor.Owns(__instance)) Current.ReturnToEdit(null);
         __result = false;
         return false;
+    }
+
+    private bool quitting;
+
+    // Asks again once the chart is editable, so that closing the window takes one click.
+    private IEnumerator QuitLater()
+    {
+        quitting = true;
+        while (Stage is not (EditorStage.Editing or EditorStage.Recovery or EditorStage.Closing)) yield return null;
+        quitting = false;
+        if (Stage != EditorStage.Closing) Application.Quit();
     }
 
     private static bool QuitMenu() => opening == null && download == null && (Current == null ||
@@ -187,7 +218,7 @@ internal sealed partial class EditorSession
         if (!VirtualEditor.Owns(__instance)) return true;
         var session = Current;
         if (__instance.changingState != 0) return false;
-        // The backup timer can start a save on any frame. The key press must survive it.
+        // The key press must survive a save that still runs.
         if (session.Stage == EditorStage.Saving) __instance.StartCoroutine(session.UndoAfterSave(__0));
         else session.StepHistory(__0);
         return false;
@@ -259,7 +290,7 @@ internal sealed partial class EditorSession
     {
         if (!VirtualEditor.Owns(__instance)) return opening == null;
         if (Current.Stage == EditorStage.Editing && dirty(__instance) && !string.IsNullOrEmpty(Current.game.levelPath))
-            Current.Save(SaveKind.Backup, null, null);
+            Current.StartBackup();
         return false;
     }
 

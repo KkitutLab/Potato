@@ -11,6 +11,8 @@ internal sealed partial class EditorDocument
     private const Dirty Geometry = Dirty.Path | Dirty.Position | Dirty.Timing | Dirty.Style | Dirty.Bounds | Dirty.Icons;
     private const Dirty All = Geometry | Dirty.Program | Dirty.Assets | Dirty.Decorations;
     private Clipboard clipboard;
+    internal void Inherit(EditorDocument old) => clipboard = old.clipboard;
+
     private sealed class Clipboard
     {
         internal List<Page> Pages = new();
@@ -408,7 +410,7 @@ internal sealed partial class EditorDocument
                     }
                     bytes += p.Bytes;
                     foreach (var row in p.Rows) bytes += PayloadSize(row);
-                    if (bytes > Budget) throw new InvalidOperationException("Clipboard exceeds 64 MiB");
+                    if (bytes > Budget) throw new InvalidOperationException("Clipboard exceeds 256 MiB");
                     clip.Pages.Add(p);
                     clip.Count = checked(clip.Count + n);
                     id += n;

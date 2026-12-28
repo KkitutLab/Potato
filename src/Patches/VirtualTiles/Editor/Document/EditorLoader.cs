@@ -255,7 +255,8 @@ internal sealed partial class EditorDocument
                     // MigrateRow rewrites the rows of version 7 and leaves the moves of every other version alone.
                     if (row.TypeId == (int)E.MoveDecorations && draft.Version != 7 &&
                         (values[i] = readers.Value.Outline(sources[i], row.TypeId, out tags[i])) != null) continue;
-                    if ((values[i] = readers.Value.Read(sources[i], row.TypeId)) != null)
+                    // Version 7 has another name for the switch of a row, which only the decoder below translates.
+                    if (draft.Version != 7 && (values[i] = readers.Value.Read(sources[i], row.TypeId)) != null)
                     {
                         // The game gets the decoded decoration itself, and the document decodes its own when it needs one.
                         if (rows == draft.Decorations && values[i].IsDecoration) copies[i] = Private(values[i]);

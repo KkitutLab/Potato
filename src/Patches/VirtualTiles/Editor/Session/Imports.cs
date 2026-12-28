@@ -38,9 +38,19 @@ internal sealed partial class EditorSession
         catch (Exception ex) { Main.Warn(ex.Message); }
     }
 
-    private static string Extract(string path, out string directory, CancellationToken token)
+    // Stock unpacks beside the archive, where the chart and its later saves stay.
+    private static string Beside(string path)
     {
-        directory = TempDirectory();
+        path = Path.GetFullPath(path);
+        string name = Path.GetFileNameWithoutExtension(path).TrimEnd(' ', '.');
+        path = RDUtils.GetAvailableDirectoryName(Path.Combine(Path.GetDirectoryName(path), name));
+        Directory.CreateDirectory(path);
+        return path;
+    }
+
+    internal static string Extract(string path, bool downloaded, out string directory, CancellationToken token)
+    {
+        directory = downloaded ? TempDirectory() : Beside(path);
         // The game ships System.IO.Compression; the mod's reference set omits it.
         var assembly = Assembly.Load("System.IO.Compression, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089");
         var archive = assembly.GetType("System.IO.Compression.ZipArchive", true);
@@ -51,7 +61,6 @@ internal sealed partial class EditorSession
         var files = new List<(object item, string path, long length)>();
         var unique = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         long total = 0;
-        string chart = null;
         foreach (var item in (IEnumerable)archive.GetProperty("Entries").GetValue(zip))
         {
             token.ThrowIfCancellationRequested();
@@ -69,10 +78,7 @@ internal sealed partial class EditorSession
             if (!output.StartsWith(directory + Path.DirectorySeparatorChar, StringComparison.Ordinal))
                 throw new InvalidDataException("ZIP entry escapes the import directory");
             files.Add((item, output, size));
-            if (output.EndsWith(".adofai", StringComparison.OrdinalIgnoreCase) &&
-                (chart == null || Path.GetFileName(output).Equals("level.adofai", StringComparison.OrdinalIgnoreCase))) chart = output;
         }
-        if (chart == null) throw new InvalidDataException("No .adofai chart in archive");
         var buffer = new byte[262144];
         foreach (var file in files)
         {
@@ -88,8 +94,14 @@ internal sealed partial class EditorSession
             }
             if (output.Length != file.length) throw new InvalidDataException("Truncated ZIP entry");
         }
-        return chart;
+        return FindChart(directory);
     }
+
+    // The choice of FindAdofaiLevelOnDirectory.
+    private static string FindChart(string directory) =>
+        Directory.GetFiles(directory, "*.adofai", SearchOption.AllDirectories).FirstOrDefault(file =>
+            Path.GetFileName(file) is var name && name != "backup.adofai" && name[0] != '.') ??
+        throw new InvalidDataException("No .adofai chart in " + directory);
 
     private static bool Url(scnEditor __instance, CancellationToken __0)
     {
@@ -128,7 +140,7 @@ internal sealed partial class EditorSession
             if (path.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
             {
                 path = VirtualTileModule.LocalPath(path);
-                if (Directory.Exists(path)) path = Directory.EnumerateFiles(path, "*.adofai").First();
+                if (Directory.Exists(path)) path = FindChart(path);
             }
             else
             {

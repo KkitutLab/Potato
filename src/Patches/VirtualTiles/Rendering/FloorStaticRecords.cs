@@ -194,7 +194,7 @@ internal sealed partial class VirtualFloorStore
         pose.Scale = new Vector3(a.Scale, a.Scale, 1);
         pose.Euler.z = a.Rotation;
         pose.Order = (100 + Count - id) * 5;
-        pose.Opacity = pose.HoldOpacity = alpha;
+        pose.Opacity = alpha;
         pose.Extend = -1;
         pose.Glow = paint.Glow;
         pose.Color = pose.TopGlow = pose.BottomGlow = color;

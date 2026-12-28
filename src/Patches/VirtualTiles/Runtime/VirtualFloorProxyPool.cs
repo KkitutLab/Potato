@@ -10,6 +10,8 @@ namespace Potato;
 internal sealed class VirtualFloorProxyPool
 {
     internal const int AnchorLimit = 512, RootLimit = 256, UiLimit = 32;
+    // Each hold on screen also needs the floors around it. The rest is room for floors that are read outside the window.
+    internal const int HoldLimit = 256, WindowLimit = RootLimit + 3 * HoldLimit, ResidentLimit = WindowLimit + RootLimit;
     internal readonly List<scrFloor> Slots;
     internal readonly List<scrFloor> Residents = new(RootLimit + AnchorLimit);
     private readonly Dictionary<int, int> leases = new(RootLimit + AnchorLimit);
@@ -24,7 +26,7 @@ internal sealed class VirtualFloorProxyPool
     private readonly List<Collider2D> colliders = new(8);
     private int prefabChildren, movableXor;
     private int slideFrom = -1;
-    private readonly int[] lastWindow = new int[RootLimit];
+    private readonly int[] lastWindow = new int[WindowLimit];
     private int windowCount = -1;
     private bool regroup, staticTrack;
     internal bool HoldsChanged;
@@ -85,6 +87,9 @@ internal sealed class VirtualFloorProxyPool
         Release(f);
     }
 
+    // Floors that were read since the last window and that it did not ask for.
+    internal int Extra => Residents.Count - anchors.Count - wanted.Count;
+
     internal bool Owns(scrFloor floor) => !ReferenceEquals(floor, null) && (uint)floor.seqID < Slots.Count &&
         ReferenceEquals(Slots[floor.seqID], floor);
 
@@ -92,7 +97,7 @@ internal sealed class VirtualFloorProxyPool
     {
         if (Slots[id] is scrFloor resident) return resident;
         windowCount = slideFrom = -1;
-        if (Residents.Count - anchors.Count >= RootLimit && !anchors.Contains(id))
+        if (Residents.Count - anchors.Count >= ResidentLimit && !anchors.Contains(id))
             throw new InvalidOperationException("Virtual floor leases exhausted");
         bool active = reassign.Count != 0;
         var floor = active ? reassign.Pop() : spare.Count != 0 ? spare.Pop() : Create();
@@ -249,7 +254,7 @@ internal sealed class VirtualFloorProxyPool
         }
         foreach (var id in leases.Keys)
             if (!anchors.Contains(id) && wanted.Add(id)) requestedXor ^= id;
-        if (wanted.Count > RootLimit) throw new InvalidOperationException("Virtual floor window exhausted");
+        if (wanted.Count > ResidentLimit) throw new InvalidOperationException("Virtual floor window exhausted");
         if (missing == 0 && Residents.Count == wanted.Count + anchors.Count) return;
         // Partition once per anchor change. An ordinary slide never walks the effect anchors.
         if (regroup)
@@ -407,7 +412,6 @@ internal sealed class VirtualFloorProxyPool
         f.redSwirl = p.RedSwirl;
         f.graySetSpeedIcon = p.GraySpeed;
         f.disableGlow = p.DisableGlow;
-        f.holdOpacity = p.HoldOpacity;
         f.extendAnim = p.Extend;
         if (f.opacity != p.Opacity && f.dummyPlanets.Count != 0 &&
             (!f.multiplanetLine || ADOBase.controller.currentSeqID < f.seqID))

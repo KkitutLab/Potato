@@ -167,7 +167,7 @@ public sealed class AudioAndHitsoundOptModule : IPotatoModule
                     misses++;
                     clip = manager.FindOrLoadAudioClip(name, null, false);
                 }
-                PotatoHitsoundPremixer.Warm(clip, name);
+                PotatoHitsoundPremixer.Warm(clip);
             }
         }
         catch (Exception e) { Main.Warn($"Built-in clip preparation stopped: {e.Message}"); }
@@ -328,10 +328,9 @@ public sealed class AudioAndHitsoundOptModule : IPotatoModule
         if (!PotatoHitsoundPremixer.Enabled || !LevelLifecycle.MainThread) return;
         if (___useHitSound && __instance.hitSound == HitSound.None) return;
         AudioClip clip;
-        string name = ___useHitSound ? HitName(__instance.hitSound) : null;
-        if (___useHitSound) clip = AudioManager.Instance.FindOrLoadAudioClip(name);
+        if (___useHitSound) clip = AudioManager.Instance.FindOrLoadAudioClip(HitName(__instance.hitSound));
         else AudioManager.Instance.audioLib.TryGetValue(__instance.soundKey, out clip);
-        PotatoHitsoundPremixer.WarmEffect(___group, name, clip);
+        PotatoHitsoundPremixer.WarmEffect(___group, clip);
     }
 
     private static IEnumerable<CodeInstruction> Schedule(IEnumerable<CodeInstruction> instructions)
@@ -466,7 +465,6 @@ public sealed class AudioAndHitsoundOptModule : IPotatoModule
     private static void Flush(AudioManager __instance)
     {
         PotatoHitsoundPremixer.DisposeAll();
-        HitsoundClipBank.Forget();
         // FlushData discards its queue. Only dispose inactive sources we created.
         foreach (var source in __instance.reusableSources)
             if (warmed.Remove(source) && source) UnityEngine.Object.Destroy(source.gameObject);

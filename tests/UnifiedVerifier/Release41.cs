@@ -3,13 +3,47 @@ using System.IO;
 using System.Linq;
 using System.Xml.Serialization;
 using ADOFAI;
+using HarmonyLib;
 using Potato;
 using E = ADOFAI.LevelEventType;
 
 static partial class Program
 {
+    // Patches must not change while a chart plays, also when the editor plays it.
+    static void Playing()
+    {
+        using var objects = new UnityObjects();
+        var controller = HarmonyLib.AccessTools.Field(typeof(scrController), "_instance");
+        var conductor = HarmonyLib.AccessTools.Field(typeof(scrConductor), "_instance");
+        var paused = HarmonyLib.AccessTools.Field(typeof(scrController), "_paused");
+        var previous = (controller.GetValue(null), conductor.GetValue(null), scnEditor.instance);
+        var c = objects.Live<scrController>();
+        var song = objects.Live<scrConductor>();
+        bool Now() => (bool)HarmonyLib.AccessTools.PropertyGetter(typeof(Potato.Main), "Playing").Invoke(null, null);
+        try
+        {
+            controller.SetValue(null, c);
+            conductor.SetValue(null, song);
+            scnEditor.instance = objects.Live<scnEditor>();
+            Require(Now(), "editor play");
+            paused.SetValue(c, true);
+            c.currentState = States.PlayerControl;
+            song.hasSongStarted = true;
+            Require(!Now(), "editing after a play");
+            scnEditor.instance = null;
+            Require(Now(), "play in the game");
+        }
+        finally
+        {
+            controller.SetValue(null, previous.Item1);
+            conductor.SetValue(null, previous.Item2);
+            scnEditor.instance = previous.Item3;
+        }
+    }
+
     static void Verify41()
     {
+        Playing();
         Require(Enum.GetNames(typeof(VirtualTileMode)).SequenceEqual(new[] { "Off", "On" }) &&
             (int)VirtualTileMode.Off == 0 && (int)VirtualTileMode.On == 1, "VT enum");
         var serializer = new XmlSerializer(typeof(PotatoSettings));
@@ -82,7 +116,18 @@ internal sealed partial class VirtualFixture
             var stock = decode(fixture);
             using var draft = StreamingChartLoader.Scan(path, default);
             var level = new LevelData();
-            using var game = FloorCompiler.Bind(draft, level, out var status);
+            // Reading the rows must not keep finished images from being taken.
+            var batch = new TexturePrefetch();
+            var current = AccessTools.Field(typeof(TexturePrefetch), "current");
+            var finished = (System.Collections.Generic.List<TexturePrefetch.Image>)AccessTools.Field(typeof(TexturePrefetch), "finished").GetValue(batch);
+            finished.Add(new TexturePrefetch.Image { Owner = batch, Failed = true });
+            current.SetValue(null, batch);
+            LoadResult status;
+            VirtualFloorStore bound;
+            try { bound = FloorCompiler.Bind(draft, level, out status); }
+            finally { current.SetValue(null, null); }
+            using var game = bound;
+            Check(finished.Count == 0, "images left waiting while a chart is read");
             Check(status == LoadResult.Successful && game.Count == 15 && level.pitch == stock.pitch &&
                 level.legacyFlash == stock.legacyFlash && level.legacyCamRelativeTo == stock.legacyCamRelativeTo &&
                 level.legacyTween == stock.legacyTween && level.disableV15Features == stock.disableV15Features,
@@ -183,10 +228,15 @@ internal sealed partial class VirtualFixture
         Check(f.Checkpoint && shape.Checkpoint && f.CheckpointOffset == 1 && shape.CheckpointOffset == 1, "checkpoint of a tile");
         d.Store.ReadShape(2, ref shape);
         Check(!shape.Checkpoint, "tile without a checkpoint");
-        Check(!VirtualFloorRenderer.Reached(3, false, 0, true) && !VirtualFloorRenderer.Reached(3, false, 0, false), "a checkpoint ahead");
-        Check(VirtualFloorRenderer.Reached(3, true, 0, true) && VirtualFloorRenderer.Reached(3, true, 0, false), "a reached checkpoint");
-        Check(!VirtualFloorRenderer.Reached(3, true, 3, true) && !VirtualFloorRenderer.Reached(3, true, 5, true), "tiles up to the editor's start");
-        Check(VirtualFloorRenderer.Reached(3, true, 3, false) && VirtualFloorRenderer.Reached(3, true, 5, false), "a start from a checkpoint in the game");
+        Check(!VirtualFloorRenderer.Reached(3, false, 0, true, false, 0) && !VirtualFloorRenderer.Reached(3, false, 0, false, false, 0), "a checkpoint ahead");
+        Check(VirtualFloorRenderer.Reached(3, true, 0, true, false, 0) && VirtualFloorRenderer.Reached(3, true, 0, false, false, 0), "a reached checkpoint");
+        Check(!VirtualFloorRenderer.Reached(3, true, 3, true, false, 0) && !VirtualFloorRenderer.Reached(3, true, 5, true, false, 0), "tiles up to the editor's start");
+        Check(VirtualFloorRenderer.Reached(3, true, 3, false, false, 0) && VirtualFloorRenderer.Reached(3, true, 5, false, false, 0), "a start from a checkpoint in the game");
+        Check(VirtualFloorRenderer.Reached(3, true, 0, false, true, 3) && !VirtualFloorRenderer.Reached(4, true, 0, false, true, 3) &&
+            !VirtualFloorRenderer.Reached(0, true, 0, false, true, 0), "practice shows the checkpoints up to its start alone");
+        // Stock never repaints icons for a pause, so a frame that asks for it shows icons the game doesn't.
+        Check(!HarmonyLib.PatchProcessor.GetOriginalInstructions(HarmonyLib.AccessTools.Method(typeof(VirtualFloorRenderer), "Draw"))
+            .Any(c => c.operand is System.Reflection.MethodInfo { Name: "get_paused" }), "a pause during play repaints icons");
         Console.WriteLine("Icons of sprite tiles and reached checkpoints PASS");
     }
 }

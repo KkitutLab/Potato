@@ -6,7 +6,7 @@ namespace Potato;
 // images of their depth, so other rows of the depth can join the batch.
 internal sealed partial class DecoStore
 {
-    private Material textMaterial;
+    private Material textMaterial, maskMaterial;
 
     private void OrderNatives()
     {
@@ -20,6 +20,24 @@ internal sealed partial class DecoStore
         // Stock draws text last. The batch draws blended images at 3001.
         if (blended) OrderText(textMaterial = new Material(Canvas.GetDefaultCanvasMaterial()) { hideFlags = HideFlags.HideAndDontSave, renderQueue = 3002 });
         if (layers != null) for (int id = 0; id < Count; id++) if (layers[id] != 0) Place(id, Queue(id));
+        OrderMasks();
+    }
+
+    // Everything above draws earlier than in stock. A mask that stayed behind would miss the rows at the depths of its ends.
+    private void OrderMasks()
+    {
+        if (manager is null) return;
+        var stock = manager.prefab_visualDecoration.GetComponent<scrVisualDecoration>().spriteMask.sharedMaterial;
+        if (!stock) return;
+        maskMaterial = new Material(stock) { hideFlags = HideFlags.HideAndDontSave, renderQueue = MaskQueue };
+        foreach (var row in masks) row.Mask.sharedMaterial = maskMaterial;
+        PlaceMasks(maskMaterial);
+    }
+
+    private void PlaceMasks(Material material)
+    {
+        for (int id = 0; id < Count; id++)
+            if (states[id].Native is scrVisualDecoration { spriteMask: { } mask } && mask) mask.sharedMaterial = material;
     }
 
     // Images cover the floor objects of their depth.
@@ -28,6 +46,12 @@ internal sealed partial class DecoStore
     private void ResetNatives()
     {
         OrderParticles(3000);
+        if (maskMaterial is not null)
+        {
+            if (manager) PlaceMasks(manager.prefab_visualDecoration.GetComponent<scrVisualDecoration>().spriteMask.sharedMaterial);
+            Object.Destroy(maskMaterial);
+            maskMaterial = null;
+        }
         if (layers != null)
             for (int id = 0; id < Count; id++)
             {

@@ -148,8 +148,12 @@ public sealed class FastJsonAndDecodeModule : IPotatoModule
             Interlocked.Increment(ref PotatoStats.JsonFastParses);
             return result;
         }
-        // Retrying invalid numbers with MiniJSON would silently substitute zero.
-        catch (FormatException) { return null; }
+        catch (FormatException)
+        {
+            // MiniJSON gets something out of many damaged charts. One that makes it throw is refused.
+            try { return Json.Deserialize(json); }
+            catch (Exception ex) when (ex is FormatException or OverflowException or ArgumentException) { return null; }
+        }
         catch (Exception) { return Json.Deserialize(json); }
     }
 
@@ -383,7 +387,6 @@ public sealed class FastJsonAndDecodeModule : IPotatoModule
             Interlocked.Increment(ref PotatoStats.JsonFastParses);
             return false;
         }
-        catch (FormatException) { __result = null; return false; }
         catch (Exception) { return true; }
     }
 
@@ -452,7 +455,7 @@ public sealed class FastJsonAndDecodeModule : IPotatoModule
 
     private static DateTime Timestamp(string path, TextureManager manager, string key, int size, bool internalAsset, bool sprite)
     {
-        if (depth <= 0 || string.IsNullOrEmpty(path) || !Path.IsPathRooted(path)) return new FileInfo(path).LastWriteTimeUtc;
+        if (depth <= 0 || string.IsNullOrEmpty(path) || !Path.IsPathRooted(path)) return TexturePrefetch.Ask(path, sprite).LastWriteTimeUtc;
         var id = (manager, key, sprite);
         object asset = null;
         DateTime recorded = default;
@@ -473,7 +476,7 @@ public sealed class FastJsonAndDecodeModule : IPotatoModule
                 memo.internalAsset == internalAsset && memo.time == recorded) return recorded;
             stamps.Remove(id);
         }
-        var file = new FileInfo(path);
+        var file = TexturePrefetch.Ask(path, sprite);
         DateTime time = file.LastWriteTimeUtc;
         // Mutable editor assets must remain observable during a synchronous reload.
         if (asset != null && time == recorded && file.Exists && file.IsReadOnly)

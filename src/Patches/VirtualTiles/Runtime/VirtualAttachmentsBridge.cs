@@ -257,7 +257,8 @@ internal static class VirtualAttachmentsBridge
             if (!holds)
             {
                 holds = Maker.holdContainer = new GameObject("Virtual Holds");
-                holds.transform.SetParent(Maker.transform, false);
+                // The shader places holds in the world, so their bounds must not move with the level maker.
+                holds.transform.SetParent(Maker.transform);
             }
             var go = f.holdGO = new GameObject("Hold");
             go.transform.SetParent(holds.transform, false);
@@ -270,6 +271,7 @@ internal static class VirtualAttachmentsBridge
             hold.startFloor = f;
             hold.CreateMesh();
             hold.Start();
+            hold.touchColor = Touch(f.seqID);
         }
     }
 

@@ -389,20 +389,20 @@ internal sealed class VirtualDecorationScheduler
                 if ((pending[id] & 1) != 0) origin.x = lanes[slot].Sample(start, out _).x;
                 if ((pending[id] & 2) != 0) origin.y = lanes[slot + 1].Sample(start, out _).x;
             }
-            Pair(slot, Property.X, d is null ? row.Position : d.pivotPosVec, origin + m.Position, start, duration, m.Ease);
+            Pair(id, slot, Property.X, d is null ? row.Position : d.pivotPosVec, origin + m.Position, start, duration, m.Ease);
         }
         if ((m.Mask & (3 << (int)Property.OffsetX)) != 0)
-            Pair(slot, Property.OffsetX, d is null ? row.Offset : d.parallaxOffset, m.Offset, start, duration, m.Ease);
+            Pair(id, slot, Property.OffsetX, d is null ? row.Offset : d.parallaxOffset, m.Offset, start, duration, m.Ease);
         if ((m.Mask & (3 << (int)Property.PivotX)) != 0)
-            Pair(slot, Property.PivotX, d is null ? row.Pivot : d.pivotOffsetVec, m.Pivot, start, duration, m.Ease);
+            Pair(id, slot, Property.PivotX, d is null ? row.Pivot : d.pivotOffsetVec, m.Pivot, start, duration, m.Ease);
         if ((m.Mask & (1 << (int)Property.Rotation)) != 0)
-            Scalar(slot + (int)Property.Rotation, d is null ? row.Rotation : d.rotAngle, m.Rotation, start, duration, m.Ease);
+            Scalar(id, slot + (int)Property.Rotation, Property.Rotation, d is null ? row.Rotation : d.rotAngle, m.Rotation, start, duration, m.Ease);
         if ((m.Mask & (3 << (int)Property.ScaleX)) != 0)
-            Pair(slot, Property.ScaleX, d is null ? row.Scale : d.scaleVec, m.Scale, start, duration, m.Ease);
-        if (m.ColorUsed) Set(slot + (int)Property.Color, d is null ? row.Color : d.color, m.Color, start, duration, m.Ease);
+            Pair(id, slot, Property.ScaleX, d is null ? row.Scale : d.scaleVec, m.Scale, start, duration, m.Ease);
+        if (m.ColorUsed) Set(id, slot + (int)Property.Color, Property.Color, d is null ? row.Color : d.color, m.Color, start, duration, m.Ease);
         if ((m.Mask & OpacityBit) != 0)
-            Scalar(slot + (int)Property.Opacity, d is null ? row.Opacity : d.opacity, m.Opacity, start, duration, m.Ease);
-        if (m.ParallaxUsed) Set(slot + (int)Property.Parallax, d is null ? row.Parallax : d.parallax.multiplier, m.Parallax, start, duration, m.Ease);
+            Scalar(id, slot + (int)Property.Opacity, Property.Opacity, d is null ? row.Opacity : d.opacity, m.Opacity, start, duration, m.Ease);
+        if (m.ParallaxUsed) Set(id, slot + (int)Property.Parallax, Property.Parallax, d is null ? row.Parallax : d.parallax.multiplier, m.Parallax, start, duration, m.Ease);
         if (m.Visible.HasValue)
         {
             changed[id] |= Visibility;
@@ -450,23 +450,38 @@ internal sealed class VirtualDecorationScheduler
         image.Apply(d);
     }
 
-    private void Pair(int slot, Property first, Vector2 from, Vector2 to, double start, float duration, Ease ease)
+    private void Pair(int id, int slot, Property first, Vector2 from, Vector2 to, double start, float duration, Ease ease)
     {
         slot += (int)first;
-        Scalar(slot, from.x, to.x, start, duration, ease);
-        Scalar(slot + 1, from.y, to.y, start, duration, ease);
+        Scalar(id, slot, first, from.x, to.x, start, duration, ease);
+        Scalar(id, slot + 1, first + 1, from.y, to.y, start, duration, ease);
     }
 
-    private void Scalar(int slot, float from, float to, double start, float duration, Ease ease)
+    private void Scalar(int id, int slot, Property prop, float from, float to, double start, float duration, Ease ease)
     {
-        if (!float.IsNaN(to)) Set(slot, new Vector4(from, 0), new Vector4(to, 0), start, duration, ease);
+        if (float.IsNaN(to)) return;
+        int bit = 1 << (int)prop;
+        if ((changed[id] & bit) == 0)
+        {
+            initial[slot] = new Vector4(from, 0, 0, 0);
+            changed[id] |= bit;
+        }
+        if ((pending[id] & bit) != 0) from = lanes[slot].To.x;
+        if (pending[id] == 0) live[count++] = id;
+        pending[id] |= bit;
+        if (logical != null) joints[id].Mask = 0;
+        ref var lane = ref lanes[slot];
+        lane.From = new Vector4(from, 0, 0, 0);
+        lane.To = new Vector4(to, 0, 0, 0);
+        lane.Start = start;
+        lane.Duration = duration;
+        lane.Ease = ease;
     }
 
-    private void Set(int slot, Vector4 from, Vector4 to, double start, float duration, Ease ease)
+    private void Set(int id, int slot, Property prop, Vector4 from, Vector4 to, double start, float duration, Ease ease)
     {
         // Kill(complete:true) supplies the next start value, even during seek.
-        int id = slot / Width;
-        int bit = 1 << (slot % Width);
+        int bit = 1 << (int)prop;
         if ((changed[id] & bit) == 0)
         {
             initial[slot] = from;
@@ -539,22 +554,6 @@ internal sealed class VirtualDecorationScheduler
             ref var row = ref logical.At(id);
             if (row.Native is not null) { resPtr[i] = OnMain; continue; }
             var dirty = DecoDirty.None;
-            if ((mask & Turn) == Turn && Join(id, mask))
-            {
-                ref readonly var joint = ref joints[id];
-                dirty = TickJoint(id, in joint, ref row, song, ref factor);
-                mask &= ~joint.Mask;
-                if ((mask & ColorBit) != 0)
-                {
-                    dirty |= TickColor(id, in joint.Tint, ref row, song, ref fade);
-                    mask &= ~ColorBit;
-                }
-            }
-            if ((mask & ColorBit) != 0 && mask != PositionColor)
-            {
-                dirty |= TickColor(id, in laneBase[id * Width + (int)Property.Color], ref row, song, ref fade);
-                mask &= ~ColorBit;
-            }
             if (mask == OpacityBit)
             {
                 ref readonly var lane = ref laneBase[id * Width + (int)Property.Opacity];
@@ -562,9 +561,55 @@ internal sealed class VirtualDecorationScheduler
                 bool done = fade.Complete;
                 if (done) pendPtr[id] &= ~OpacityBit;
                 float value = done ? lane.To.x : fade.Before ? lane.From.x : lane.From.x + (lane.To.x - lane.From.x) * fade.Value;
-                if (row.Opacity != value) { row.Opacity = value; dirty |= DecoDirty.Color; }
+                if (row.Opacity != value) { row.Opacity = value; dirty = DecoDirty.Color; }
             }
-            else if (mask != 0) dirty |= TickVirtual(id, mask, song, ref factor, laneBase + id * Width, pendPtr + id, ref row);
+            else
+            {
+                int* pend = pendPtr + id;
+                VirtualTween* slot = laneBase + id * Width;
+                if ((mask & Turn) == Turn && Join(id, mask))
+                {
+                    ref readonly var joint = ref joints[id];
+                    dirty = TickJoint(pend, in joint, ref row, song, ref factor);
+                    mask &= ~joint.Mask;
+                    if ((mask & ColorBit) != 0)
+                    {
+                        dirty |= TickColor(pend, in joint.Tint, ref row, song, ref fade);
+                        mask &= ~ColorBit;
+                    }
+                }
+                if (mask == PositionColor && slot[0].Duration == 0 && slot[1].Duration == 0 &&
+                    slot[(int)Property.Color].Duration == 0)
+                {
+                    *pend &= ~PositionColor;
+                    float x = slot[0].To.x, y = slot[1].To.x;
+                    if (row.Position.x != x) { row.Position.x = x; dirty |= DecoDirty.Pose; }
+                    if (row.Position.y != y) { row.Position.y = y; dirty |= DecoDirty.Pose; }
+                    Color color = slot[(int)Property.Color].To;
+                    if (row.Color.r != color.r || row.Color.g != color.g || row.Color.b != color.b || row.Color.a != color.a)
+                    {
+                        row.Color = color;
+                        dirty |= DecoDirty.Color;
+                    }
+                    mask = 0;
+                }
+                else if ((mask & ColorBit) != 0)
+                {
+                    dirty |= TickColor(pend, in slot[(int)Property.Color], ref row, song, ref fade);
+                    mask &= ~ColorBit;
+                }
+                if ((mask & OpacityBit) != 0)
+                {
+                    ref readonly var lane = ref slot[(int)Property.Opacity];
+                    fade.Set(lane.Start, lane.Duration, lane.Ease, song);
+                    bool done = fade.Complete;
+                    if (done) *pend &= ~OpacityBit;
+                    float value = done ? lane.To.x : fade.Before ? lane.From.x : lane.From.x + (lane.To.x - lane.From.x) * fade.Value;
+                    if (row.Opacity != value) { row.Opacity = value; dirty |= DecoDirty.Color; }
+                    mask &= ~OpacityBit;
+                }
+                if (mask != 0) dirty |= TickVirtual(mask, song, ref factor, slot, pend, ref row);
+            }
             if (dirty != DecoDirty.None && DecoBatch.Steady(id, logical, in row, dirty, out bool shown))
                 dirty = shown ? dirty | Plain : DecoDirty.None;
             resPtr[i] = pendPtr[id] != 0 ? dirty | Unfinished : dirty;
@@ -670,13 +715,13 @@ internal sealed class VirtualDecorationScheduler
             a.Start == b.Start && a.Duration == b.Duration && a.Ease == b.Ease;
     }
 
-    private DecoDirty TickJoint(int id, in Joint j, ref DecoState row, double song, ref Factor factor)
+    private static unsafe DecoDirty TickJoint(int* pend, in Joint j, ref DecoState row, double song, ref Factor factor)
     {
         factor.Set(j.Start, j.Duration, j.Ease, song);
         float x, y, rotation, scaleX, scaleY;
         if (factor.Complete)
         {
-            pending[id] &= ~j.Mask;
+            *pend &= ~j.Mask;
             x = j.ToX; y = j.ToY; rotation = j.ToRotation; scaleX = j.ToScaleX; scaleY = j.ToScaleY;
         }
         else if (factor.Before)
@@ -705,13 +750,13 @@ internal sealed class VirtualDecorationScheduler
         return DecoDirty.Pose;
     }
 
-    private DecoDirty TickColor(int id, in VirtualTween lane, ref DecoState row, double song, ref Factor factor)
+    private static unsafe DecoDirty TickColor(int* pend, in VirtualTween lane, ref DecoState row, double song, ref Factor factor)
     {
         factor.Set(lane.Start, lane.Duration, lane.Ease, song);
         Color color;
         if (factor.Complete)
         {
-            pending[id] &= ~ColorBit;
+            *pend &= ~ColorBit;
             color = lane.To;
         }
         else if (factor.Before) color = lane.From;
@@ -729,21 +774,58 @@ internal sealed class VirtualDecorationScheduler
         return DecoDirty.Color;
     }
 
-    private static unsafe DecoDirty TickVirtual(int id, int mask, double song, ref Factor factor, VirtualTween* slot, int* pend, ref DecoState row)
+    private static unsafe DecoDirty TickVirtual(int mask, double song, ref Factor factor, VirtualTween* slot, int* pend, ref DecoState row)
     {
-        DecoDirty dirty = (mask & Visibility) == 0 ? DecoDirty.None : DecoDirty.Visibility;
-        *pend &= ~Visibility;
-        mask &= ~Visibility;
-        if (mask == PositionColor && slot[0].Duration == 0 && slot[1].Duration == 0 &&
-            slot[(int)Property.Color].Duration == 0)
+        DecoDirty dirty = DecoDirty.None;
+        if ((mask & Visibility) != 0)
         {
-            *pend = 0;
-            dirty |= Write(ref row.Position.x, slot[0].To.x);
-            dirty |= Write(ref row.Position.y, slot[1].To.x);
-            Color color = slot[(int)Property.Color].To;
-            if (!row.Color.Equals(color)) { row.Color = color; dirty |= DecoDirty.Color; }
-            return dirty;
+            dirty = DecoDirty.Visibility;
+            *pend &= ~Visibility;
+            mask &= ~Visibility;
         }
+        if (mask == 3)
+        {
+            ref readonly var lx = ref slot[0];
+            ref readonly var ly = ref slot[1];
+            if (lx.Start == ly.Start && lx.Duration == ly.Duration && lx.Ease == ly.Ease)
+            {
+                factor.Set(lx.Start, lx.Duration, lx.Ease, song);
+                float x, y;
+                if (factor.Complete) { *pend &= ~3; x = lx.To.x; y = ly.To.x; }
+                else if (factor.Before) { x = lx.From.x; y = ly.From.x; }
+                else
+                {
+                    float t = factor.Value;
+                    x = (float)(lx.From.x + (lx.To.x - lx.From.x) * t);
+                    y = (float)(ly.From.x + (ly.To.x - ly.From.x) * t);
+                }
+                if (row.Position.x != x) { row.Position.x = x; dirty |= DecoDirty.Pose; }
+                if (row.Position.y != y) { row.Position.y = y; dirty |= DecoDirty.Pose; }
+                return dirty;
+            }
+        }
+        else if (mask == Resize)
+        {
+            ref readonly var sx = ref slot[(int)Property.ScaleX];
+            ref readonly var sy = ref slot[(int)Property.ScaleY];
+            if (sx.Start == sy.Start && sx.Duration == sy.Duration && sx.Ease == sy.Ease)
+            {
+                factor.Set(sx.Start, sx.Duration, sx.Ease, song);
+                float x, y;
+                if (factor.Complete) { *pend &= ~Resize; x = sx.To.x; y = sy.To.x; }
+                else if (factor.Before) { x = sx.From.x; y = sy.From.x; }
+                else
+                {
+                    float t = factor.Value;
+                    x = (float)(sx.From.x + (sx.To.x - sx.From.x) * t);
+                    y = (float)(sy.From.x + (sy.To.x - sy.From.x) * t);
+                }
+                if (row.Scale.x != x) { row.Scale.x = x; dirty |= DecoDirty.Pose; }
+                if (row.Scale.y != y) { row.Scale.y = y; dirty |= DecoDirty.Pose; }
+                return dirty;
+            }
+        }
+        int done = 0;
         uint bits = (uint)mask;
         while (bits != 0)
         {
@@ -752,18 +834,21 @@ internal sealed class VirtualDecorationScheduler
             factor.Set(lane.Start, lane.Duration, lane.Ease, song);
             bool complete = factor.Complete, before = factor.Before;
             float t = factor.Value;
-            if (complete) *pend &= ~(1 << p);
-            if (p == (int)Property.Color || p == (int)Property.Parallax)
+            if (complete) done |= 1 << p;
+            if (p == (int)Property.Parallax)
             {
-                var vector = complete ? lane.To : before ? lane.From : lane.From + (lane.To - lane.From) * t;
-                if (p == (int)Property.Color)
+                float px, py;
+                if (complete) { px = lane.To.x; py = lane.To.y; }
+                else if (before) { px = lane.From.x; py = lane.From.y; }
+                else
                 {
-                    if (!row.Color.Equals((Color)vector)) { row.Color = vector; dirty |= DecoDirty.Color; }
+                    px = (float)(lane.From.x + (float)((float)(lane.To.x - lane.From.x) * t));
+                    py = (float)(lane.From.y + (float)((float)(lane.To.y - lane.From.y) * t));
                 }
-                else if (!row.Parallax.Equals((Vector2)vector)) { row.Parallax = vector; dirty |= DecoDirty.Pose; }
+                if (row.Parallax.x != px || row.Parallax.y != py) { row.Parallax.x = px; row.Parallax.y = py; dirty |= DecoDirty.Pose; }
                 continue;
             }
-            float value = complete ? lane.To.x : before ? lane.From.x : lane.From.x + (lane.To.x - lane.From.x) * t;
+            float value = complete ? lane.To.x : before ? lane.From.x : (float)(lane.From.x + (lane.To.x - lane.From.x) * t);
             switch ((Property)p)
             {
                 case Property.X: dirty |= Write(ref row.Position.x, value); break;
@@ -775,9 +860,9 @@ internal sealed class VirtualDecorationScheduler
                 case Property.Rotation: dirty |= Write(ref row.Rotation, value); break;
                 case Property.ScaleX: dirty |= Write(ref row.Scale.x, value); break;
                 case Property.ScaleY: dirty |= Write(ref row.Scale.y, value); break;
-                case Property.Opacity: dirty |= Write(ref row.Opacity, value, DecoDirty.Color); break;
             }
         }
+        if (done != 0) *pend &= ~done;
         return dirty;
 
         static DecoDirty Write(ref float field, float value, DecoDirty bit = DecoDirty.Pose)

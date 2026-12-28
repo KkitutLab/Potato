@@ -223,11 +223,10 @@ internal sealed partial class EditorView
         handles[value] = new InputRow { Row = row, Value = value, Original = Document.SettingsCopy(row.Type), Revision = Document.Revision };
     }
 
-    internal bool TrackDecoration(LevelEvent value, HashSet<long> wanted = null)
+    internal bool TrackDecoration(LevelEvent value)
     {
         if (value == null || !Editing && !publishing) return false;
-        if (handles.TryGetValue(value, out var known)) return known.Revision == Document.Revision && known.Row.Decoration &&
-            (wanted == null || wanted.Contains(known.Row.Key));
+        if (handles.TryGetValue(value, out var known)) return known.Revision == Document.Revision && known.Row.Decoration;
         int index = Document.Facade.decorations.IndexOf(value);
         if (index < 0) return false;
         int lo = 0, hi = Document.CountRows(value.floor, E.None, true);
@@ -238,7 +237,6 @@ internal sealed partial class EditorView
             if (row.Order < index) { lo = i + 1; continue; }
             if (row.Order > index) { hi = i; continue; }
             if (row.Type != value.eventType) return false;
-            if (wanted != null && !wanted.Contains(row.Key)) return false;
             Track(row, value);
             return true;
         }
@@ -271,10 +269,15 @@ internal sealed partial class EditorView
         if (keys == null || keys.Length == 0) return;
         var selected = Editor.selectedDecorations;
         selected.Clear();
-        var wanted = new HashSet<long>(keys);
-        foreach (var value in Document.Facade.decorations)
-            if (TrackDecoration(value, wanted))
-                Editor.SelectDecoration(value, false, false, true, true);
+        var rows = Document.Facade.decorations;
+        foreach (var row in ((EditorDocument)Document).DecorationRows(new HashSet<long>(keys)))
+        {
+            if (row.Order >= rows.Count) break;
+            var value = rows[row.Order];
+            // TrackDecoration would search both lists for every row.
+            if (value.floor == row.Floor && value.eventType == row.Type && !handles.ContainsKey(value)) Track(row, value);
+            if (TrackDecoration(value)) Editor.SelectDecoration(value, false, false, true, true);
+        }
         if (selected.Count != 0)
         {
             HideFloorControls();

@@ -79,21 +79,17 @@ internal static partial class DecoBatch
     private static void ApplyCellInfo(DecoStore store)
     {
         if (DecoStore.Editing || !cells) return;
-        var point = new HashSet<Texture2D>();
-        for (int id = 0; id < store.Count; id++)
-            if (rows[id].Owned && rows[id].Image is { } img && !store.At(id).Smooth) point.Add(img.Texture);
         foreach (var shape in shapes.Values)
         {
             if (!cellMeta.TryGetValue(shape.Texture.GetInstanceID(), out var info) || !info.Ready) continue;
             if (info.Opaque != null && shape.Opaque == null)
                 shape.Opaque = new OpaqueParts { Requested = true, Rects = info.Opaque };
             if (info.AllEmpty) { shape.AllEmpty = true; continue; }
-            if (info.HasTrim && shape.Extent.Equals(Vector2.one) && !point.Contains(shape.Texture) &&
-                (!repeats.TryGetValue(shape.Texture, out int bits) || bits == 0))
-                shape.ApplyTrim(info.Trim);
+            if (info.HasTrim && shape.Extent.Equals(Vector2.one) && (!repeats.TryGetValue(shape.Texture, out int bits) || bits == 0))
+                shape.Trim(info.Trim);
         }
         for (int id = 0; id < rows.Length; id++)
-            if (rows[id].Owned && rows[id].Image is { AllEmpty: true }) Dirty(id, DecoDirty.Image);
+            if (rows[id].Owned && rows[id].Image is { } image && (image.AllEmpty || image.Trimmed != null)) Dirty(id, DecoDirty.Image);
     }
 
     // The column of an image, from 1, or 0 when all of its pixels must be sampled.

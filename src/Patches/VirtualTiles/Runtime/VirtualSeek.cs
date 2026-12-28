@@ -22,7 +22,7 @@ internal sealed partial class VirtualTileModule
         if (!Owns(floors)) return floors[id];
         id = Math.Clamp(id, 0, Store.Count - 1);
         if (floors[id] is scrFloor f) return f;
-        if (Pool.Residents.Count > 200) Window(ADOBase.controller.currentSeqID);
+        if (Pool.Extra > 128) Window(ADOBase.controller.currentSeqID);
         var temp = Pool.Pin(id);
         Pool.Release(temp);
         return temp;

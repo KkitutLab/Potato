@@ -43,10 +43,10 @@ internal static class VirtualTileRuntime
     private static IReadOnlyList<scrFloor> hits;
     private static float[] angles;
     private static byte[] history;
-    private static readonly Dictionary<int, (int taps, float fill, float eased)> partial = new();
-    private static readonly int[] priority = new int[256];
+    private static readonly Dictionary<int, (int taps, float fill, float eased, Color touch)> partial = new();
+    private static readonly int[] priority = new int[VirtualFloorProxyPool.WindowLimit];
     private static int priorityCount;
-    private static int[] visibleHolds = new int[16], pendingHolds = new int[16];
+    private static int[] visibleHolds = new int[VirtualFloorProxyPool.HoldLimit], pendingHolds = new int[VirtualFloorProxyPool.HoldLimit];
     private static int visibleCount, pendingCount;
     private static bool collecting;
     internal static double TimeNow => Store.VisualTime(ADOBase.conductor.songposition_minusi, ADOBase.conductor.hasSongStarted);
@@ -438,8 +438,11 @@ internal static class VirtualTileRuntime
         if (history[id] != hit) HitRevision++;
         history[id] = hit;
         if (floor.tapsNeeded > 1 || floor.holdLength >= 0)
-            partial[id] = (floor.tapsSoFar, floor.holdCompletion, floor.holdCompletionEased);
+            partial[id] = (floor.tapsSoFar, floor.holdCompletion, floor.holdCompletionEased, floor.holdRenderer ? floor.holdRenderer.touchColor : Touch(id));
     }
+
+    // The colour of the planet that filled a hold. A hold that comes back on screen keeps it.
+    internal static Color Touch(int id) => partial.TryGetValue(id, out var state) ? state.touch : default;
 
     internal static void Restore(scrFloor floor)
     {
@@ -454,7 +457,7 @@ internal static class VirtualTileRuntime
         int id = floor.seqID;
         floor.grade = (HitMargin)(history[id] & 127);
         floor.hasLit = id <= StartId || history[id] >= 128;
-        (int taps, float fill, float eased) state = default;
+        (int taps, float fill, float eased, Color touch) state = default;
         if (partial.Count != 0) partial.TryGetValue(id, out state);
         floor.tapsSoFar = state.taps > 0 ? state.taps : history[id] >= 128 ? 1 : 0;
         floor.holdCompletion = state.fill;
@@ -479,8 +482,8 @@ internal static class VirtualTileRuntime
             return;
         }
         Store.ReadSample(id, songTime, out f, out p);
-        if (collecting && f.HoldLength >= 0 && pendingCount < pendingHolds.Length && p.HoldOpacity > 0)
-            pendingHolds[pendingCount++] = id;
+        if (collecting && f.HoldLength >= 0)
+            pendingCount = Collect(pendingHolds, pendingCount, id, Shown(id, f, p));
         if (f.IsPortal || id == PortalId && Store.Count > 1)
         {
             f.IsPortal = id == PortalId;
@@ -497,12 +500,30 @@ internal static class VirtualTileRuntime
         if (f.TapsNeeded > 1 || f.HoldLength >= 0)
         {
             partial.TryGetValue(id, out var state);
-            if (floor != null) state = (floor.tapsSoFar, floor.holdCompletion, floor.holdCompletionEased);
+            if (floor != null) state = (floor.tapsSoFar, floor.holdCompletion, floor.holdCompletionEased, default);
             f.TapsNeeded = Math.Max(1, f.TapsNeeded - state.taps);
-            p.HoldOpacity *= 1f - state.eased;
             if (floor && state.taps > 0) p.FlashColor = floor.floorRenderer.material.GetFloat("_FlashColor");
         }
         if (f.FreeRoam) p.Body = false;
+    }
+
+    // Every hold on screen needs a proxy to be drawn. Those nearby are only prepared, so a few are enough.
+    internal static int Collect(int[] holds, int count, int id, bool shown)
+    {
+        if (count < (shown ? holds.Length : 16) && (count == 0 || holds[count - 1] != id)) holds[count++] = id;
+        return count;
+    }
+
+    // A hold reaches from its tile to the next one, so it can show while both are off screen.
+    private static bool Shown(int id, in FloorSample f, in TilePose p)
+    {
+        var frustum = renderer.EditorTree.Frustum;
+        var reach = new Vector3(3, 3, 3);
+        if (!frustum.Outside(p.Position - reach, p.Position + reach)) return true;
+        if (id + 1 >= Store.Count) return false;
+        Store.Read(id + 1, out var next);
+        var end = p.Position + next.StartPos - f.StartPos;
+        return !frustum.Outside(Vector3.Min(p.Position, end) - reach, Vector3.Max(p.Position, end) + reach);
     }
 
     private static void Add(int id)
@@ -611,7 +632,11 @@ internal static class VirtualTileRuntime
         for (int i = 0; i < visibleCount && priorityCount <= priority.Length - 3; i++)
         {
             int id = visibleHolds[i];
-            Add(id - 1); Add(id); Add(id + 1);
+            if ((uint)id >= Store.Count) continue;
+            // The pool skips repeated ids.
+            if (id > 0) priority[priorityCount++] = id - 1;
+            priority[priorityCount++] = id;
+            if (id + 1 < Store.Count) priority[priorityCount++] = id + 1;
         }
         Pool.GameplayWindow(priority, priorityCount, sliding ? focus : -1);
         if (Ready && Pool.HoldsChanged) VirtualAttachmentsBridge.SyncHolds();

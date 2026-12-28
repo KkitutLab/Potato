@@ -37,6 +37,7 @@ internal sealed partial class VirtualFixture
             LayeredImages(Path.Combine(dir, "layers.adofai"));
             SlotRanks(Path.Combine(dir, "ranks.adofai"));
             FileTimes(dir);
+            EditorFixes(dir);
             SharedPlay(Path.Combine(dir, "shared.adofai"));
             string path = Path.Combine(dir, "small.adofai");
             var ids = Enumerable.Range(1, 600);
@@ -50,6 +51,14 @@ internal sealed partial class VirtualFixture
                 Check(logical.Facade.bgShapeType == BGShapeType.Default && logical.Store.Commands.Count >= 600, "legacy shape and cameras");
                 VirtualEventHost.Validate(logical.Store, logical.Facade, 1);
                 Check(VirtualFloorProxyPool.AnchorLimit == 512 && VirtualFloorProxyPool.RootLimit == 256, "proxy limits");
+                var holds = new int[VirtualFloorProxyPool.HoldLimit];
+                int near = 0, shown = 0;
+                for (int i = 0; i < 100; i++) near = VirtualTileRuntime.Collect(holds, near, i, false);
+                Check(near == 16, "holds off screen " + near);
+                for (int i = 0; i < 100; i++) shown = VirtualTileRuntime.Collect(holds, near + i, 200 + i, true);
+                Check(shown == 116 && holds[115] == 299 && VirtualTileRuntime.Collect(holds, shown, 299, true) == shown, "holds on screen " + shown);
+                Check(((int[])AccessTools.Field(typeof(VirtualTileRuntime), "priority").GetValue(null)).Length >=
+                    VirtualFloorProxyPool.RootLimit + 3 * VirtualFloorProxyPool.HoldLimit, "window of a screen full of holds");
                 using var native = Tiny(new float[600]);
                 for (int i = 1; i <= 513; i++)
                     native.Add(Event(i, E.SetInputEvent, new() { ["targetEventTag"] = "pin" }), i);
@@ -62,7 +71,7 @@ internal sealed partial class VirtualFixture
                 catch (FormatException e) when (e.Message == "Effect anchor budget exceeded") { }
             }
             const string fixture = """
-                {"settings":{"version":19,"bpm":120,"tileShape":"Long"},"angleData":[0,999,360,1E-05,90,180,0,90,0,0,90,0],
+                {"settings":{"version":19,"bpm":120,"tileShape":"Long"},"angleData":[0,999,360,1.0E-05,90,180,0,90,0,0,90,0],
                  "actions":[{"floor":2,"eventType":"Twirl"},{"floor":1,"eventType":"Bookmark"},
                  {"floor":2,"eventType":"MultiPlanet","planets":"ThreePlanets"},
                  {"floor":2,"eventType":"Twirl"},{"floor":2,"eventType":"Twirl","active":false,"extension":{"x":1}},
@@ -84,7 +93,7 @@ internal sealed partial class VirtualFixture
             var loader = new EditorLoader();
             Check(loader.Probe(path, VirtualTileMode.Off, out _) == OpenRoute.Stock &&
                 loader.Probe(path, VirtualTileMode.On, out _) == OpenRoute.Virtual, "small routing");
-            var original = Decode(fixture.Replace("1E-05", "1.0E-05").Replace("1e5", "1.0e5"));
+            var original = Decode(fixture);
             using var d = Open(path);
             Project(d);
             Check(d.Count == 13 && d.CountRows(2, E.Twirl, false) == 3 && d.AngleOf(4) == 1e-5f &&
@@ -110,7 +119,7 @@ internal sealed partial class VirtualFixture
                 stock.levelEvents.Select(Payload).SequenceEqual(original.levelEvents.OrderBy(e => e.floor).Select(Payload)) &&
                 stock.decorations.Select(Payload).SequenceEqual(original.decorations.Select(Payload)) &&
                 stock.decorations.Single().floor == 3 && stock.decorations.Single().GetString("decText") == "🧊" &&
-                json.Contains("\"extension\":{\"x\":1}") && json.Contains("\"x\":{\"n\":1.0e5}"), "stock decode parity");
+                json.Contains("\"extension\":{\"x\":1}") && json.Contains("\"x\":{\"n\":1e5}"), "stock decode parity");
             Console.WriteLine("3.1 small stock/editor parity, mixed Twirls, RepeatEvents, editorOnly and decorations PASS");
             Versions(path, Path.Combine(dir, "legacy.adofai"), Decode);
             SpriteTiles(path);
@@ -314,6 +323,8 @@ internal sealed partial class VirtualFixture
         // Cloud placeholders carry a reparse point as well, but only a link leads to another file.
         Check(EditorSession.NameSurrogate(0xA000000C) && EditorSession.NameSurrogate(0xA0000003) && !EditorSession.NameSurrogate(0x9000001A) &&
             !EditorSession.NameSurrogate(0x9000601A) && !EditorSession.NameSurrogate(0x80000017), "link tags");
+        Check(EditorSession.SameFile("/a/Level.adofai", "/a/level.adofai", false) && !EditorSession.SameFile("/a/Level.adofai", "/a/level.adofai", true) &&
+            EditorSession.SameFile("/a/level.adofai", "/a/level.adofai", true), "case of file names");
         string backups = Path.Combine(Path.GetDirectoryName(path), "backups"), saved = Path.Combine(backups, "level.adofai");
         Directory.CreateDirectory(backups);
         var kept = new List<string>();

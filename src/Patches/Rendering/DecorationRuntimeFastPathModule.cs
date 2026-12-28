@@ -5,6 +5,7 @@ using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
+using DG.Tweening;
 using HarmonyLib;
 using UnityEngine;
 
@@ -761,11 +762,14 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
         var nextView = cam.worldToCameraMatrix;
         var nextProjection = cam.projectionMatrix;
         var rect = cam.pixelRect;
+        bool moved = !cameraPosition.Equals(position), turned = !cameraTurn.Equals(turn), zoomed = !rowProjection.Equals(nextProjection),
+            viewed = zoomed || !rowView.Equals(nextView) || !rowRect.Equals(rect);
+        if (!moved && !turned && !viewed) return;
         cameraVersion++;
-        if (!cameraPosition.Equals(position)) movedAt = cameraVersion;
-        if (!cameraTurn.Equals(turn)) turnedAt = cameraVersion;
-        if (!rowProjection.Equals(nextProjection)) zoomedAt = cameraVersion;
-        if (zoomedAt == cameraVersion || !rowView.Equals(nextView) || !rowRect.Equals(rect)) viewedAt = cameraVersion;
+        if (moved) movedAt = cameraVersion;
+        if (turned) turnedAt = cameraVersion;
+        if (zoomed) zoomedAt = cameraVersion;
+        if (viewed) viewedAt = cameraVersion;
         cameraPosition = position;
         cameraTurn = turn;
         rowView = nextView;
@@ -926,13 +930,22 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
         var type = d.GetType();
         if (d.useHitbox || d.stickToFloor || d.followPlanet is not null || !d.parallax || d.parallax.dontAlterX || d.parallax.dontAlterY ||
             type != typeof(scrVisualDecoration) && type != typeof(scrObjectDecoration) && type != typeof(scrTextDecoration) &&
-            type != typeof(scrParticleDecoration) || restless.Contains(d)) visits[i] = Visit.Always;
+            type != typeof(scrParticleDecoration) || Shifting(d)) visits[i] = Visit.Always;
         else if (d.GetVisible())
         {
             if (applied[i].FollowsCamera) visits[i] = Visit.Followed;
         }
         // A tween can raise the opacity of its tile directly.
         else if (d is scrObjectDecoration) visits[i] = Visit.Polled;
+    }
+
+    // Whether a tween still writes the parallax of a row. Its last value came before this visit, so the row can sleep after it.
+    internal static bool Shifting(scrDecoration d)
+    {
+        if (restless.Count == 0 || !restless.Contains(d)) return false;
+        if (d.eventTweens != null && d.eventTweens.TryGetValue(TweenType.Parallax, out var tween) && tween.IsActive()) return true;
+        restless.Remove(d);
+        return false;
     }
 
     internal static bool Empty(float alpha, Vector2 scale) => alpha == 0 || scale.x == 0 || scale.y == 0;

@@ -164,7 +164,8 @@ internal static unsafe class TextureCache
     }
 
     // False when the cache has no room left for this load, or no longer works.
-    internal static bool Write(int load, string path, string form, long length, long time, int width, int height, TextureFormat format, IntPtr pixels, int size)
+    internal static bool Write(int load, string path, string form, long length, long time, int width, int height, TextureFormat format, IntPtr pixels, int size,
+        ref byte[] buffer)
     {
         if (directory == null) return false;
         string name = Name(path + form, length, time), temporary = name + "." + Guid.NewGuid().ToString("N") + ".tmp";
@@ -173,7 +174,7 @@ internal static unsafe class TextureCache
             int count = (int)(((long)size + Block - 1) / Block);
             var sizes = new int[count];
             var sums = new ulong[count];
-            var buffer = new byte[PixelCodec.Bound(Block)];
+            buffer ??= new byte[PixelCodec.Bound(Block)];
             using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536))
             using (var output = new BinaryWriter(file, Encoding.UTF8))
             {

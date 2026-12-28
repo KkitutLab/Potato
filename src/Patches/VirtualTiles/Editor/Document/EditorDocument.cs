@@ -53,6 +53,43 @@ internal sealed partial class EditorDocument
         }
     }
 
+    private static bool SameFiles(State a, State b) =>
+        a.Settings == b.Settings && Files(a, b).SetEquals(Files(b, a));
+
+    private static bool SamePages(State a, State b)
+    {
+        if (a.Pages.Count != b.Pages.Count) return false;
+        for (int i = 0; i < a.Pages.Count; i++) if (a.Pages[i] != b.Pages[i]) return false;
+        return true;
+    }
+
+    // The files that rows of only one state name. An edit shares the bytes of every row it leaves alone.
+    private static HashSet<(E, string)> Files(State state, State other)
+    {
+        var pages = new HashSet<Page>(other.Pages);
+        var known = new HashSet<byte[]>();
+        var own = new HashSet<Page>(state.Pages);
+        foreach (var page in other.Pages)
+            if (!own.Contains(page)) foreach (var row in page.Rows) if (row.Raw != null) known.Add(row.Raw);
+        var files = new HashSet<(E, string)>();
+        void Add(Item row)
+        {
+            // A row with only an outline sets no image.
+            if (row.Raw == null || known.Contains(row.Raw) || row.Later?.Tag != null || row.Value is not { } value) return;
+            foreach (var pair in value.info.propertiesInfo)
+                if ((pair.Value.type == PropertyType.File || row.Type == E.PlaySound && pair.Key == "hitsound") &&
+                    value.GetData().TryGetValue(pair.Key, out var file) && file?.ToString() is { Length: > 0 } name) files.Add((row.Type, name));
+        }
+        foreach (var page in state.Pages)
+            if (!pages.Contains(page)) foreach (var row in page.Rows) Add(row);
+        if (state.Decorations != other.Decorations)
+        {
+            foreach (var row in other.Decorations) known.Add(row.Raw);
+            foreach (var row in state.Decorations) Add(row);
+        }
+        return files;
+    }
+
     private static long PayloadSize(Item row) => row.Raw == null ? 0 :
         row.Raw.Length * 3L + 512L + row.Value.GetData().Count * 96L;
 
@@ -94,6 +131,7 @@ internal sealed partial class EditorDocument
         };
     }
 
+    // Counts the oldest records that have to go, or returns -1 when a selection finds no room beside the redos.
     private int Retain(Record next, bool keepRedo)
     {
         var seen = new HashSet<object>();
@@ -103,10 +141,10 @@ internal sealed partial class EditorDocument
             foreach (var pair in record.Retained)
                 if (seen.Add(pair.Key)) bytes += pair.Value;
         }
+        // Stock has no limit, so a large command only costs the records before it.
         Add(next);
-        if (bytes > Budget) throw new InvalidOperationException("Command exceeds 64 MiB history budget");
         if (keepRedo) foreach (var r in redo) Add(r);
-        if (keepRedo && (redo.Count >= 100 || bytes > Budget)) throw new InvalidOperationException("History budget exhausted");
+        if (keepRedo && (redo.Count >= 100 || bytes > Budget)) return -1;
         int count = keepRedo ? redo.Count : 0;
         for (int i = undo.Count - 1; i >= 0; i--)
         {
@@ -222,6 +260,7 @@ internal sealed partial class EditorDocument
                 record.Account(work, current, cmd.After);
                 keepRedo = !changed && !cmd.ClearRedo;
                 discard = Retain(record, keepRedo);
+                if (discard < 0) record = null;
             }
             int first = changed ? Math.Min(cmd.First, work.Count - 1) : 0;
             Dirty mask = cmd.Mask;
@@ -234,7 +273,7 @@ internal sealed partial class EditorDocument
             }
             int start = first / Block * Block;
             impact = new EditImpact { First = compute ? start : first, End = compute ? work.Count : Math.Min(work.Count, cmd.End),
-                OldCount = Count, NewCount = work.Count, Mask = mask };
+                OldCount = Count, NewCount = work.Count, Mask = mask, Files = changed && (mask & Dirty.Assets) != 0 && !SameFiles(current, work) };
             started = busy = true;
             running = Task.CompletedTask;
             if (work.Settings != current.Settings)
@@ -258,7 +297,7 @@ internal sealed partial class EditorDocument
                 running.GetAwaiter().GetResult();
                 token.ThrowIfCancellationRequested();
                 if ((cmd.Mask & Dirty.Assets) != 0)
-                    PublishFacade(cmd.Work, true, (cmd.Mask & Dirty.Decorations) != 0, false);
+                    PublishFacade(cmd.Work, !SamePages(cmd.Work, current), (cmd.Mask & Dirty.Decorations) != 0, false);
                 if (cmd.History != null)
                 {
                     var source = cmd.Redo ? redo : undo;
@@ -301,7 +340,12 @@ internal sealed partial class EditorDocument
         catch (Exception ex) { error = ex; }
         if (error == null)
         {
-            while (!running.IsCompleted) yield return null;
+            while (!running.IsCompleted)
+            {
+                // While a chart opens, the image workers need their finished images taken here too.
+                TexturePrefetch.PumpFrame();
+                yield return null;
+            }
             try
             {
                 running.GetAwaiter().GetResult();
@@ -318,7 +362,7 @@ internal sealed partial class EditorDocument
         }
         if (started) error = Finish(error);
         if (error != null) fail(error);
-        else publish(new EditImpact { Revision = Revision, OldCount = Count, NewCount = Count, End = Count, Mask = All });
+        else publish(new EditImpact { Revision = Revision, OldCount = Count, NewCount = Count, End = Count, Mask = All, Files = true });
     }
 
     public void ReadEditor(int floor, E filter, out EditorVisual visual) => Store.ReadEditor(floor, filter, out visual);

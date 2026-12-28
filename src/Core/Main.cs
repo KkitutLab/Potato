@@ -22,8 +22,10 @@ public static class Main
     private static string hitches;
     private static readonly AccessTools.FieldRef<scrController> controller =
         AccessTools.StaticFieldRefAccess<scrController>(AccessTools.Field(typeof(scrController), "_instance"));
-    private static bool Playing => controller() && controller().currentState == States.PlayerControl &&
-        ADOBase.conductor && ADOBase.conductor.hasSongStarted;
+    // Editor Play leaves the controller disabled, so currentState stays stale there.
+    private static bool Playing => controller() && (scnEditor.instance
+        ? scnEditor.instance.playMode
+        : controller().currentState == States.PlayerControl && ADOBase.conductor && ADOBase.conductor.hasSongStarted);
 
     public static bool Load(ModEntry entry)
     {

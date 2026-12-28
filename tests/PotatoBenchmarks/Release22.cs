@@ -63,7 +63,7 @@ static partial class Program
         static bool RejectsNumber(string s) =>
             Equals(Read(() => FastJsonParser.Parse(s)), typeof(FormatException)) &&
             Equals(Read(() => FastJsonParser.Parse(s, false)), typeof(FormatException));
-        Check(RejectsNumber("{\"angleData\":[1.0e999]}"), "overflowing exponent");
+        Check(SameJson(FastJsonParser.Parse("{\"angleData\":[1.0e999]}"), Json.Deserialize("{\"angleData\":[1.0e999]}")), "overflowing exponent");
         foreach (string s in new[] { null, "", "A", "01234", "012345", "0123456", "01234567", "00\ud800abc", "ab00\0f" })
             Check(RDUtils.TryHexToColor(s, out var a) == HexColorFastParser.FastTryHexToColor(s, out var b) &&
                 a.Equals(b), "hex edge");
