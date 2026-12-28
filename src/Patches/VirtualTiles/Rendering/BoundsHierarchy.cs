@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
 using ADOFAI;
 using UnityEngine;
@@ -150,62 +151,71 @@ internal sealed class OverdrawBudgetGrid
 
 internal sealed class FrustumCull
 {
-    private readonly Vector4[] planes = new Vector4[6];
+    private struct PlaneData { internal double X, Y, Z, W, Eps, L1; }
+    private PlaneData p0, p1, p2, p3, p4, p5;
     private Matrix4x4 vp;
+    private float a00, a01, a02, a10, a11, a12, a30, a31, a32, absT;
 
     internal void Set(in Matrix4x4 projectionView)
     {
         vp = projectionView;
-        for (int i = 0; i < 3; i++)
+        var r3 = vp.GetRow(3);
+        var r0 = vp.GetRow(0);
+        var r1 = vp.GetRow(1);
+        var r2 = vp.GetRow(2);
+        p0 = Make(r3 + r0); p1 = Make(r3 - r0);
+        p2 = Make(r3 + r1); p3 = Make(r3 - r1);
+        p4 = Make(r3 + r2); p5 = Make(r3 - r2);
+        a00 = Abs(vp.m00); a01 = Abs(vp.m01); a02 = Abs(vp.m02);
+        a10 = Abs(vp.m10); a11 = Abs(vp.m11); a12 = Abs(vp.m12);
+        a30 = Abs(vp.m30); a31 = Abs(vp.m31); a32 = Abs(vp.m32);
+        absT = Abs(vp.m03) + Abs(vp.m13);
+
+        static PlaneData Make(Vector4 p) => new()
         {
-            planes[2 * i] = vp.GetRow(3) + vp.GetRow(i);
-            planes[2 * i + 1] = vp.GetRow(3) - vp.GetRow(i);
-        }
+            X = p.x, Y = p.y, Z = p.z, W = p.w,
+            Eps = 1e-5 * (1 + Abs(p.w)),
+            L1 = (double)Abs(p.x) + Abs(p.y) + Abs(p.z)
+        };
     }
 
-    internal bool Outside(in Vector3 min, in Vector3 max)
-    {
-        for (int i = 0; i < 6; i++)
-        {
-            ref var p = ref planes[i];
-            double d = (double)p.x * (p.x < 0 ? min.x : max.x) +
-                       (double)p.y * (p.y < 0 ? min.y : max.y) +
-                       (double)p.z * (p.z < 0 ? min.z : max.z) + p.w;
-            if (d < -1e-5 * (1 + Abs(p.w))) return true;
-        }
-        return false;
-    }
+    internal bool Outside(in Vector3 min, in Vector3 max) =>
+        Out(in p0, in min, in max) || Out(in p1, in min, in max) ||
+        Out(in p2, in min, in max) || Out(in p3, in min, in max) ||
+        Out(in p4, in min, in max) || Out(in p5, in min, in max);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool Out(in PlaneData p, in Vector3 min, in Vector3 max) =>
+        p.X * (p.X < 0 ? min.x : max.x) + p.Y * (p.Y < 0 ? min.y : max.y) + p.Z * (p.Z < 0 ? min.z : max.z) + p.W < -p.Eps;
 
     // True only where Project is true for any box with this center.
     internal bool Contains(in Vector3 c)
     {
         float x = c.x, y = c.y, z = c.z;
-        for (int i = 0; i < planes.Length; i++)
-        {
-            ref var p = ref planes[i];
-            if (!((double)p.x * x + (double)p.y * y + (double)p.z * z + p.w > 1e-5 * (1 + (p.w < 0 ? -p.w : p.w)))) return false;
-        }
-        return true;
+        return In(in p0, x, y, z) && In(in p1, x, y, z) && In(in p2, x, y, z) &&
+            In(in p3, x, y, z) && In(in p4, x, y, z) && In(in p5, x, y, z);
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool In(in PlaneData p, float x, float y, float z) =>
+        p.X * x + p.Y * y + p.Z * z + p.W > p.Eps;
 
     // Points at z = 0 whose cube of this reach is not Outside.
     internal int Near(float[] x, float[] y, int first, int end, float reach, Span<int> ids)
     {
-        Span<double> px = stackalloc double[6], py = stackalloc double[6], pw = stackalloc double[6];
-        for (int i = 0; i < 6; i++)
-        {
-            ref var p = ref planes[i];
-            px[i] = p.x;
-            py[i] = p.y;
-            pw[i] = p.w + ((double)Abs(p.x) + Abs(p.y) + Abs(p.z)) * reach + 1e-5 * (1 + Abs(p.w));
-        }
+        double px0 = p0.X, py0 = p0.Y, pw0 = p0.W + p0.L1 * reach + p0.Eps;
+        double px1 = p1.X, py1 = p1.Y, pw1 = p1.W + p1.L1 * reach + p1.Eps;
+        double px2 = p2.X, py2 = p2.Y, pw2 = p2.W + p2.L1 * reach + p2.Eps;
+        double px3 = p3.X, py3 = p3.Y, pw3 = p3.W + p3.L1 * reach + p3.Eps;
+        double px4 = p4.X, py4 = p4.Y, pw4 = p4.W + p4.L1 * reach + p4.Eps;
+        double px5 = p5.X, py5 = p5.Y, pw5 = p5.W + p5.L1 * reach + p5.Eps;
         int n = 0;
         for (int id = first; id < end; id++)
         {
             double u = x[id], v = y[id];
-            if (px[0] * u + py[0] * v + pw[0] < 0 || px[1] * u + py[1] * v + pw[1] < 0 ||
-                px[2] * u + py[2] * v + pw[2] < 0 || px[3] * u + py[3] * v + pw[3] < 0 ||
-                px[4] * u + py[4] * v + pw[4] < 0 || px[5] * u + py[5] * v + pw[5] < 0) continue;
+            if (px0 * u + py0 * v + pw0 < 0 || px1 * u + py1 * v + pw1 < 0 ||
+                px2 * u + py2 * v + pw2 < 0 || px3 * u + py3 * v + pw3 < 0 ||
+                px4 * u + py4 * v + pw4 < 0 || px5 * u + py5 * v + pw5 < 0) continue;
             ids[n++] = id;
         }
         return n;
@@ -219,23 +229,24 @@ internal sealed class FrustumCull
         var e = box.extents;
         if (!tested && Outside(c - e, c + e)) return false;
         float w = vp.m30 * c.x + vp.m31 * c.y + vp.m32 * c.z + vp.m33;
-        float dw = Abs(vp.m30) * e.x + Abs(vp.m31) * e.y + Abs(vp.m32) * e.z;
+        float dw = a30 * e.x + a31 * e.y + a32 * e.z;
         if (!(w > dw))
         {
             rect = new Rect(0, 0, 1, 1);
             return true;
         }
         float near = .5f / (w - dw), far = .5f / (w + dw);
-        var center = vp.MultiplyPoint3x4(c);
-        float dx = Abs(vp.m00) * e.x + Abs(vp.m01) * e.y + Abs(vp.m02) * e.z;
-        float dy = Abs(vp.m10) * e.x + Abs(vp.m11) * e.y + Abs(vp.m12) * e.z;
+        float cx = vp.m00 * c.x + vp.m01 * c.y + vp.m02 * c.z + vp.m03;
+        float cy = vp.m10 * c.x + vp.m11 * c.y + vp.m12 * c.z + vp.m13;
+        float dx = a00 * e.x + a01 * e.y + a02 * e.z;
+        float dy = a10 * e.x + a11 * e.y + a12 * e.z;
         // Outward rounding keeps points and subpixel spans visible when both edges round to one float.
         // Account for cancellation between world coordinates and camera translation.
-        float pad = 1.2e-7f + 4.8e-7f * near * (Abs(vp.m03) + Abs(vp.m13));
-        float left = Math.Max(0, .5f + (center.x - dx) * (center.x < dx ? near : far) - pad);
-        float right = Math.Min(1, .5f + (center.x + dx) * (center.x > -dx ? near : far) + pad);
-        float bottom = Math.Max(0, .5f + (center.y - dy) * (center.y < dy ? near : far) - pad);
-        float top = Math.Min(1, .5f + (center.y + dy) * (center.y > -dy ? near : far) + pad);
+        float pad = 1.2e-7f + 4.8e-7f * near * absT;
+        float left = Math.Max(0, .5f + (cx - dx) * (cx < dx ? near : far) - pad);
+        float right = Math.Min(1, .5f + (cx + dx) * (cx > -dx ? near : far) + pad);
+        float bottom = Math.Max(0, .5f + (cy - dy) * (cy < dy ? near : far) - pad);
+        float top = Math.Min(1, .5f + (cy + dy) * (cy > -dy ? near : far) + pad);
         if (!(right > left && top > bottom)) return false;
         rect = Rect.MinMaxRect(left, bottom, right, top);
         return true;

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
@@ -366,6 +367,7 @@ internal sealed class FloorInstances : IDisposable
     // Index of the lowest set bit, by the de Bruijn sequence.
     private static readonly byte[] position = { 0, 1, 28, 2, 29, 14, 24, 3, 30, 22, 20, 15, 25, 17, 4, 8,
         31, 27, 13, 23, 21, 19, 16, 7, 26, 12, 18, 6, 11, 5, 10, 9 };
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static int Low(uint bits) => position[unchecked((bits & (0 - bits)) * 0x077CB531u) >> 27];
 
     internal int Collect(int page, Span<(int First, int Count)> ranges)

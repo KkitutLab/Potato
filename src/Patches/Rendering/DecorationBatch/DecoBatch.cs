@@ -419,7 +419,7 @@ internal static partial class DecoBatch
         barrierBefore = null;
         nativeAtSlot = null;
         runCapacity = null;
-        offsets = null;
+        multiOffsets = null;
         lastSlot = null;
         lastOffset = null;
         legacy = null;

@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 using UnityEngine;
 using Stage = Potato.FloorGpuStats.Stage;
 using State = Potato.VirtualDrawBuffers.State;
@@ -408,16 +409,26 @@ internal sealed partial class VirtualFloorRenderer
         return pose.Color;
     }
 
+    private struct SidePlane { internal float X, Y, Z, W, AX, AY, AZ, AW; }
+
     // The left, right, bottom and top planes of this pass.
-    private readonly Vector4[] sides = new Vector4[4];
+    private SidePlane side0, side1, side2, side3;
 
     private void Side(in Matrix4x4 view)
     {
-        for (int i = 0; i < 2; i++)
+        var r3 = view.GetRow(3);
+        var r0 = view.GetRow(0);
+        var r1 = view.GetRow(1);
+        side0 = MakeSide(r3 + r0);
+        side1 = MakeSide(r3 - r0);
+        side2 = MakeSide(r3 + r1);
+        side3 = MakeSide(r3 - r1);
+
+        static SidePlane MakeSide(Vector4 p) => new()
         {
-            sides[2 * i] = view.GetRow(3) + view.GetRow(i);
-            sides[2 * i + 1] = view.GetRow(3) - view.GetRow(i);
-        }
+            X = p.x, Y = p.y, Z = p.z, W = p.w,
+            AX = Abs(p.x), AY = Abs(p.y), AZ = Abs(p.z), AW = Abs(p.w)
+        };
     }
 
     // True only for a box that is off screen. The slack covers the rounding, so some boxes near the edge give false.
@@ -425,14 +436,16 @@ internal sealed partial class VirtualFloorRenderer
     {
         float x = center.x, y = center.y, z = center.z;
         float ex = extent.x * 1.001f + .01f, ey = extent.y * 1.001f + .01f, ez = extent.z * 1.001f + .01f;
-        for (int i = 0; i < sides.Length; i++)
-        {
-            ref var p = ref sides[i];
-            float a = p.x * x, b = p.y * y, c = p.z * z, w = p.w;
-            float slack = (Abs(a) + Abs(b) + Abs(c) + Abs(w)) * 1e-6f + 1e-5f;
-            if (a + b + c + w + Abs(p.x) * ex + Abs(p.y) * ey + Abs(p.z) * ez < -slack) return true;
-        }
-        return false;
+        return OutsideSide(in side0, x, y, z, ex, ey, ez) || OutsideSide(in side1, x, y, z, ex, ey, ez) ||
+            OutsideSide(in side2, x, y, z, ex, ey, ez) || OutsideSide(in side3, x, y, z, ex, ey, ez);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool OutsideSide(in SidePlane p, float x, float y, float z, float ex, float ey, float ez)
+    {
+        float a = p.X * x, b = p.Y * y, c = p.Z * z;
+        float slack = (Abs(a) + Abs(b) + Abs(c) + p.AW) * 1e-6f + 1e-5f;
+        return a + b + c + p.W + p.AX * ex + p.AY * ey + p.AZ * ez < -slack;
     }
 
     // Mono's write barrier costs more than this test.

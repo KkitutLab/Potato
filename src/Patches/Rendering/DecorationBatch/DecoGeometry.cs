@@ -39,7 +39,7 @@ internal static partial class DecoBatch
         internal float Angle, Zoom, Aspect, Ortho;
         // World position of the viewport origin and its two axes. Valid when Affine.
         internal Vector3 Origin, Right, Up;
-        internal bool Affine;
+        internal bool Affine, Identity;
 
         internal bool Same(in Pose p) => ReferenceEquals(Camera, p.Camera) && Pixels.Equals(p.Pixels) &&
             Projection.Equals(p.Projection) && Parent.Equals(p.Parent) && Eye.Equals(p.Eye) &&
@@ -52,14 +52,24 @@ internal static partial class DecoBatch
             var rig = ADOBase.controller.camy;
             var t = rig.transform;
             var c = rig.camobj;
+            var localToWorld = parent.localToWorldMatrix;
+            var worldToLocal = parent.worldToLocalMatrix;
+            var parentRot = Quaternion.Inverse(parent.rotation);
+            bool identity = parentRot.x == 0 && parentRot.y == 0 && parentRot.z == 0 && parentRot.w == 1 &&
+                localToWorld.m00 == 1 && localToWorld.m11 == 1 && localToWorld.m22 == 1 && localToWorld.m33 == 1 &&
+                localToWorld.m01 == 0 && localToWorld.m02 == 0 && localToWorld.m03 == 0 &&
+                localToWorld.m10 == 0 && localToWorld.m12 == 0 && localToWorld.m13 == 0 &&
+                localToWorld.m20 == 0 && localToWorld.m21 == 0 && localToWorld.m23 == 0 &&
+                localToWorld.m30 == 0 && localToWorld.m31 == 0 && localToWorld.m32 == 0 &&
+                worldToLocal.Equals(localToWorld);
             return new Pose
             {
                 Camera = c, Pixels = c.pixelRect, Eye = t.position, Angle = t.rotation.eulerAngles.z,
                 Ortho = c.orthographicSize, Zoom = c.orthographicSize * .2f / (ADOBase.customLevel.levelData.camZoom / 100f),
                 Aspect = (float)Screen.height / Screen.width,
                 Projection = c.projectionMatrix * c.worldToCameraMatrix,
-                Parent = parent.localToWorldMatrix, Inverse = parent.worldToLocalMatrix,
-                ParentRotation = Quaternion.Inverse(parent.rotation), Affine = c.orthographic
+                Parent = localToWorld, Inverse = worldToLocal,
+                ParentRotation = parentRot, Affine = c.orthographic, Identity = identity
             };
         }
 
@@ -161,7 +171,7 @@ internal static partial class DecoBatch
             parallaxX = s.Parallax.x;
             parallaxY = s.Parallax.y;
             ref readonly var m = ref p.Parent;
-            z = (float)(m.m20 * positionX + m.m21 * positionY + m.m23);
+            z = p.Identity && float.IsFinite(positionX + positionY) ? 0f : (float)(m.m20 * positionX + m.m21 * positionY + m.m23);
             float textureX = s.TextureScale.x, textureY = s.TextureScale.y;
             float multiplierX = (float)(s.Multiplier.x * textureX), multiplierY = (float)(s.Multiplier.y * textureY);
             float unit = s.LockScale ? p.Zoom : 1f;
@@ -184,21 +194,51 @@ internal static partial class DecoBatch
             scaleY = nextY;
             shiftX = moveX;
             shiftY = moveY;
-            var r = Matrix4x4.TRS(Vector3.zero, p.ParentRotation * Quaternion.Euler(0, 0, next), new Vector3(nextX, nextY, 1));
-            float m00 = (float)(m.m00 * r.m00 + m.m01 * r.m10 + m.m02 * r.m20), m01 = (float)(m.m00 * r.m01 + m.m01 * r.m11 + m.m02 * r.m21);
-            float m10 = (float)(m.m10 * r.m00 + m.m11 * r.m10 + m.m12 * r.m20), m11 = (float)(m.m10 * r.m01 + m.m11 * r.m11 + m.m12 * r.m21);
-            float m20 = (float)(m.m20 * r.m00 + m.m21 * r.m10 + m.m22 * r.m20), m21 = (float)(m.m20 * r.m01 + m.m21 * r.m11 + m.m22 * r.m21);
+            float m00, m01, m10, m11, m20, m21;
+            if (p.Identity && float.IsFinite(nextX + nextY))
+            {
+                if (next == 0)
+                {
+                    m00 = nextX; m01 = 0;
+                    m10 = 0; m11 = nextY;
+                }
+                else
+                {
+                    var r = Matrix4x4.TRS(Vector3.zero, Quaternion.Euler(0, 0, next), new Vector3(nextX, nextY, 1));
+                    m00 = r.m00; m01 = r.m01;
+                    m10 = r.m10; m11 = r.m11;
+                }
+                m20 = 0; m21 = 0;
+            }
+            else
+            {
+                var r = Matrix4x4.TRS(Vector3.zero, p.ParentRotation * Quaternion.Euler(0, 0, next), new Vector3(nextX, nextY, 1));
+                m00 = (float)(m.m00 * r.m00 + m.m01 * r.m10 + m.m02 * r.m20); m01 = (float)(m.m00 * r.m01 + m.m01 * r.m11 + m.m02 * r.m21);
+                m10 = (float)(m.m10 * r.m00 + m.m11 * r.m10 + m.m12 * r.m20); m11 = (float)(m.m10 * r.m01 + m.m11 * r.m11 + m.m12 * r.m21);
+                m20 = (float)(m.m20 * r.m00 + m.m21 * r.m10 + m.m22 * r.m20); m21 = (float)(m.m20 * r.m01 + m.m21 * r.m11 + m.m22 * r.m21);
+            }
             tx = m00 * moveX + m01 * moveY;
             ty = m10 * moveX + m11 * moveY;
-            tz = m20 * moveX + m21 * moveY;
             // Image rejects sprites whose corners are not an axis-aligned rectangle.
             float x0 = image.Local.A.x, y0 = image.Local.A.y, x1 = image.Local.C.x, y1 = image.Local.C.y;
-            ax = m00 * x0 + m01 * y0; ay = m10 * x0 + m11 * y0; az = m20 * x0 + m21 * y0;
-            bx = m00 * x0 + m01 * y1; by = m10 * x0 + m11 * y1; bz = m20 * x0 + m21 * y1;
-            cx = m00 * x1 + m01 * y1; cy = m10 * x1 + m11 * y1; cz = m20 * x1 + m21 * y1;
-            dx = m00 * x1 + m01 * y0; dy = m10 * x1 + m11 * y0; dz = m20 * x1 + m21 * y0;
-            double a = ax * ax + ay * ay + az * az, b = bx * bx + by * by + bz * bz;
-            double c = cx * cx + cy * cy + cz * cz, d = dx * dx + dy * dy + dz * dz;
+            ax = m00 * x0 + m01 * y0; ay = m10 * x0 + m11 * y0;
+            bx = m00 * x0 + m01 * y1; by = m10 * x0 + m11 * y1;
+            cx = m00 * x1 + m01 * y1; cy = m10 * x1 + m11 * y1;
+            dx = m00 * x1 + m01 * y0; dy = m10 * x1 + m11 * y0;
+            double a, b, c, d;
+            if (m20 == 0 && m21 == 0 && float.IsFinite(moveX + moveY))
+            {
+                tz = az = bz = cz = dz = 0;
+                a = ax * ax + ay * ay; b = bx * bx + by * by;
+                c = cx * cx + cy * cy; d = dx * dx + dy * dy;
+            }
+            else
+            {
+                tz = m20 * moveX + m21 * moveY;
+                az = m20 * x0 + m21 * y0; bz = m20 * x0 + m21 * y1; cz = m20 * x1 + m21 * y1; dz = m20 * x1 + m21 * y0;
+                a = ax * ax + ay * ay + az * az; b = bx * bx + by * by + bz * bz;
+                c = cx * cx + cy * cy + cz * cz; d = dx * dx + dy * dy + dz * dz;
+            }
             // The zero product keeps a NaN or infinite corner from passing as a finite radius.
             radius = (float)(Math.Sqrt(Math.Max(Math.Max(a, b), Math.Max(c, d))) * 1.00001 + (a + b + c + d) * 0);
         }
@@ -233,6 +273,13 @@ internal static partial class DecoBatch
             worldX = (float)(worldX + offsetX);
             worldY = (float)(worldY + offsetY);
             if (!((worldX < 0 ? -worldX : worldX) + (worldY < 0 ? -worldY : worldY) < 1e30f)) { x = y = w = 0; return false; }
+            if (p.Identity)
+            {
+                x = (float)(tx + (worldX + 0f));
+                y = (float)(ty + (worldY + 0f));
+                w = (float)(tz + (z + 0f));
+                return true;
+            }
             ref readonly var i = ref p.Inverse;
             ref readonly var m = ref p.Parent;
             float lx = (float)(i.m00 * worldX + i.m01 * worldY + i.m02 * z + i.m03);
@@ -433,6 +480,11 @@ internal static partial class DecoBatch
 
     internal static unsafe bool Outside(in Node node, int cohort, in Pose p, Plane[] planes)
     {
+        fixed (Plane* first = planes) return Outside(node, cohort, p, first);
+    }
+
+    private static unsafe bool Outside(in Node node, int cohort, in Pose p, Plane* first)
+    {
         if (cohort == LeafRows || cohort == ScreenRows && !p.Affine) return false;
         float lx = node.Min.x, ly = node.Min.y, lz = node.Min.z, hx = node.Max.x, hy = node.Max.y, hz = node.Max.z;
         if (cohort != FixedRows)
@@ -461,12 +513,41 @@ internal static partial class DecoBatch
             lx -= pad; ly -= pad; lz -= pad;
             hx += pad; hy += pad; hz += pad;
         }
-        fixed (Plane* first = planes)
+        float* f = (float*)first;
+        if (f[0] == -f[4] && f[1] == -f[5] && f[2] == 0 && f[6] == 0 &&
+            f[8] == -f[12] && f[9] == -f[13] && f[10] == 0 && f[14] == 0 &&
+            f[16] == 0 && f[17] == 0 && f[20] == 0 && f[21] == 0 && f[18] == -f[22] &&
+            float.IsFinite(lx + ly + lz + hx + hy + hz))
         {
-            float* f = (float*)first;
-            for (int i = 0; i < 6; i++, f += 4)
-                if (f[0] * (f[0] < 0 ? lx : hx) + f[1] * (f[1] < 0 ? ly : hy) + f[2] * (f[2] < 0 ? lz : hz) + f[3] < 0) return true;
+            if (f[0] == 1 && f[1] == 0)
+            {
+                if (hx + f[3] < 0 || -lx + f[7] < 0) return true;
+            }
+            else
+            {
+                float nx = f[0], ny = f[1];
+                float xlo = nx * lx, xhi = nx * hx, ylo = ny * ly, yhi = ny * hy;
+                if ((nx < 0 ? xlo : xhi) + (ny < 0 ? ylo : yhi) + f[3] < 0) return true;
+                if (-(nx < 0 ? xhi : xlo) - (ny < 0 ? yhi : ylo) + f[7] < 0) return true;
+            }
+            if (f[8] == 0 && f[9] == 1)
+            {
+                if (hy + f[11] < 0 || -ly + f[15] < 0) return true;
+            }
+            else
+            {
+                float nx = f[8], ny = f[9];
+                float xlo = nx * lx, xhi = nx * hx, ylo = ny * ly, yhi = ny * hy;
+                if ((nx < 0 ? xlo : xhi) + (ny < 0 ? ylo : yhi) + f[11] < 0) return true;
+                if (-(nx < 0 ? xhi : xlo) - (ny < 0 ? yhi : ylo) + f[15] < 0) return true;
+            }
+            float nz = f[18];
+            float zlo = nz * lz, zhi = nz * hz;
+            if ((nz < 0 ? zlo : zhi) + f[19] < 0 || -(nz < 0 ? zhi : zlo) + f[23] < 0) return true;
+            return false;
         }
+        for (int i = 0; i < 6; i++, f += 4)
+            if (f[0] * (f[0] < 0 ? lx : hx) + f[1] * (f[1] < 0 ? ly : hy) + f[2] * (f[2] < 0 ? lz : hz) + f[3] < 0) return true;
         return false;
     }
 
@@ -682,7 +763,7 @@ internal static partial class DecoBatch
                 // Keep sorted membership when only the pose changed. Mark previous
                 // members negative until traversal confirms them again.
                 for (int i = 0; i < used; i++) index[ids[i]] = -i - 1;
-                for (int i = 0; i < trees.Length; i++) if (trees[i] != null) Visit(trees[i], 1, i);
+                VisitAll();
                 for (int i = used - 1; i >= 0; i--)
                     if (index[ids[i]] < 0) Drop(ids[i]);
             }
@@ -785,23 +866,35 @@ internal static partial class DecoBatch
             Detach(id);
         }
 
-        private void Visit(Node[] tree, int n, int cohort)
+        private unsafe void VisitAll()
+        {
+            fixed (Plane* first = planes)
+                for (int i = 0; i < trees.Length; i++)
+                    if (trees[i] != null) Visit(trees[i], 1, i, first);
+        }
+
+        private unsafe void Visit(Node[] tree, int n, int cohort, Plane* first)
         {
             ref var node = ref tree[n];
             if ((node.Mask & mask) == 0) return;
             DecoGpuStats.Visited++;
-            if (Outside(node, cohort, pose, planes)) return;
-            if (n >= capacity) { Test(node.Id, cohort); return; }
-            Visit(tree, n * 2, cohort);
-            Visit(tree, n * 2 + 1, cohort);
+            if (Outside(node, cohort, pose, first)) return;
+            if (n >= capacity) { Test(node.Id, cohort, first); return; }
+            Visit(tree, n * 2, cohort, first);
+            Visit(tree, n * 2 + 1, cohort, first);
         }
 
-        private bool Test(int id, int cohort)
+        private unsafe bool Test(int id, int cohort)
+        {
+            fixed (Plane* first = planes) return Test(id, cohort, first);
+        }
+
+        private unsafe bool Test(int id, int cohort, Plane* first)
         {
             ref var row = ref rows[id];
             DecoGpuStats.Tested++;
             Quad q = cohort == FixedRows ? row.Fixed : Evaluate(id);
-            if (!Intersects(q, planes)) return false;
+            if (!Intersects(q, first)) return false;
             bool moved = Store(ref quads[id], q) == Hit.Moved;
             if (index[id] == 0)
             {
@@ -848,16 +941,82 @@ internal static partial class DecoBatch
     {
         int partial = 0;
         float* f = (float*)planes;
-        for (int i = 0; i < 6; i++, f += 4)
+        if (f[0] == -f[4] && f[1] == -f[5] && f[2] == 0 && f[6] == 0 &&
+            f[8] == -f[12] && f[9] == -f[13] && f[10] == 0 && f[14] == 0 &&
+            f[16] == 0 && f[17] == 0 && f[20] == 0 && f[21] == 0 && f[18] == -f[22] &&
+            float.IsFinite(q.A.x + q.B.x + q.C.x + q.D.x + q.A.y + q.B.y + q.C.y + q.D.y + q.A.z + q.B.z + q.C.z + q.D.z))
         {
-            // The casts repeat the two roundings of Plane.GetDistanceToPoint.
-            float x = f[0], y = f[1], z = f[2], w = f[3];
-            int outside = ((float)((float)(x * q.A.x + y * q.A.y + z * q.A.z) + w) < -.001f ? 1 : 0) +
-                ((float)((float)(x * q.B.x + y * q.B.y + z * q.B.z) + w) < -.001f ? 1 : 0) +
-                ((float)((float)(x * q.C.x + y * q.C.y + z * q.C.z) + w) < -.001f ? 1 : 0) +
-                ((float)((float)(x * q.D.x + y * q.D.y + z * q.D.z) + w) < -.001f ? 1 : 0);
-            if (outside == 4) return false;
-            if (outside != 0) partial |= 1 << i;
+            float da, db, dc, dd;
+            if (f[0] == 1 && f[1] == 0) { da = q.A.x; db = q.B.x; dc = q.C.x; dd = q.D.x; }
+            else
+            {
+                float x = f[0], y = f[1];
+                da = (float)(x * q.A.x + y * q.A.y);
+                db = (float)(x * q.B.x + y * q.B.y);
+                dc = (float)(x * q.C.x + y * q.C.y);
+                dd = (float)(x * q.D.x + y * q.D.y);
+            }
+            float w0 = f[3], w1 = f[7];
+            int o0 = ((float)(da + w0) < -.001f ? 1 : 0) + ((float)(db + w0) < -.001f ? 1 : 0) +
+                ((float)(dc + w0) < -.001f ? 1 : 0) + ((float)(dd + w0) < -.001f ? 1 : 0);
+            if (o0 == 4) return false;
+            if (o0 != 0) partial |= 1;
+            int o1 = ((float)(-da + w1) < -.001f ? 1 : 0) + ((float)(-db + w1) < -.001f ? 1 : 0) +
+                ((float)(-dc + w1) < -.001f ? 1 : 0) + ((float)(-dd + w1) < -.001f ? 1 : 0);
+            if (o1 == 4) return false;
+            if (o1 != 0) partial |= 2;
+
+            if (f[8] == 0 && f[9] == 1) { da = q.A.y; db = q.B.y; dc = q.C.y; dd = q.D.y; }
+            else
+            {
+                float x = f[8], y = f[9];
+                da = (float)(x * q.A.x + y * q.A.y);
+                db = (float)(x * q.B.x + y * q.B.y);
+                dc = (float)(x * q.C.x + y * q.C.y);
+                dd = (float)(x * q.D.x + y * q.D.y);
+            }
+            float w2 = f[11], w3 = f[15];
+            int o2 = ((float)(da + w2) < -.001f ? 1 : 0) + ((float)(db + w2) < -.001f ? 1 : 0) +
+                ((float)(dc + w2) < -.001f ? 1 : 0) + ((float)(dd + w2) < -.001f ? 1 : 0);
+            if (o2 == 4) return false;
+            if (o2 != 0) partial |= 4;
+            int o3 = ((float)(-da + w3) < -.001f ? 1 : 0) + ((float)(-db + w3) < -.001f ? 1 : 0) +
+                ((float)(-dc + w3) < -.001f ? 1 : 0) + ((float)(-dd + w3) < -.001f ? 1 : 0);
+            if (o3 == 4) return false;
+            if (o3 != 0) partial |= 8;
+
+            float nz = f[18], w4 = f[19], w5 = f[23];
+            if (q.A.z == q.B.z && q.A.z == q.C.z && q.A.z == q.D.z)
+            {
+                float dz = (float)(nz * q.A.z);
+                if ((float)(dz + w4) < -.001f || (float)(-dz + w5) < -.001f) return false;
+            }
+            else
+            {
+                da = (float)(nz * q.A.z); db = (float)(nz * q.B.z); dc = (float)(nz * q.C.z); dd = (float)(nz * q.D.z);
+                int o4 = ((float)(da + w4) < -.001f ? 1 : 0) + ((float)(db + w4) < -.001f ? 1 : 0) +
+                    ((float)(dc + w4) < -.001f ? 1 : 0) + ((float)(dd + w4) < -.001f ? 1 : 0);
+                if (o4 == 4) return false;
+                if (o4 != 0) partial |= 16;
+                int o5 = ((float)(-da + w5) < -.001f ? 1 : 0) + ((float)(-db + w5) < -.001f ? 1 : 0) +
+                    ((float)(-dc + w5) < -.001f ? 1 : 0) + ((float)(-dd + w5) < -.001f ? 1 : 0);
+                if (o5 == 4) return false;
+                if (o5 != 0) partial |= 32;
+            }
+        }
+        else
+        {
+            for (int i = 0; i < 6; i++, f += 4)
+            {
+                // The casts repeat the two roundings of Plane.GetDistanceToPoint.
+                float x = f[0], y = f[1], z = f[2], w = f[3];
+                int outside = ((float)((float)(x * q.A.x + y * q.A.y + z * q.A.z) + w) < -.001f ? 1 : 0) +
+                    ((float)((float)(x * q.B.x + y * q.B.y + z * q.B.z) + w) < -.001f ? 1 : 0) +
+                    ((float)((float)(x * q.C.x + y * q.C.y + z * q.C.z) + w) < -.001f ? 1 : 0) +
+                    ((float)((float)(x * q.D.x + y * q.D.y + z * q.D.z) + w) < -.001f ? 1 : 0);
+                if (outside == 4) return false;
+                if (outside != 0) partial |= 1 << i;
+            }
         }
         if ((partial & (partial - 1)) == 0) return true;
         // Large rows straddle several planes and cover the middle of the view, which decides them without clipping.

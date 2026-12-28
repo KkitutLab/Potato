@@ -30,6 +30,7 @@ internal sealed partial class VirtualFixture
             FocusSize();
             Hooks45();
             MaskBoxes();
+            FastPaths45();
         }
         finally
         {
@@ -710,6 +711,212 @@ internal sealed partial class VirtualFixture
         }
         Query45(tree, n * 2, cohort, planes, seen);
         Query45(tree, n * 2 + 1, cohort, planes, seen);
+    }
+
+    private static void FastPaths45()
+    {
+        var r = new System.Random(145);
+        var image = Shape45(1.37f, .61f, null);
+
+        // 1. Identity parent Linear.Compile + Linear.Place parity (including rotation == 0 and -0f).
+        var idPose = new DecoBatch.Pose
+        {
+            Camera = New45<Camera>(1), Pixels = new Rect(0, 0, 1280, 720), Eye = new Vector2(12.5f, -7.25f),
+            Angle = 0, Ortho = 5, Zoom = 1, Aspect = 720f / 1280,
+            Parent = Matrix4x4.identity, Inverse = Matrix4x4.identity, ParentRotation = Quaternion.identity,
+            Affine = true, Identity = true
+        };
+        for (int i = 0; i < 400; i++)
+        {
+            var s = Row45(r, i);
+            s.Placement = DecPlacementType.Global;
+            s.ChildPosition = s.ChildRotation = s.ChildScale = false;
+            if (i % 4 == 0) { s.StartRotation = 0; s.Rotation = 0; s.LockRotation = false; }
+            if (i == 1) { s.Position = new Vector2(-0f, -0f); s.Offset = new Vector2(-0f, -0f); s.Parallax = Vector2.zero; }
+            if (i == 2) { s.Scale = new Vector2(float.PositiveInfinity, 1); s.StartRotation = s.Rotation = 0; s.LockRotation = false; }
+            var line = default(DecoBatch.Linear);
+            line.Compile(s, image, idPose);
+            var a = DecoBatch.Corners(s, image, idPose);
+            var b = line.Corners(s, image, idPose);
+            Check(Bits45(a.A, b.A) && Bits45(a.B, b.B) && Bits45(a.C, b.C) && Bits45(a.D, b.D), $"identity corners {i}");
+        }
+
+        // 2. Ortho 2D Intersects and Outside fast paths vs 6-plane reference.
+        foreach (float angle in new[] { 0f, 37f, 90f, 180f })
+        {
+            var pose = Pose45(new Vector2(3, -4), angle, 5);
+            var planes = Planes45(pose);
+            for (int i = 0; i < 500; i++)
+            {
+                var p = new Vector3(Next45(r, -25, 25), Next45(r, -25, 25), i % 10 == 0 ? Next45(r, -1200, 1200) : 5f);
+                var q = new DecoBatch.Quad
+                {
+                    A = p,
+                    B = p + new Vector3(Next45(r, -8, 8), Next45(r, -8, 8), i % 7 == 0 ? Next45(r, -50, 50) : 0),
+                    C = p + new Vector3(Next45(r, -8, 8), Next45(r, -8, 8), i % 7 == 0 ? Next45(r, -50, 50) : 0),
+                    D = p + new Vector3(Next45(r, -8, 8), Next45(r, -8, 8), i % 7 == 0 ? Next45(r, -50, 50) : 0)
+                };
+                if (i == 0) q.A.x = float.NaN;
+                if (i == 1) q.B.z = float.PositiveInfinity;
+                bool refOutside = false;
+                for (int pi = 0; pi < 6; pi++)
+                {
+                    var pl = planes[pi];
+                    int outCount = (pl.GetDistanceToPoint(q.A) < -.001f ? 1 : 0) + (pl.GetDistanceToPoint(q.B) < -.001f ? 1 : 0) +
+                        (pl.GetDistanceToPoint(q.C) < -.001f ? 1 : 0) + (pl.GetDistanceToPoint(q.D) < -.001f ? 1 : 0);
+                    if (outCount == 4) { refOutside = true; break; }
+                }
+                if (refOutside) Check(!DecoBatch.Intersects(q, planes), $"ortho intersects reject {angle}/{i}");
+
+                var node = new DecoBatch.Node
+                {
+                    Min = new Vector3(Next45(r, -25, 25), Next45(r, -25, 25), Next45(r, -1200, 1200)),
+                    Max = new Vector3(Next45(r, -25, 25), Next45(r, -25, 25), Next45(r, -1200, 1200)),
+                    Mask = 1
+                };
+                node.Max = Vector3.Max(node.Min, node.Max);
+                bool expectedOut = false;
+                for (int pi = 0; pi < 6; pi++)
+                {
+                    var pl = planes[pi];
+                    var n = pl.normal;
+                    if (n.x * (n.x < 0 ? node.Min.x : node.Max.x) + n.y * (n.y < 0 ? node.Min.y : node.Max.y) +
+                        n.z * (n.z < 0 ? node.Min.z : node.Max.z) + pl.distance < 0) { expectedOut = true; break; }
+                }
+                Check(DecoBatch.Outside(node, DecoBatch.FixedRows, pose, planes) == expectedOut, $"ortho outside {angle}/{i}");
+            }
+        }
+
+        // 3. DecoBatch.Pop, DecoPage.Bounds(zOnly) + MoveAll, and multi-slot FindOffset.
+        for (int b = 0; b < 32; b++)
+        {
+            uint m = 1u << b;
+            Check(DecoBatch.Pop(ref m) == b && m == 0, $"pop bit {b}");
+        }
+        var page = new DecoBatch.DecoPage(96, 1);
+        var tex = New45<Texture2D>();
+        for (int i = 0; i < 96; i++)
+        {
+            page.Compile(i, new DecoBatch.Run { Texture = tex, Smooth = true, Tile = Vector2.one }, false);
+            page.Set(i, true);
+            float z = (i - 48) * .5f;
+            page.Write(i, new Vector3(i, 0, z), new Vector3(i, 1, z), new Vector3(i + 1, 1, z), new Vector3(i + 1, 0, z), Color.white);
+        }
+        var bz = page.Bounds(true);
+        page.MoveAll();
+        var bf = page.Bounds(false);
+        Check(bz.center.z == bf.center.z && bz.size.z == bf.size.z, "planar zOnly bounds");
+        page.Write(0, new Vector3(-500, 0, 0), new Vector3(-500, 1, 0), new Vector3(-499, 1, 0), new Vector3(-499, 0, 0), Color.white);
+        var bz2 = page.Bounds(true);
+        page.MoveAll();
+        var bf2 = page.Bounds(false);
+        Check(bz2.center.z == bf2.center.z && bz2.size.z == bf2.size.z && bf2.min.x < -499, "planar to full bounds transition");
+        var slotStore = new DecoStore(3);
+        var slotMap = new Dictionary<int, HashSet<int>>();
+        for (int s = 0; s < 24; s++)
+        {
+            var set = new HashSet<int> { 2 };
+            if (s < 5) set.Add(1);
+            if (s == 0) set.Add(0);
+            slotMap[s * 3 - 20] = set;
+        }
+        AccessTools.Property(typeof(DecoStore), "Slots").SetValue(slotStore, slotMap);
+        DecoBatch.owner = slotStore;
+        DecoBatch.rows = new DecoBatch.Row[3];
+        for (int i = 0; i < 3; i++) DecoBatch.rows[i].Owned = true;
+        AccessTools.Method(typeof(DecoBatch), "CompileSlots").Invoke(null, new object[] { slotStore });
+        var findOffset = AccessTools.Method(typeof(DecoBatch), "FindOffset");
+        for (int s = 0; s < 24; s++)
+        {
+            int key = s * 3 - 20;
+            var got2 = ((int Page, int Offset))findOffset.Invoke(null, new object[] { 2, key });
+            Check(got2.Page == s, $"binary FindOffset {s}");
+            if (s < 5)
+            {
+                var got1 = ((int Page, int Offset))findOffset.Invoke(null, new object[] { 1, key });
+                Check(got1.Page == s, $"linear FindOffset {s}");
+            }
+        }
+        DecoBatch.Clear();
+
+        // 4. VirtualDecorationScheduler fast paths vs VirtualTween.Sample.
+        var schedType = typeof(VirtualDecorationScheduler);
+        var sched = (VirtualDecorationScheduler)FormatterServices.GetUninitializedObject(schedType);
+        void SetF(string k, object v) => AccessTools.Field(schedType, k).SetValue(sched, v);
+        int width = (int)AccessTools.Field(schedType, "Width").GetRawConstantValue();
+        int turn = (int)AccessTools.Field(schedType, "Turn").GetRawConstantValue();
+        int resize = (int)AccessTools.Field(schedType, "Resize").GetRawConstantValue();
+        int colorBit = (int)AccessTools.Field(schedType, "ColorBit").GetRawConstantValue();
+        int opBit = (int)AccessTools.Field(schedType, "OpacityBit").GetRawConstantValue();
+        int visBit = (int)AccessTools.Field(schedType, "Visibility").GetRawConstantValue();
+        int parallaxBit = 1 << 11;
+        int[] masks = { 3, 3, resize, resize, 3 | colorBit, 3 | colorBit, 3 | opBit, turn, turn | resize | colorBit | opBit, parallaxBit | visBit };
+        var vstore = new DecoStore(masks.Length);
+        var lanes = new VirtualTween[masks.Length * width];
+        var pend = new int[masks.Length];
+        var live = new int[masks.Length];
+        var joints = Array.CreateInstance(schedType.GetNestedType("Joint", BindingFlags.NonPublic), masks.Length);
+        for (int i = 0; i < masks.Length; i++)
+        {
+            live[i] = i;
+            pend[i] = masks[i];
+            for (int p = 0; p < width; p++)
+            {
+                if ((masks[i] & (1 << p)) == 0) continue;
+                bool instant = i == 4;
+                bool splitClock = i is 1 or 3 or 6 && (p == 1 || p == 8 || p == 10);
+                lanes[i * width + p] = new VirtualTween
+                {
+                    From = new Vector4(i * .5f, p * .2f, .3f, .8f),
+                    To = new Vector4(i * 1.5f + 2, p * .4f + .1f, .7f, .2f),
+                    Start = splitClock ? .2 : .1,
+                    Duration = instant ? 0f : splitClock ? .8f : .5f,
+                    Ease = p == 10 ? DG.Tweening.Ease.OutQuad : DG.Tweening.Ease.InOutSine
+                };
+            }
+        }
+        SetF("logical", vstore); SetF("count", masks.Length); SetF("live", live);
+        SetF("pending", pend); SetF("lanes", lanes); SetF("joints", joints);
+        foreach (double song in new[] { 0.0, 0.35, 0.7, 2.0 })
+        {
+            sched.Tick(song);
+            for (int i = 0; i < masks.Length; i++)
+            {
+                ref var row = ref vstore.At(i);
+                int m = masks[i];
+                if ((m & 1) != 0) Check(row.Position.x == lanes[i * width + 0].Sample(song, out _).x, $"sched X {song}/{i}");
+                if ((m & 2) != 0) Check(row.Position.y == lanes[i * width + 1].Sample(song, out _).x, $"sched Y {song}/{i}");
+                if ((m & (1 << 6)) != 0) Check(row.Rotation == lanes[i * width + 6].Sample(song, out _).x, $"sched Rot {song}/{i}");
+                if ((m & (1 << 7)) != 0) Check(row.Scale.x == lanes[i * width + 7].Sample(song, out _).x, $"sched SX {song}/{i}");
+                if ((m & (1 << 8)) != 0) Check(row.Scale.y == lanes[i * width + 8].Sample(song, out _).x, $"sched SY {song}/{i}");
+                if ((m & colorBit) != 0) Check(row.Color.Equals((Color)lanes[i * width + 9].Sample(song, out _)), $"sched Color {song}/{i}");
+                if ((m & opBit) != 0) Check(row.Opacity == lanes[i * width + 10].Sample(song, out _).x, $"sched Op {song}/{i}");
+                if ((m & parallaxBit) != 0) Check(row.Parallax.Equals((Vector2)lanes[i * width + 11].Sample(song, out _)), $"sched Par {song}/{i}");
+            }
+        }
+        for (int i = 0; i < masks.Length; i++) Check(pend[i] == 0, $"sched finished {i}");
+
+        // 5. FrustumCull precomputed planes parity.
+        var frustum = new FrustumCull();
+        float f = 1f / Mathf.Tan(30f * Mathf.Deg2Rad), aspect = 16f / 9f, zn = .5f, zf = 200f;
+        var proj = new Matrix4x4 { m00 = f / aspect, m11 = f, m22 = -(zf + zn) / (zf - zn), m23 = -2 * zf * zn / (zf - zn), m32 = -1 };
+        Matrix4x4 vp = proj * Matrix4x4.TRS(new Vector3(4, -3, -15), Quaternion.Euler(10, -8, 15), Vector3.one).inverse;
+        frustum.Set(in vp);
+        var refPlanes = new Vector4[6];
+        for (int i = 0; i < 3; i++) { refPlanes[2 * i] = vp.GetRow(3) + vp.GetRow(i); refPlanes[2 * i + 1] = vp.GetRow(3) - vp.GetRow(i); }
+        for (int i = 0; i < 300; i++)
+        {
+            var min = new Vector3(Next45(r, -40, 40), Next45(r, -40, 40), Next45(r, -50, 250));
+            var max = min + new Vector3(Next45(r, 0, 10), Next45(r, 0, 10), Next45(r, 0, 10));
+            bool expOut = false;
+            for (int p = 0; p < 6; p++)
+            {
+                var pl = refPlanes[p];
+                double d = (double)pl.x * (pl.x < 0 ? min.x : max.x) + (double)pl.y * (pl.y < 0 ? min.y : max.y) + (double)pl.z * (pl.z < 0 ? min.z : max.z) + pl.w;
+                if (d < -1e-5 * (1 + Math.Abs(pl.w))) { expOut = true; break; }
+            }
+            Check(frustum.Outside(in min, in max) == expOut, $"frustum outside {i}");
+        }
     }
 
     // A registry holding the given modules, without Unity or Harmony setup.

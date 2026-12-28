@@ -806,10 +806,14 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
 
     private static bool Box(in Bounds local, in Matrix4x4 m, out Vector3 c, out Vector3 r)
     {
-        c = m.MultiplyPoint3x4(local.center);
+        var lc = local.center;
+        c.x = m.m00 * lc.x + m.m01 * lc.y + m.m02 * lc.z + m.m03;
+        c.y = m.m10 * lc.x + m.m11 * lc.y + m.m12 * lc.z + m.m13;
+        c.z = m.m20 * lc.x + m.m21 * lc.y + m.m22 * lc.z + m.m23;
         var e = local.extents;
-        r = new Vector3(Abs(m.m00) * e.x + Abs(m.m01) * e.y,
-            Abs(m.m10) * e.x + Abs(m.m11) * e.y, Abs(m.m20) * e.x + Abs(m.m21) * e.y);
+        r.x = Abs(m.m00) * e.x + Abs(m.m01) * e.y;
+        r.y = Abs(m.m10) * e.x + Abs(m.m11) * e.y;
+        r.z = Abs(m.m20) * e.x + Abs(m.m21) * e.y;
         return float.IsFinite(c.x) && float.IsFinite(c.y) && float.IsFinite(c.z) && float.IsFinite(r.x + r.y + r.z);
     }
 
