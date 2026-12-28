@@ -108,35 +108,73 @@ internal sealed class TexturePrefetch
     {
         // Speculation is restricted to plain local names. A miss only costs a stock decode.
         // The first row that names a file gives its place.
-        var names = new System.Collections.Concurrent.ConcurrentDictionary<string, long>(StringComparer.Ordinal);
+        var names = new Dictionary<string, long>(StringComparer.Ordinal);
         // Tags of repeated decorations and of particles.
         var special = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>(StringComparer.Ordinal);
+        var tags = new ByteSet<bool>();
         void Add(string name, long place, Use use)
         {
-            names.AddOrUpdate(name, place, (_, old) => Math.Min(old, place));
-            uses.AddOrUpdate(name, use, (_, old) => old | use);
+            names[name] = names.TryGetValue(name, out long old) ? Math.Min(old, place) : place;
+            uses.AddOrUpdate(name, use, (_, before) => before | use);
         }
-        void Scan(long first, List<ActionRef> rows, byte[] field, Func<ActionRef, byte[], Use> use, LevelEventType only = LevelEventType.None) => System.Threading.Tasks.Parallel.For(0, (rows.Count + 1023) / 1024, part =>
+        // Charts name a few thousand files in more than a hundred thousand events. The player's allocator has one lock, so
+        // every thread collects its own files and reads the rows in place.
+        void Scan(long first, List<ActionRef> rows, byte[] field, RowUse use, LevelEventType only = LevelEventType.None) => System.Threading.Tasks.Parallel.For(0, (rows.Count + 1023) / 1024,
+            () => new ByteSet<Named>(), (part, _, found) =>
         {
             for (int i = part * 1024, last = Math.Min(rows.Count, i + 1024); i < last; i++)
             {
                 var row = rows[i];
                 if (row.Length > 8192 || row.Length == 0 || only != LevelEventType.None && row.TypeId != (int)only) continue;
-                var bytes = draft.Source(row);
-                string name = Text(bytes, field);
-                if (Local(name)) Add(name, first + i, use(row, bytes));
+                var bytes = new ReadOnlySpan<byte>(draft.Record(row, out int offset), offset, row.Length);
+                var text = Text(bytes, field);
+                if (text.IsEmpty) continue;
+                ref var file = ref found.At(text, out bool added);
+                if (added)
+                {
+                    string name = System.Text.Encoding.UTF8.GetString(text);
+                    file = new Named { Name = Local(name) ? name : null, Place = long.MaxValue };
+                }
+                if (file.Name == null) continue;
+                file.Place = Math.Min(file.Place, first + i);
+                file.Use |= use(row, bytes);
             }
+            return found;
+        }, found =>
+        {
+            lock (names)
+                foreach (ref var file in found.Values)
+                    if (file.Name != null) Add(file.Name, file.Place, file.Use);
         });
-        Use Decoration(ActionRef row, byte[] bytes)
+        Use Decoration(ActionRef row, ReadOnlySpan<byte> bytes)
         {
             if (row.TypeId == (int)LevelEventType.AddDecoration && Single(bytes)) return Use.Own;
             foreach (string tag in Tags(bytes)) special.TryAdd(tag, true);
             return Use.Other;
         }
-        Use Move(ActionRef row, byte[] bytes)
+        Use Move(ActionRef row, ReadOnlySpan<byte> bytes)
         {
-            if (!special.IsEmpty)
+            if (tags.Count == 0) return Use.Swap;
+            var text = Text(bytes, TagKey);
+            // Broken UTF-8 has several spellings, and an event without a tag has one that is not in the file.
+            bool plain = true, blank = true;
+            foreach (byte b in text)
+            {
+                plain &= b < 128;
+                blank &= b == (byte)' ';
+            }
+            if (!plain || blank)
+            {
                 foreach (string tag in Tags(bytes)) if (special.ContainsKey(tag)) return Use.Other;
+                return Use.Swap;
+            }
+            while (!text.IsEmpty)
+            {
+                int end = text.IndexOf((byte)' ');
+                if (end < 0) end = text.Length;
+                if (end != 0 && tags.Contains(text.Slice(0, end))) return Use.Other;
+                text = text.Slice(Math.Min(end + 1, text.Length));
+            }
             return Use.Swap;
         }
         if (draft.SettingsSource is { } settings && settings.AsSpan().IndexOf(BackgroundKey) is >= 0 and var key &&
@@ -150,46 +188,108 @@ internal sealed class TexturePrefetch
         Scan(0, draft.Decorations, ImageKey, Decoration);
         // Charts of version 8 and older keep them among the actions.
         Scan(0, draft.Actions, ImageKey, Decoration, LevelEventType.AddDecoration);
+        foreach (string tag in special.Keys) tags.At(System.Text.Encoding.UTF8.GetBytes(tag), out _);
         Scan(1L << 32, draft.Actions, ImageKey, Move, LevelEventType.MoveDecorations);
-        var ordered = names.ToArray();
+        var ordered = System.Linq.Enumerable.ToArray(names);
         Array.Sort(ordered, (a, b) => a.Value.CompareTo(b.Value));
         return Array.ConvertAll(ordered, pair => pair.Key);
     }
 
-    // The text of a field, or null.
-    private static string Text(byte[] bytes, byte[] field)
+    private delegate Use RowUse(ActionRef row, ReadOnlySpan<byte> bytes);
+    private struct Named { internal string Name; internal long Place; internal Use Use; }
+
+    // A table keyed by bytes that looks one up without making an array of it. Safe for many readers once filled.
+    private sealed class ByteSet<T>
     {
-        int p = bytes.AsSpan().IndexOf(field);
-        if (p < 0) return null;
-        p = Array.IndexOf(bytes, (byte)'"', p + field.Length);
-        if (p < 0) return null;
-        int end = Array.IndexOf(bytes, (byte)'"', ++p);
-        return end <= p || end - p > 255 ? null : System.Text.Encoding.UTF8.GetString(bytes, p, end - p);
+        private int[] buckets = new int[256], next = new int[128];
+        private byte[][] keys = new byte[128][];
+        private T[] values = new T[128];
+        internal int Count { get; private set; }
+        internal Span<T> Values => values.AsSpan(0, Count);
+
+        private static uint Hash(ReadOnlySpan<byte> key)
+        {
+            uint hash = 2166136261;
+            foreach (byte b in key) hash = (hash ^ b) * 16777619;
+            return hash ^ hash >> 15;
+        }
+
+        private int Find(ReadOnlySpan<byte> key, uint hash)
+        {
+            int i = buckets[hash & (uint)(buckets.Length - 1)] - 1;
+            while (i >= 0 && !key.SequenceEqual(keys[i])) i = next[i] - 1;
+            return i;
+        }
+
+        internal bool Contains(ReadOnlySpan<byte> key) => Find(key, Hash(key)) >= 0;
+
+        internal ref T At(ReadOnlySpan<byte> key, out bool added)
+        {
+            uint hash = Hash(key);
+            int i = Find(key, hash);
+            added = i < 0;
+            if (!added) return ref values[i];
+            if (Count == keys.Length)
+            {
+                int size = Count * 2;
+                Array.Resize(ref keys, size);
+                Array.Resize(ref values, size);
+                next = new int[size];
+                buckets = new int[size * 2];
+                for (int k = 0; k < Count; k++) Link(k, Hash(keys[k]));
+            }
+            keys[i = Count++] = key.ToArray();
+            Link(i, hash);
+            return ref values[i];
+        }
+
+        private void Link(int i, uint hash)
+        {
+            ref int bucket = ref buckets[hash & (uint)(buckets.Length - 1)];
+            next[i] = bucket;
+            bucket = i + 1;
+        }
+    }
+
+    // The text of a field, or nothing.
+    private static ReadOnlySpan<byte> Text(ReadOnlySpan<byte> bytes, byte[] field)
+    {
+        int p = bytes.IndexOf(field);
+        if (p < 0) return default;
+        bytes = bytes.Slice(p + field.Length);
+        p = bytes.IndexOf((byte)'"');
+        if (p < 0) return default;
+        bytes = bytes.Slice(p + 1);
+        int end = bytes.IndexOf((byte)'"');
+        return end is <= 0 or > 255 ? default : bytes.Slice(0, end);
     }
 
     // An event without a tag moves the decorations without one.
-    private static string[] Tags(byte[] bytes) =>
-        Text(bytes, TagKey)?.Split(' ', StringSplitOptions.RemoveEmptyEntries) is { Length: > 0 } tags ? tags : Untagged;
+    private static string[] Tags(ReadOnlySpan<byte> bytes) =>
+        System.Text.Encoding.UTF8.GetString(Text(bytes, TagKey)).Split(' ', StringSplitOptions.RemoveEmptyEntries) is { Length: > 0 } tags ? tags : Untagged;
 
     // Shows its image once. A field in any other spelling counts as repeated.
-    private static bool Single(byte[] bytes)
+    private static bool Single(ReadOnlySpan<byte> bytes)
     {
-        int p = bytes.AsSpan().IndexOf(TileKey);
+        int p = bytes.IndexOf(TileKey);
         if (p < 0) return true;
-        p += TileKey.Length;
-        return Next(':') && Next('[') && One() && Next(',') && One() && Next(']');
+        bytes = bytes.Slice(p + TileKey.Length);
+        return Next(ref bytes, ':') && Next(ref bytes, '[') && One(ref bytes) && Next(ref bytes, ',') && One(ref bytes) && Next(ref bytes, ']');
 
-        bool Next(char c)
+        static bool Next(ref ReadOnlySpan<byte> rest, char c)
         {
-            while (p < bytes.Length && bytes[p] is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n') p++;
-            return p < bytes.Length && bytes[p++] == c;
+            while (!rest.IsEmpty && rest[0] is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n') rest = rest.Slice(1);
+            bool same = !rest.IsEmpty && rest[0] == c;
+            if (same) rest = rest.Slice(1);
+            return same;
         }
 
         // 1 or 1.0. After any other number the next mark is missing.
-        bool One()
+        static bool One(ref ReadOnlySpan<byte> rest)
         {
-            if (!Next('1')) return false;
-            if (p < bytes.Length && bytes[p] == '.') do p++; while (p < bytes.Length && bytes[p] == '0');
+            if (!Next(ref rest, '1')) return false;
+            if (rest.IsEmpty || rest[0] != '.') return true;
+            do rest = rest.Slice(1); while (!rest.IsEmpty && rest[0] == '0');
             return true;
         }
     }
@@ -436,6 +536,7 @@ internal sealed class TexturePrefetch
         sized.Sort((a, b) => b.Size.CompareTo(a.Size));
         long total = reserved + held;
         foreach (var image in sized) total += image.Size;
+        var kept = new List<TextureCache.Entry>();
         foreach (var image in sized)
         {
             // A later pass must not judge an image by the size of the form it has now.
@@ -449,8 +550,9 @@ internal sealed class TexturePrefetch
             image.Format = image.Cached.Format;
             // The entry of a padded image has the sides of the texture.
             if (!image.Padded) (image.Width, image.Height) = (image.Cached.Width, image.Cached.Height);
-            TextureCache.Keep(image.Cached);
+            kept.Add(image.Cached);
         }
+        TextureCache.Keep(kept);
         for (int i = sized.Count - 1; i >= 0; i--)
         {
             var image = sized[i];

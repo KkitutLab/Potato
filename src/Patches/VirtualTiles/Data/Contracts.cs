@@ -254,7 +254,8 @@ internal sealed class ChartDraft : IDisposable
         return copy;
     }
 
-    private byte[] Record(ActionRef row, out int offset)
+    // The slab that holds the row, or a copy of a row that spans two.
+    internal byte[] Record(ActionRef row, out int offset)
     {
         int index = (int)(row.Offset / Page);
         offset = (int)(row.Offset % Page);

@@ -74,7 +74,19 @@ internal static unsafe class TextureCache
     {
         if (entry.File == null) return;
         Use(entry.File, Load);
-        // The write time orders entries for removal.
+        Touch(entry);
+    }
+
+    // The same for many entries. Each write time takes as long as a file takes to open, and nothing in this load reads them.
+    internal static void Keep(List<Entry> entries)
+    {
+        foreach (var entry in entries) if (entry.File != null) Use(entry.File, Load);
+        if (entries.Count != 0) System.Threading.Tasks.Task.Run(() => { foreach (var entry in entries) if (entry.File != null) Touch(entry); });
+    }
+
+    // The write time orders entries for removal.
+    private static void Touch(Entry entry)
+    {
         try { File.SetLastWriteTimeUtc(entry.File, DateTime.UtcNow); }
         catch (Exception) { }
     }
