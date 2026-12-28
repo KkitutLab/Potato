@@ -860,8 +860,8 @@ internal sealed class TexturePrefetch
             const int strip = 16;
             if (parallel && rows >= 32)
                 System.Threading.Tasks.Parallel.For(0, (rows + strip - 1) / strip, c =>
-                    BlockCodec.Encode(src, wide, step, dst, c * strip, Math.Min(rows, (c + 1) * strip)));
-            else BlockCodec.Encode(src, wide, step, dst, 0, rows);
+                    NativeCodec.Encode(src, wide, step, dst, c * strip, Math.Min(rows, (c + 1) * strip)));
+            else NativeCodec.Encode(src, wide, step, dst, 0, rows);
         }
         finally { if (aligned != IntPtr.Zero) Marshal.FreeHGlobal(aligned); }
     }
@@ -1093,7 +1093,7 @@ internal sealed class TexturePrefetch
             if (Libraries && turbo)
                 try { return Turbo(data); }
                 catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException) { turbo = false; }
-            return JpegDecoder.Decode(data, Count, Pixels, Width, Height);
+            return NativeCodec.Jpeg(data, Count, Width, Height, Pixels) || JpegDecoder.Decode(data, Count, Pixels, Width, Height);
         }
 
         private unsafe bool Turbo(byte* data)
@@ -1147,6 +1147,9 @@ internal sealed class TexturePrefetch
             if (!Packed) return Decode(ref buffer);
             int sw = DecodeWidth, sh = DecodeHeight, step = PixelSize(Source);
             var plain = new Image { Path = Path, Length = Length, Width = sw, Height = sh, Profile = Profile, Format = Source };
+            // Straight from the file to blocks, unless the image is resized or its opposite edges meet.
+            if (NativeCodec.Available && !Photo && !Deep && !Resized && !(Padded && Repeats) && !(Alpha && step == 3) &&
+                plain.Decode(ref buffer, this)) return true;
             // Extra texels are added in place.
             plain.Pixels = Marshal.AllocHGlobal((IntPtr)((long)Math.Max(sw, Wide) * Math.Max(sh, High) * step));
             try
@@ -1158,7 +1161,8 @@ internal sealed class TexturePrefetch
             finally { Marshal.FreeHGlobal(plain.Pixels); }
         }
 
-        internal unsafe bool Decode(ref byte[] buffer)
+        // packed: the image that gets blocks of this one instead of pixels here. Only the native decoder does that.
+        internal unsafe bool Decode(ref byte[] buffer, Image packed = null)
         {
             // Rows are written with 3 or 4 bytes per pixel. Any other format has too little room for them.
             if (Format is not (TextureFormat.RGB24 or TextureFormat.RGBA32)) return false;
@@ -1180,6 +1184,13 @@ internal sealed class TexturePrefetch
                 if (Photo)
                     fixed (byte* data = Bytes) return Jpeg(data);
                 if (!Standard()) return false;
+                if (!Deep)
+                    fixed (byte* data = Bytes)
+                    {
+                        var (target, step, wide, high) = packed == null ? (Pixels, PixelSize(Format), 0, 0) : (packed.Pixels, 0, packed.Wide, packed.High);
+                        if (NativeCodec.Png(data, Count, Width, Height, data[25], step, target, wide, high)) return true;
+                    }
+                if (packed != null) return false;
                 // libpng converts colors for these. The player does not.
                 if (Libraries && (Profile & (48 | 64)) == 0)
                     try { return Png16(); }

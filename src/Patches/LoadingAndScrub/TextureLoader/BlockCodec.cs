@@ -128,7 +128,7 @@ internal static unsafe class BlockCodec
         return pairs;
     }
 
-    private static int Wide(int value, int bits) => value << 8 - bits | value >> 2 * bits - 8;
+    internal static int Wide(int value, int bits) => value << 8 - bits | value >> 2 * bits - 8;
 
     // The sides are multiples of 4. step is the pixel size, 3 or 4. Rows [first, last) of blocks.
     internal static void Encode(IntPtr pixels, int width, int step, IntPtr blocks, int first, int last)
@@ -172,7 +172,7 @@ internal static unsafe class BlockCodec
         }
     }
 
-    private static ulong Solid(uint color)
+    internal static ulong Solid(uint color)
     {
         int r = five[(byte)color], g = six[(byte)(color >> 8)], b = five[(byte)(color >> 16)];
         uint first = (uint)(r >> 8 << 11 | g >> 8 << 5 | b >> 8), second = (uint)((r & 255) << 11 | (g & 255) << 5 | b & 255);
@@ -200,7 +200,7 @@ internal static unsafe class BlockCodec
         return bits;
     }
 
-    private static ulong Color(byte* p)
+    internal static ulong Color(byte* p)
     {
         int r = 0, g = 0, b = 0, r0 = 255, g0 = 255, b0 = 255, r1 = 0, g1 = 0, b1 = 0, count = 0;
         byte* end = p + 64;
@@ -296,7 +296,7 @@ internal static unsafe class BlockCodec
         return first | second << 16 | steps << 32;
     }
 
-    private static uint Short(float r, float g, float b) =>
+    internal static uint Short(float r, float g, float b) =>
         (uint)(Part(r, 31) << 11 | Part(g, 63) << 5 | Part(b, 31));
 
     private static int Part(float value, int top) => value <= 0 ? 0 : value >= 255 ? top : (int)(value * top / 255 + .5f);

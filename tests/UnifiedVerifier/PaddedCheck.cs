@@ -36,7 +36,7 @@ internal sealed partial class VirtualFixture
         Directory.CreateDirectory(dir);
         bool libraries = TexturePrefetch.Libraries;
         TexturePrefetch.Libraries = false;
-        try { PaddedFiles(dir); }
+        try { PaddedFiles(dir); NativeCodecCheck(dir); }
         finally { TexturePrefetch.Libraries = libraries; Directory.Delete(dir, true); }
         Console.WriteLine("Padded images PASS");
     }

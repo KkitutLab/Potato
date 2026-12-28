@@ -30,6 +30,7 @@ public static class Main
         mod = entry;
         try
         {
+            NativeCodec.Folder = entry.Path;
             Context = new PotatoContext(entry, UnityModManager.ModSettings.Load<PotatoSettings>(entry));
             PotatoHitsoundPremixer.PremixerEnabled = Settings.UseHitsoundPremixer;
             PotatoHitsoundPremixer.PlayEveryEnabled = Settings.PlayEveryHitsound;
