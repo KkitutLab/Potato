@@ -98,6 +98,7 @@ internal sealed partial class EditorSession : IEditorSession, IDisposable
         try
         {
             FinishWrite();
+            FinishBackup();
             if (extracting != null && !extracting.IsCompleted)
                 try { extracting.GetAwaiter().GetResult(); } catch (Exception ex) { Main.Warn(ex.Message); }
             if (extracted != null) DeleteTemp(extracted);
@@ -205,7 +206,8 @@ internal sealed partial class EditorSession : IEditorSession, IDisposable
             Runtime.Rebind();
             Configure();
             pool.RefreshAll();
-            if ((change.Mask & Dirty.Assets) != 0) game.ReloadAssets(true, false);
+            // This reads the song, sounds, video and images again. Stock does so only for a changed file.
+            if ((change.Mask & Dirty.Assets) != 0 && change.Files) game.ReloadAssets(true, false);
             if ((change.Mask & Dirty.Decorations) != 0 || change.NewCount != change.OldCount) Editor.UpdateDecorationObjects();
             else if (Stage == EditorStage.Returning || (change.Mask & (Dirty.Position | Dirty.Path)) != 0)
                 game.decManager.FinishUpdateDecorations();

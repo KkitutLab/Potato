@@ -406,6 +406,10 @@ internal sealed partial class EditorSession
             try { yield return Document.Project(true, clock, lifetime.Token, _ => { }, ex => error = ex); }
             finally { projecting = false; }
         }
+        // The reload below would cancel a song that is still loading and keep the clip of the last chart, which can have
+        // the same file name. The limit is for a load that never ends.
+        float limit = Time.realtimeSinceStartup + 10f;
+        while (!retry && LoadingAssets && Stage == EditorStage.StartingPlay && Time.realtimeSinceStartup < limit) yield return null;
         if (Stage != EditorStage.StartingPlay) yield break;
         if (error != null) throw error;
         CheckSupport();

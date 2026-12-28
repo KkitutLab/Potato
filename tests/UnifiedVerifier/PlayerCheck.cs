@@ -296,7 +296,7 @@ public static partial class PlayerCheck
         session.Submit(edit);
         IEnumerator Ready()
         {
-            while (session.Stage is EditorStage.Rebuilding or EditorStage.Returning or EditorStage.Saving) yield return null;
+            while (session.Stage is EditorStage.Rebuilding or EditorStage.Returning or EditorStage.Saving || session.BackingUp) yield return null;
             Check(session.Stage == EditorStage.Editing, session.Stage.ToString());
         }
         yield return Ready();
@@ -512,7 +512,7 @@ public static partial class PlayerCheck
         var view = session.View;
         IEnumerator Ready()
         {
-            while (session.Stage is EditorStage.Rebuilding or EditorStage.Saving) yield return null;
+            while (session.Stage is EditorStage.Rebuilding or EditorStage.Saving || session.BackingUp) yield return null;
             Check(session.Stage == EditorStage.Editing, "audit stage " + session.Stage);
         }
         view.Select(1, false, false);

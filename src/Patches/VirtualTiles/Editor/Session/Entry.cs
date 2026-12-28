@@ -252,10 +252,12 @@ internal sealed partial class EditorSession
         bool migrate = LevelData.shouldTryMigrate;
         try
         {
+            while (old != null && old.BackingUp) yield return null;
             bool untitled = create && path == null;
             if (!untitled && Archive(path))
             {
-                var extract = candidate.extracting = Task.Run(() => Extract(path, out candidate.extracted, token), token);
+                bool downloaded = download != null;
+                var extract = candidate.extracting = Task.Run(() => Extract(path, downloaded, out candidate.extracted, token), token);
                 while (!extract.IsCompleted) yield return null;
                 path = extract.GetAwaiter().GetResult();
                 candidate.extracting = null;
@@ -452,6 +454,7 @@ internal sealed partial class EditorSession
                 Runtime.Borrow(this, pool);
                 Configure();
                 View = new EditorView(this);
+                if (old?.View is EditorView last) ((EditorView)View).Inherit(last);
                 var first = Single(0);
                 View.Publish(new EditImpact { Revision = Document.Revision, End = Document.Count,
                     NewCount = Document.Count, Mask = Dirty.Path | Dirty.Bounds }, first);
