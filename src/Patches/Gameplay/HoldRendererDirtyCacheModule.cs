@@ -12,8 +12,6 @@ namespace Potato;
 public sealed class HoldRendererDirtyCacheModule : IPotatoModule
 {
     public string Id => nameof(HoldRendererDirtyCacheModule);
-    public string DisplayName => "Hold renderer cache";
-    public string Category => "Gameplay & VFX";
     public bool IsEnabled(PotatoSettings settings) => settings.HoldRendererDirtyCache;
 
     private static readonly AccessTools.FieldRef<scrHoldRenderer, scrFloor> Head =
@@ -213,10 +211,7 @@ public sealed class HoldRendererDirtyCacheModule : IPotatoModule
             SameBits(s.startScale, start.radiusScale) && SameBits(s.endScale, tail.radiusScale) &&
             BitConverter.DoubleToInt64Bits(s.angle) == BitConverter.DoubleToInt64Bits(start.exitangle) &&
             SameBits(s.extension, extension))
-        {
-            ++PotatoStats.HoldUploadsSkipped;
             return false;
-        }
         bool valid = s.geometry;
         s.geometry = false;
         var offset = size * tail.radiusScale * new Vector3(Mathf.Sin((float)start.exitangle), Mathf.Cos((float)start.exitangle), 0f);

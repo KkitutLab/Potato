@@ -14,8 +14,6 @@ namespace Potato;
 public sealed class DecorationRuntimeFastPathModule : IPotatoModule
 {
     public string Id => nameof(PotatoSettings.DecorationRuntimeFastPath);
-    public string DisplayName => "Decoration, particle and background updates";
-    public string Category => "Rendering & Decos";
     public bool IsEnabled(PotatoSettings settings) => settings.DecorationRuntimeFastPath;
     private static bool Gameplay => ADOBase.isScnGame && !ADOBase.isLevelEditor;
     private static readonly AccessTools.FieldRef<scrVisualDecoration, bool> meshEnabled =
@@ -315,7 +313,6 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
         if (!CanReuse()) return new TextGenerator();
         if (generator == null) return generator = new TextGenerator();
         generator.Invalidate();
-        PotatoStats.TextReuses++;
         return generator;
     }
 
@@ -481,7 +478,6 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
             if (live != null) return live.MoveNext();
             if (union == null)
             {
-                PotatoStats.MoveLookups++;
                 tags = Query.Tags.GetEnumerator();
                 union = TagUnion.Find(Query);
             }

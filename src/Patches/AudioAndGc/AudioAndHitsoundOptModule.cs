@@ -26,8 +26,6 @@ public static class ReverseHoldScheduleHelper
 public sealed class AudioAndHitsoundOptModule : IPotatoModule
 {
     public string Id => nameof(PotatoSettings.AudioAndHitsoundOpt);
-    public string DisplayName => "Audio and hitsounds";
-    public string Category => "Audio & GC";
     public bool IsEnabled(PotatoSettings settings) => settings.AudioAndHitsoundOpt;
     private static bool Gameplay => ADOBase.isScnGame && !ADOBase.isLevelEditor;
     private static readonly Dictionary<scrFloor, ffxSetHoldsound> holds = new();
@@ -119,7 +117,6 @@ public sealed class AudioAndHitsoundOptModule : IPotatoModule
     {
         if (!buffers.TryGetValue(stream, out var buffer)) buffer = buffers.GetOrCreateValue(stream);
         if (buffer.Bytes == null || buffer.Bytes.Length < length) buffer.Bytes = new byte[length];
-        else Interlocked.Increment(ref PotatoStats.AudioCallbackAllocsAvoided);
         return buffer.Bytes;
     }
 
@@ -157,8 +154,7 @@ public sealed class AudioAndHitsoundOptModule : IPotatoModule
         if (!Main.Settings.PreloadBuiltInSounds || prepared == LevelLifecycle.LoadNumber ||
             !LevelLifecycle.CustomLoad(floors, levelData) || !GCS.d_hitsounds || !ADOBase.conductor.isGameWorld) return;
         prepared = LevelLifecycle.LoadNumber;
-        PotatoStats.GuardAttempts++;
-        if (!CanPreload()) { PotatoStats.GuardFallbacks++; return; }
+        if (!CanPreload()) return;
         long start = System.Diagnostics.Stopwatch.GetTimestamp();
         int misses = 0;
         try
@@ -178,9 +174,8 @@ public sealed class AudioAndHitsoundOptModule : IPotatoModule
         catch (Exception e) { Main.Warn($"Built-in clip preparation stopped: {e.Message}"); }
         finally
         {
-            PotatoStats.ColdSounds += misses;
-            PotatoStats.SoundPrepMs = (System.Diagnostics.Stopwatch.GetTimestamp() - start) * 1000d / System.Diagnostics.Stopwatch.Frequency;
-            Main.Log($"Built-in clips: {misses} cold misses; preparation {PotatoStats.SoundPrepMs:F2} ms");
+            double ms = (System.Diagnostics.Stopwatch.GetTimestamp() - start) * 1000d / System.Diagnostics.Stopwatch.Frequency;
+            Main.Log($"Built-in clips: {misses} cold misses; preparation {ms:F2} ms");
         }
     }
 

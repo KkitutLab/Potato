@@ -159,7 +159,7 @@ static partial class Program
             var list = new List<ffxPlusBase>(effects);
             return () =>
             {
-                if (fast) VfxScrubCompactor.CompactSurvivors(list, victims);
+                if (fast) Check(VfxScrubCompactor.TryCompact(list, victims, null), "compaction rejected");
                 else foreach (var fx in victims) list.Remove(fx);
                 return list;
             };

@@ -11,8 +11,6 @@ namespace Potato;
 public sealed class FilterGpuPassModule : IPotatoModule
 {
     public string Id => nameof(PotatoSettings.FilterPropertyIds);
-    public string DisplayName => "Filter IDs, temporary lifetimes and resolution";
-    public string Category => "Rendering & Decos";
     public bool IsEnabled(PotatoSettings s) => s.FilterPropertyIds || s.ExtraFilterLifetimeFix ||
         (s.FilterReflectionAndBlitFix && NormalizeScale(s.FilterResolutionScale) < 1f);
 

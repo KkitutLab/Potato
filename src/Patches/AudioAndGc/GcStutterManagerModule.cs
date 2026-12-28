@@ -11,8 +11,6 @@ namespace Potato;
 public sealed class GcStutterManagerModule : IPotatoModule
 {
     public string Id => nameof(PotatoSettings.GcAndResourceSweepOpt);
-    public string DisplayName => "Loading sweeps and GC watchdog";
-    public string Category => "Audio & GC";
     public bool IsEnabled(PotatoSettings settings) => settings.GcAndResourceSweepOpt;
 
     private static AsyncOperation pending;
@@ -143,7 +141,7 @@ public sealed class GcStutterManagerModule : IPotatoModule
             var settings = Main.Settings;
             if (!settings.GcAndResourceSweepOpt) { Restore(); return; }
             if (!manual && !settings.ExperimentalDeferGcInPlay && !(loading && settings.EnableGcLoadingSlice)) return;
-            if (conflict) { Restore(); PotatoStats.GcVetoes++; return; }
+            if (conflict) { Restore(); return; }
             var controller = ADOBase.controller;
             var conductor = ADOBase.conductor;
             if (!controller || !conductor || controller.paused || AudioListener.pause)
@@ -176,7 +174,7 @@ public sealed class GcStutterManagerModule : IPotatoModule
             if (attemptedGeneration == LevelLifecycle.LevelGeneration) return;
             attemptedGeneration = LevelLifecycle.LevelGeneration;
             CheckOwners();
-            if (conflict) { PotatoStats.GcVetoes++; return; }
+            if (conflict) return;
             if (GarbageCollector.GCMode != GarbageCollector.Mode.Enabled) return;
             baseline = GC.GetTotalMemory(false);
             started = Time.realtimeSinceStartupAsDouble;

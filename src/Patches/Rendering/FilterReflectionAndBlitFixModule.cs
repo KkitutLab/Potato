@@ -31,7 +31,7 @@ public static class CompiledFilterFieldCache
     public static Type Resolve(string name)
     {
         if (name == null) return Type.GetType(name + ", Assembly-CSharp-firstpass");
-        if (types.TryGetValue(name, out var type)) { PotatoStats.FilterHits++; return type; }
+        if (types.TryGetValue(name, out var type)) return type;
         type = Type.GetType(name + ", Assembly-CSharp-firstpass");
         if (type != null) types.Add(name, type);
         return type;
@@ -99,8 +99,6 @@ public static class CompiledFilterFieldCache
 public sealed class FilterReflectionAndBlitFixModule : IPotatoModule
 {
     public string Id => nameof(PotatoSettings.FilterReflectionAndBlitFix);
-    public string DisplayName => "Filter bindings and temporary textures";
-    public string Category => "Rendering & Decos";
     public bool IsEnabled(PotatoSettings settings) => settings.FilterReflectionAndBlitFix;
     public void OnResetCaches() { }
     private static int checkedGeneration = -1;

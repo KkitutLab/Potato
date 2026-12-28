@@ -13,8 +13,6 @@ namespace Potato;
 internal sealed class FilterRenderOptModule : IPotatoModule
 {
     public string Id => nameof(FilterRenderOptModule);
-    public string DisplayName => "Filter uniform uploads and scratch textures";
-    public string Category => "Rendering & Decos";
     public bool IsEnabled(PotatoSettings s) => s.FilterPropertyIds;
 
     // Single-pass effects with a private material, one setter per property and destruction on disable.

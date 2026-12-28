@@ -152,24 +152,11 @@ internal sealed partial class DecoStore
 
     private void Bind()
     {
-        CheckOrder();
         CreateMasks();
         CreateObjects();
         OrderNatives();
         DecoBatch.Bind(this);
         Camera.onPreCull += Draw;
-    }
-
-    [System.Diagnostics.Conditional("DEBUG")]
-    private void CheckOrder()
-    {
-        if (manager is null) return; // OFF snapshots have no native list.
-        var all = manager.allDecorations;
-        int index = 0;
-        for (int id = 0; id < Count; id++)
-            if (states[id].Native is { } native && (index >= all.Count || !ReferenceEquals(native, all[index++])))
-                throw new InvalidOperationException($"Decoration order changed at ID {id}");
-        if (index != all.Count) throw new InvalidOperationException("Unexpected native decoration count");
     }
 
     private static void Draw(Camera camera)

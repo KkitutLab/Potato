@@ -9,18 +9,8 @@ namespace Potato;
 
 public static class VfxScrubCompactor
 {
-    // Return the number removed. Unordered or repeated victims use List.Remove semantics.
-    public static int CompactSurvivors<T>(List<T> list, List<T> toRemove)
+    internal static bool TryCompact<T>(List<T> list, List<T> victims, Predicate<T> valid)
     {
-        int before = list.Count;
-        if (!TryCompact(list, toRemove, null, out _))
-            foreach (var item in toRemove) list.Remove(item);
-        return before - list.Count;
-    }
-
-    internal static bool TryCompact<T>(List<T> list, List<T> victims, Predicate<T> valid, out long shifts)
-    {
-        shifts = 0;
         if (victims.Count == 0) return true;
         if (ReferenceEquals(list, victims) || victims.Count > list.Count) return false;
         using var seen = ScratchHashSet<T>.Rent();
@@ -31,10 +21,7 @@ public static class VfxScrubCompactor
             T value = list[i];
             if (valid != null && !valid(value) || !seen.Value.Add(value)) return false;
             if (next < victims.Count && comparer.Equals(value, victims[next]))
-            {
-                shifts += list.Count - 1 - i;
                 next++;
-            }
         }
         if (next != victims.Count) return false;
         int write = 0;
@@ -57,8 +44,6 @@ public static class VfxScrubCompactor
 public sealed class VfxScrubCompactionModule : IPotatoModule
 {
     public string Id => nameof(PotatoSettings.VfxScrubCompaction);
-    public string DisplayName => "VFX scrub compaction";
-    public string Category => "Loading & Scrub";
     public bool IsEnabled(PotatoSettings settings) => settings.VfxScrubCompaction;
 
     [ThreadStatic] private static List<scrFloor> validated;
@@ -103,9 +88,7 @@ public sealed class VfxScrubCompactionModule : IPotatoModule
 
     private static bool TryRemove(scrVfxPlus vfx, List<ffxPlusBase> initial, List<ffxPlusBase> victims)
     {
-        if (initial != vfx.effects || !VfxScrubCompactor.TryCompact(initial, victims, static fx => fx != null, out long shifts)) return false;
-        PotatoStats.VfxShiftsAvoided += shifts;
-        return true;
+        return initial == vfx.effects && VfxScrubCompactor.TryCompact(initial, victims, static fx => fx != null);
     }
 
     private static bool StockGetter(ffxPlusBase fx) => fx.GetType().Assembly == typeof(ffxPlusBase).Assembly;

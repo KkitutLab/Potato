@@ -74,7 +74,6 @@ static partial class Program
         AccessTools.Method(typeof(PatchRegistry), "RegisterAllModules").Invoke(registry, null);
         Require(settings.VirtualTileMode == VirtualTileMode.On && registry.Modules[20] is VirtualTileModule &&
             registry.Modules.Count == 21 && registry.Modules.Select(m => m.GetType()).Distinct().Count() == 21 &&
-            registry.Modules.Single(m => m is ClsAndScalingOptModule).Category == "Loading & Scrub" &&
             registry.Modules.All(m => m.IsEnabled(settings)), "Expected 21 enabled modules");
         if (args.Contains("quartz"))
         {

@@ -10,8 +10,6 @@ namespace Potato;
 public sealed class RenderCullingModule : IPotatoModule
 {
     public string Id => nameof(PotatoSettings.RenderCulling);
-    public string DisplayName => "Conservative render culling";
-    public string Category => "Rendering & Decos";
     public bool IsEnabled(PotatoSettings settings) => settings.RenderCulling;
 
     public void Apply(Harmony harmony, PotatoContext ctx)

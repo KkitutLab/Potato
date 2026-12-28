@@ -38,8 +38,6 @@ public static class MaskTagBulkTracker
 public sealed class DecorationBuildQuadFixModule : IPotatoModule
 {
     public string Id => nameof(PotatoSettings.DecorationBuildQuadFix);
-    public string DisplayName => "Decoration build comparisons";
-    public string Category => "Loading & Scrub";
     public bool IsEnabled(PotatoSettings settings) => settings.DecorationBuildQuadFix;
 
     private static readonly AccessTools.FieldRef<List<scrDecoration>, int> GroupVersion =
@@ -137,7 +135,6 @@ public sealed class DecorationBuildQuadFixModule : IPotatoModule
         bool present = !index.members.Add(item);
         // The sole writer immediately appends on a miss. Re-seed if that append didn't happen.
         textures[group] = (index.members, present ? version : unchecked(version + 1));
-        if (!present) PotatoStats.DecoSetupComparisonsAvoided += group.Count;
         return present;
     }
 
@@ -180,7 +177,6 @@ public sealed class DecorationBuildQuadFixModule : IPotatoModule
         {
             if (!manager.taggedDecorations.TryGetValue(tag, out var group)) { cursors.Remove(tag); continue; }
             int first = MaskTagBulkTracker.Advance(cursors, tag, group, GroupVersion(group));
-            PotatoStats.DecoSetupComparisonsAvoided += first;
             for (int i = first; i < group.Count; i++)
                 if (group[i] is scrVisualDecoration visual) yield return visual;
         }

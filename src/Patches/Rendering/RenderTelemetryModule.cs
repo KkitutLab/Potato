@@ -7,8 +7,6 @@ namespace Potato;
 public sealed class RenderTelemetryModule : IPotatoModule
 {
     public string Id => nameof(PotatoSettings.RenderTelemetry);
-    public string DisplayName => "Render telemetry";
-    public string Category => "Rendering & Decos";
     public bool IsEnabled(PotatoSettings s) => s.EnableTelemetry && s.RenderTelemetry;
 
     private static ProfilerRecorder draws, batches, passes, triangles, gpu, cpu;

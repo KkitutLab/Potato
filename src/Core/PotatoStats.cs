@@ -7,18 +7,8 @@ namespace Potato;
 
 public static class PotatoStats
 {
-    public static long VfxShiftsAvoided;
-    public static long VolumeSeqsAvoided;
-    public static long HoldUploadsSkipped;
-    public static long TweenScansAvoided;
-    public static long DecoSetupComparisonsAvoided;
-    public static long JsonFastParses;
-    public static long AudioCallbackAllocsAvoided;
-    public static long FilterHits, EnumHits, PooledKeys, BrokenSprites, IdleListeners, MoveLookups;
-    public static long TextReuses, ColdSounds, EditorsReleased, BulkPicks, WarmMeshes, GcVetoes;
-    public static long GuardFallbacks, GuardAttempts;
-    public static double SoundPrepMs;
-    public static float MedianMs { get; private set; }
+    // Read by the tests.
+    public static long JsonFastParses, EnumHits, IdleListeners;
 
     private static readonly float[] frames = new float[512];
     private static readonly float[] sorted = new float[frames.Length];
@@ -30,7 +20,6 @@ public static class PotatoStats
     {
         ResetTiles();
         next = Count = 0;
-        MedianMs = 0;
         for (int i = 0; i < gcStart.Length; i++)
             gcStart[i] = GC.CollectionCount(i);
     }
@@ -99,7 +88,6 @@ public static class PotatoStats
         double sum = 0;
         for (int i = 0; i < Count; i++) sum += sorted[i];
         average = (float)(sum / Count);
-        MedianMs = sorted[(Count - 1) / 2];
         p95 = sorted[(Count * 95 - 1) / 100];
         p99 = sorted[(Count * 99 - 1) / 100];
         max = sorted[Count - 1];

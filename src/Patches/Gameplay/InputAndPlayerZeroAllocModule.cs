@@ -130,8 +130,6 @@ public static class DownKeysExpiryHelper
 public sealed class InputAndPlayerZeroAllocModule : IPotatoModule
 {
     public string Id => nameof(InputAndPlayerZeroAllocModule);
-    public string DisplayName => "Input and player allocations";
-    public string Category => "Gameplay & VFX";
     public bool IsEnabled(PotatoSettings settings) => settings.InputAndPlayerZeroAlloc;
 
     private static readonly Func<object, object, bool> Equality = (Func<object, object, bool>)Delegate.CreateDelegate(

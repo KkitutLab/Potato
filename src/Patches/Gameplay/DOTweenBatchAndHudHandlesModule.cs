@@ -35,8 +35,6 @@ public static class HudTweenHandleTracker
 public sealed partial class DOTweenBatchAndHudHandlesModule : IPotatoModule
 {
     public string Id => nameof(DOTweenBatchAndHudHandlesModule);
-    public string DisplayName => "DOTween batching and HUD handles";
-    public string Category => "Gameplay & VFX";
     public bool IsEnabled(PotatoSettings settings) => settings.DOTweenBatchAndHudHandles;
 
     private static readonly Type Manager = typeof(DOTween).Assembly.GetType("DG.Tweening.Core.TweenManager", true);
@@ -313,7 +311,6 @@ public sealed partial class DOTweenBatchAndHudHandlesModule : IPotatoModule
                 g.uncertain = false;
                 return DOTween.Kill(key, complete);
             }
-            PotatoStats.TweenScansAvoided += complete ? 2 : 1;
             HudTweenHandleTracker.Prune(g.handles, static h => h.tween.active);
             return HudTweenHandleTracker.KillReverse(g.handles, complete, static (h, finish) => h.tween.Kill(finish));
         }

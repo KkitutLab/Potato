@@ -21,6 +21,7 @@ public static class ShaderPropertyIds
     public static readonly int IconAngle = Shader.PropertyToID("_IconAngle");
     public static readonly int IconScale = Shader.PropertyToID("_IconScale");
     public static readonly int CommentColor = Shader.PropertyToID("_CommentColor");
+    public static readonly int Opacity = Shader.PropertyToID("_Opacity");
     public static readonly int TileTex = Shader.PropertyToID("_TileTex");
     public static readonly int TileScale = Shader.PropertyToID("_TileScale");
     public static readonly int TextureRatio = Shader.PropertyToID("_TextureRatio");
@@ -46,27 +47,10 @@ public static class ShaderPropertyIds
     public static readonly int FillColor = Shader.PropertyToID("_FillColor");
     public static readonly int Completion = Shader.PropertyToID("_Completion");
 
-    // scrVisualDecoration, SpriteAlphaMask and ADOStartup.CacheShaderPropertyIDs
-    public static readonly int RepeatX = Shader.PropertyToID("RepeatX");
-    public static readonly int RepeatY = Shader.PropertyToID("RepeatY");
-    public static readonly int Opacity = Shader.PropertyToID("_Opacity");
-    public static readonly int Tile = Shader.PropertyToID("_Tile");
-    public static readonly int AlphaTex = Shader.PropertyToID("_AlphaTex");
-    public static readonly int VisibleOutsideMask = Shader.PropertyToID("_VisibleOutsideMask");
-    public static readonly int ARot = Shader.PropertyToID("_ARot");
-    public static readonly int Texture1Scale = Shader.PropertyToID("_Texture1Scale");
-    public static readonly int Texture1Pos = Shader.PropertyToID("_Texture1Pos");
-    public static readonly int Texture1Rot = Shader.PropertyToID("_Texture1Rot");
-
     // PlanetSprite and VideoBloom
-    public static readonly int AlphaMask = Shader.PropertyToID("_AlphaMask");
-    public static readonly int PlanetTex = Shader.PropertyToID("_PlanetTex");
     public static readonly int Frame = Shader.PropertyToID("_Frame");
     public static readonly int Param0 = Shader.PropertyToID("_Param0");
-    public static readonly int Param1 = Shader.PropertyToID("_Param1");
     public static readonly int Param2 = Shader.PropertyToID("_Param2");
-    public static readonly int MediumBloom = Shader.PropertyToID("_MediumBloom");
-    public static readonly int LargeBloom = Shader.PropertyToID("_LargeBloom");
 
     // CameraFilterPack
     public static readonly int BlurDirection = Shader.PropertyToID("_BlurDirection");
@@ -77,23 +61,9 @@ public static class ShaderPropertyIds
     public static readonly int TimeX = Shader.PropertyToID("_TimeX");
     public static readonly int ScreenResolution = Shader.PropertyToID("_ScreenResolution");
     public static readonly int MainTex2 = Shader.PropertyToID("_MainTex2");
-    public static readonly int Value = Shader.PropertyToID("_Value");
     public static readonly int Value2 = Shader.PropertyToID("_Value2");
     public static readonly int Value3 = Shader.PropertyToID("_Value3");
     public static readonly int Value4 = Shader.PropertyToID("_Value4");
-    public static readonly int Value5 = Shader.PropertyToID("_Value5");
-    public static readonly int Value6 = Shader.PropertyToID("_Value6");
-    public static readonly int Value7 = Shader.PropertyToID("_Value7");
-    public static readonly int Value8 = Shader.PropertyToID("_Value8");
-    public static readonly int Near = Shader.PropertyToID("_Near");
-    public static readonly int Far = Shader.PropertyToID("_Far");
-    public static readonly int FarCamera = Shader.PropertyToID("_FarCamera");
-    public static readonly int FixDistance = Shader.PropertyToID("_FixDistance");
-    public static readonly int Visualize = Shader.PropertyToID("_Visualize");
-    public static readonly int Speed = Shader.PropertyToID("_Speed");
     public static readonly int Fade = Shader.PropertyToID("_Fade");
-    public static readonly int FadePlain = Shader.PropertyToID("Fade");
-    public static readonly int LightIntensity = Shader.PropertyToID("_LightIntensity");
-    public static readonly int LutTex = Shader.PropertyToID("_LutTex");
     public static readonly int Distortion = Shader.PropertyToID("_Distortion");
 }

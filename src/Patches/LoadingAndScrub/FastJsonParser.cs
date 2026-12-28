@@ -285,7 +285,6 @@ public static unsafe class FastJsonParser
                     TryTwirl(out int floor))
                 {
                     list.Add(new Dictionary<string, object>(2) { ["floor"] = Integer(floor), ["eventType"] = "Twirl" });
-                    PotatoStats.PooledKeys += 2;
                     continue;
                 }
                 if (item != Token.Comma) list.Add(Value(item, depth + 1));
@@ -415,7 +414,6 @@ public static unsafe class FastJsonParser
                     if (end - start > len && start[len] == '"' && Equal(start, slot))
                     {
                         pos = start + len + 1;
-                        if (key) PotatoStats.PooledKeys++;
                         return slot;
                     }
                 }
