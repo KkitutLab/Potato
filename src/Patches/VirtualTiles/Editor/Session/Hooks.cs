@@ -73,6 +73,14 @@ internal sealed partial class EditorSession
         Prefix(editor, "TryApplicationQuit", nameof(QuitAllowed));
         Prefix(editor, "QuitToMenu", nameof(QuitMenu));
         Prefix(editor, "OnApplicationQuit", nameof(Shutdown));
+        Prefix(typeof(scrLoader), "LoadSceneWithTransition", nameof(LeaveScene), typeof(WipeDirection), typeof(string));
+    }
+
+    // Stock never clears this flag in the editor. ADOFAI Renderer waits for it, and would start in the scene being left.
+    private static void LeaveScene()
+    {
+        var editor = scnEditor.instance;
+        if (editor && editor.customLevel) editor.customLevel.isLoading = true;
     }
 
     private static bool UpdateEditor(scnEditor __instance) =>
