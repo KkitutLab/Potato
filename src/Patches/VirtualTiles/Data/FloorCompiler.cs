@@ -148,8 +148,11 @@ internal static class FloorCompiler
             store = new VirtualFloorStore(draft);
             store.SetDefaults(level);
             level.decorations.Capacity = draft.Decorations.Count;
+            int rows = 0;
             foreach (var row in draft.Actions)
             {
+                // The image workers run out of memory to fill while this thread is busy.
+                if ((rows++ & 255) == 0) TexturePrefetch.PumpFrame(false);
                 var e = decoder.Decode(draft, row, consumePosition: true);
                 if (e.info == null) throw new FormatException("Unregistered chart action");
                 if (!e.info.taroDLCCheck) { status = LoadResult.TaroDLCRequired; return null; }
@@ -163,6 +166,7 @@ internal static class FloorCompiler
             foreach (var pause in decoder.Timing) store.Add(pause, int.MaxValue);
             foreach (var row in draft.Decorations)
             {
+                if ((rows++ & 255) == 0) TexturePrefetch.PumpFrame(false);
                 var e = decoder.Decode(draft, row);
                 if (e.info == null) throw new FormatException("Unregistered decoration");
                 if (e.info.isActive) level.decorations.Add(e);

@@ -277,19 +277,27 @@ internal static class CameraChain
 
     internal static void Begin()
     {
-        if (!stock || !rig || rig.enableCustomFPS || Camera.allCamerasCount != 4) return;
+        if (Collapse()) return;
+        // A flash that was hidden while it was clear must show again when the stock cameras draw it.
+        foreach (var entry in flashes) entry.Unfade();
+    }
+
+    // False when the stock cameras draw this frame.
+    private static bool Collapse()
+    {
+        if (!stock || !rig || rig.enableCustomFPS || Camera.allCamerasCount != 4) return false;
         foreach (var camera in cameras)
-            if (!camera || !camera.isActiveAndEnabled || camera.commandBufferCount != 0) return;
+            if (!camera || !camera.isActiveAndEnabled || camera.commandBufferCount != 0) return false;
         // A filter of a background camera reads what the background cameras drew, so they stay apart while one is on.
         if (Components() != components) stock = FindPainters();
-        if (!stock || On(painters)) return;
+        if (!stock || On(painters)) return false;
         Camera fixedCamera = cameras[0], moving = cameras[1], main = cameras[2], overlay = cameras[3];
         var video = scnGame.instance.videoBG;
         // The hall of mirrors keeps the last picture and clears only the depth.
         var start = fixedCamera.clearFlags;
-        if (start is not (CameraClearFlags.SolidColor or CameraClearFlags.Depth) || video && video.isActiveAndEnabled) return;
+        if (start is not (CameraClearFlags.SolidColor or CameraClearFlags.Depth) || video && video.isActiveAndEnabled) return false;
         var target = main.targetTexture;
-        if (!target || moving.targetTexture != target || fixedCamera.targetTexture != target) return;
+        if (!target || moving.targetTexture != target || fixedCamera.targetTexture != target) return false;
 
         foreach (var entry in flashes) entry.Fade();
         int fixedMask = fixedCamera.cullingMask, movingMask = moving.cullingMask;
@@ -330,6 +338,7 @@ internal static class CameraChain
         if (noStatic) fixedCamera.enabled = false;
         if (noMoving) moving.enabled = false;
         if (noOverlay) overlay.enabled = false;
+        return true;
     }
 
     private static bool Shown(int mask, ref Entry last)

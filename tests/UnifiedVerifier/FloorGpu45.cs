@@ -34,6 +34,7 @@ internal sealed partial class VirtualFixture
             Runs45();
             Submeshes45();
             Cache45();
+            Upload45();
             Retract45();
             Scatter45();
             Exceptions45();
@@ -315,6 +316,85 @@ internal sealed partial class VirtualFixture
         data.Invalidate();
         Check(data.Pages.All(p => p.First < 0 && !p.Ready), "invalidation");
         Console.WriteLine($"4.5 page cache: reuse, eviction, growth to {data.Pages.Length} and invalidation PASS");
+    }
+
+    private static readonly Dictionary<GraphicsBuffer, FloorInstance[]> buffers45 = new();
+    private static GraphicsBuffer bound45;
+    private static int full45;
+    private static bool NewBuffer45(GraphicsBuffer __instance, int __1)
+    {
+        GC.SuppressFinalize(__instance);
+        AccessTools.Field(typeof(GraphicsBuffer), "m_Ptr").SetValue(__instance, new IntPtr(1));
+        buffers45.Add(__instance, new FloorInstance[__1]);
+        return false;
+    }
+    private static bool DropBuffer45(GraphicsBuffer __instance)
+    {
+        AccessTools.Field(typeof(GraphicsBuffer), "m_Ptr").SetValue(__instance, IntPtr.Zero);
+        buffers45.Remove(__instance);
+        return false;
+    }
+    private static bool ValidBuffer45(GraphicsBuffer __instance, ref bool __result) { __result = buffers45.ContainsKey(__instance); return false; }
+    private static bool CountBuffer45(GraphicsBuffer __instance, ref int __result) { __result = buffers45[__instance].Length; return false; }
+    private static bool FillBuffer45(GraphicsBuffer __instance, Array __0)
+    {
+        full45++;
+        Array.Copy(__0, buffers45[__instance], __0.Length);
+        return false;
+    }
+    private static bool WriteBuffer45(GraphicsBuffer __instance, Unity.Collections.NativeArray<FloorInstance> __0, int __1, int __2, int __3)
+    {
+        for (int i = 0; i < __3; i++) buffers45[__instance][__2 + i] = __0[__1 + i];
+        return false;
+    }
+    private static bool BindBuffer45(GraphicsBuffer __1) { bound45 = __1; return false; }
+
+    // The bound buffer always equals the CPU mirror, and growing fills one buffer per upload.
+    private static void Upload45()
+    {
+        var h = new Harmony("tests.page-upload");
+        var type = typeof(GraphicsBuffer);
+        HarmonyMethod Hook(string name) => new(typeof(VirtualFixture), name);
+        try
+        {
+            h.Patch(AccessTools.Constructor(type, new[] { typeof(GraphicsBuffer.Target), typeof(int), typeof(int) }), prefix: Hook(nameof(NewBuffer45)));
+            h.Patch(AccessTools.Method(type, "Dispose", Type.EmptyTypes), prefix: Hook(nameof(DropBuffer45)));
+            h.Patch(AccessTools.Method(type, "IsValid"), prefix: Hook(nameof(ValidBuffer45)));
+            h.Patch(AccessTools.PropertyGetter(type, "count"), prefix: Hook(nameof(CountBuffer45)));
+            h.Patch(AccessTools.Method(type, "SetData", new[] { typeof(Array) }), prefix: Hook(nameof(FillBuffer45)));
+            h.Patch(type.GetMethods().Single(m => m.Name == "SetData" && m.IsGenericMethod && m.GetParameters().Length == 4 &&
+                m.GetParameters()[0].ParameterType.Name.StartsWith("NativeArray")).MakeGenericMethod(typeof(FloorInstance)), prefix: Hook(nameof(WriteBuffer45)));
+            h.Patch(AccessTools.Method(typeof(Material), "SetBuffer", new[] { typeof(string), type }), prefix: Hook(nameof(BindBuffer45)));
+            var material = (Material)FormatterServices.GetUninitializedObject(typeof(Material));
+            var random = new System.Random(15);
+            var data = new FloorInstances();
+            int most = 0, grown = 0;
+            for (int frame = 1; frame <= 200; frame++)
+            {
+                data.BeginPass();
+                int size = data.Pages.Length, leaves = frame < 20 ? 10 : frame < 22 ? 30 : frame < 100 ? 20 : 60;
+                for (int leaf = 0; leaf < leaves; leaf++)
+                {
+                    var page = data.Find(leaf * 256, leaf * 256 + 256, 1 << 20, frame, null);
+                    page.LastFrame = frame;
+                    for (int n = frame % 7 == 0 ? 0 : random.Next(4); n > 0; n--)
+                        data.Write(page, random.Next(FloorInstances.PageRecords), new FloorInstance { Color = new Vector4(frame, leaf, n, 1) });
+                }
+                if (data.Pages.Length != size) grown++;
+                int before = full45;
+                data.Upload(material);
+                most = Math.Max(most, full45 - before);
+                var seen = buffers45[bound45];
+                Check(seen.Length == data.Records.Length, "bound buffer size in frame " + frame);
+                for (int i = 0; i < seen.Length; i++)
+                    if (!FloorInstance.Same(seen[i], data.Records[i])) throw new Exception($"record {i} of frame {frame}");
+            }
+            Check(grown >= 2 && most == 1 && buffers45.Count == FloorInstances.Buffers, $"{most} full buffers in one upload, {grown} times grown");
+            data.Dispose();
+            Check(buffers45.Count == 0, "buffers after disposal");
+        }
+        finally { h.UnpatchAll(h.Id); buffers45.Clear(); bound45 = null; }
+        Console.WriteLine("Page buffers equal the CPU mirror and grow one at a time PASS");
     }
 
     private static void Retract45()

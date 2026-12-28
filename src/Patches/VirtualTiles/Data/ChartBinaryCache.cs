@@ -11,7 +11,7 @@ namespace Potato;
 // the clock always come from the current session.
 internal sealed class ChartBinaryCache
 {
-    private const int Format = 3, MaxBytes = 128 << 20, Chunk = 1 << 20;
+    private const int Format = 4, MaxBytes = 128 << 20, Chunk = 1 << 20;
     private readonly string directory, path;
     private readonly byte[] key;
     private readonly bool editor;
@@ -73,7 +73,8 @@ internal sealed class ChartBinaryCache
 
     internal static ChartBinaryCache Open(FileStream file, DateTime modified, bool editor, CancellationToken token)
     {
-        if (file.Length < 10000 || file.Length > 8L << 30) return null;
+        // A save checks its temporary file, and nobody opens that one again.
+        if (file.Length < 10000 || file.Length > 8L << 30 || Path.GetFileName(file.Name).StartsWith(".potato-", StringComparison.Ordinal)) return null;
         try { return new ChartBinaryCache(file, modified, editor, token); }
         catch (Exception ex) when (ex is IOException or ArgumentException or UnauthorizedAccessException or AggregateException)
         {
@@ -271,6 +272,9 @@ internal sealed class ChartBinaryCache
                 foreach (var file in files)
                     if ((file.Name.EndsWith(".edit.bin", StringComparison.Ordinal) || file.Name.EndsWith(".play.bin", StringComparison.Ordinal)) &&
                         (total += file.Length) > 2L << 30) file.Delete();
+                // Left by a game that was closed while it wrote.
+                foreach (var file in new DirectoryInfo(directory).GetFiles("????????????????.????.bin.*"))
+                    if (file.Name.Length > 25 && file.LastWriteTimeUtc < DateTime.UtcNow.AddDays(-1)) file.Delete();
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }

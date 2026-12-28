@@ -21,6 +21,17 @@ internal sealed partial class EditorView
     private float firstAngle;
     private readonly List<(LevelEvent Value, EditorDocument.Item Source)> decorationClipboard = new();
 
+    // The stock clipboard belongs to the editor and outlives the chart.
+    internal void Inherit(EditorView old)
+    {
+        color = old.color;
+        sound = old.sound;
+        copied = old.copied;
+        firstAngle = old.firstAngle;
+        decorationClipboard.AddRange(old.decorationClipboard);
+        if (Document is EditorDocument now && old.Document is EditorDocument before) now.Inherit(before);
+    }
+
     private bool Command(Action<IEditorEdit> apply, bool history = true)
     {
         if (!Editing || publishing || flushing) return false;
@@ -408,7 +419,8 @@ internal sealed partial class EditorView
     internal void CopyDecorations(LevelEvent one, bool clear, bool cut)
     {
         var values = one == null ? new List<LevelEvent>(Editor.selectedDecorations) : new List<LevelEvent> { one };
-        values.Sort((x, y) => Document.Facade.decorations.IndexOf(x).CompareTo(Document.Facade.decorations.IndexOf(y)));
+        foreach (var e in values) KeyOf(e);
+        values.Sort((x, y) => handles[x].Row.Order.CompareTo(handles[y].Row.Order));
         if (clear) decorationClipboard.Clear();
         foreach (var e in values) decorationClipboard.Add((DeepCopy(e), Document.DecorationSource(KeyOf(e))));
         copied = 0;
@@ -450,7 +462,7 @@ internal sealed partial class EditorView
             after.DecorationKeys = new long[size];
             int n = 0, order = -1;
             var indices = new List<int>();
-            foreach (var e in Editor.selectedDecorations) indices.Add(Document.Facade.decorations.IndexOf(e));
+            foreach (var e in Editor.selectedDecorations) indices.Add(TrackDecoration(e) ? handles[e].Row.Order : Document.Facade.decorations.IndexOf(e));
             indices.Sort();
             if (indices.Count > 0) order = indices[indices.Count - 1] + 1;
             void Put(int id)

@@ -131,8 +131,12 @@ internal sealed partial class EditorDocument
             {
                 string previous = old.GetData().TryGetValue(pair.Key, out var original) && original is float number
                     ? Number(number) : Json(before);
-                if (next == previous) continue;
-                if (fields.TryGetValue(pair.Key, out string raw)) next = MergeNested(raw, previous, next);
+                // A field that the row leaves out can get its default from another one, which this edit may change.
+                if (fields.TryGetValue(pair.Key, out string raw))
+                {
+                    if (next == previous) continue;
+                    next = MergeNested(raw, previous, next);
+                }
             }
             fields[pair.Key] = next;
         }
@@ -218,7 +222,19 @@ internal sealed partial class EditorDocument
     public void WriteTemp(string temp, long revision, CancellationToken token)
     {
         CheckRevision(revision, true);
-        var snapshot = current;
+        Write(current, temp, token);
+        CheckRevision(revision, true);
+    }
+
+    // Edits replace the current state and never change it, so its writer can run beside them.
+    public Action<string, CancellationToken> Snapshot()
+    {
+        var state = current;
+        return (temp, token) => Write(state, temp, token);
+    }
+
+    private void Write(State snapshot, string temp, CancellationToken token)
+    {
         token.ThrowIfCancellationRequested();
         using var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 256 << 10);
         using var writer = new StreamWriter(stream, Utf8, 256 << 10);
@@ -293,7 +309,6 @@ internal sealed partial class EditorDocument
         }
         writer.Write("}\n");
         token.ThrowIfCancellationRequested();
-        CheckRevision(revision, true);
         writer.Flush();
         stream.Flush(true);
 

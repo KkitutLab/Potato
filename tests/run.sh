@@ -23,6 +23,7 @@ export QuartzFixture GameDir="$game"
 release=$(mktemp -d "$PWD/obj/tests.XXXXXXXX")
 trap 'rm -rf -- "$release"' EXIT
 cp bin/Release/netstandard2.1/Potato.dll "$release/"
+[[ ! -f native/bin/Release/net10.0/win-x64/publish/PotatoNative.dll ]] || cp native/bin/Release/net10.0/win-x64/publish/PotatoNative.dll "$release/"
 if [[ -n ${SeedbeanChart:-} && $SeedbeanChart != none ]]; then
     # Preserve spaces and apostrophes for the file-URI tests.
     cp -- "$SeedbeanChart" "$release/"
@@ -59,7 +60,40 @@ for suite in "${@:-UnifiedVerifier}"; do
     dotnet "$csc/$sdk/Roslyn/bincore/csc.dll" -nologo -nostdlib+ -noconfig -optimize+ \
         -out:"$release/$suite.exe" "${refs[@]/#/-r:}" tests/VirtualFixture.cs "tests/$suite"/*.cs
     export MONO_PATH="$corlib:$release:$umm:$managed"
-    mono "$release/$suite.exe"
+    if [[ $suite == UnifiedVerifier ]]; then
+        shards=(
+            "only=synthetic,v41,v43,bounds,v40,editor,freeroam,particles,idle,cameras,blur,rendering,deco,nexttile"
+            "only=padded"
+            "only=stepback:0/4"
+            "only=stepback:1/4"
+            "only=stepback:2/4"
+            "only=stepback:3/4"
+            "only=poseoracle"
+            "only=floor"
+            "only=patches-defaults"
+            "only=patches-allon"
+            "only=patches-coexist-quartz"
+            "only=patches-coexist-potato"
+            "only=patches-off"
+        )
+        pids=()
+        for i in "${!shards[@]}"; do
+            mkdir "$TMPDIR/s$i"
+            TMPDIR="$TMPDIR/s$i" mono "$release/$suite.exe" "${shards[$i]}" > "$release/s$i.log" 2>&1 &
+            pids+=($!)
+        done
+        fail=0
+        for i in "${!pids[@]}"; do
+            wait "${pids[$i]}" || fail=1
+            cat "$release/s$i.log"
+        done
+        (( fail == 0 ))
+        dcount=$(sed -n 's/.*applied,.* \([0-9][0-9]*\) owned patches.*/\1/p' "$release/s8.log" | tail -n 1)
+        acount=$(sed -n 's/.*applied,.* \([0-9][0-9]*\) owned patches.*/\1/p' "$release/s9.log" | tail -n 1)
+        (( acount > dcount )) || { echo "Missing opt-in patches ($acount <= $dcount)"; exit 1; }
+    else
+        mono "$release/$suite.exe"
+    fi
     if [[ $suite == UnifiedVerifier ]]; then
         if [[ -n ${OriginalCharts:-} ]]; then
             # Unity Mono retains intermediate precision in the planet angle calculations.

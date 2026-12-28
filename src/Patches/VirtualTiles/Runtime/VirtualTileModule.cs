@@ -101,7 +101,8 @@ internal sealed partial class VirtualTileModule : IPotatoModule
             h.Patch(moveNext, finalizer: Hook(nameof(EndIteration)));
         }
         Rewrite(Target(planet, "MoveToNextFloor"), nameof(Project));
-        h.Patch(Target(planet, "MoveToNextFloor"), postfix: new HarmonyMethod(typeof(VirtualGameplayStep), nameof(VirtualGameplayStep.Landed)));
+        h.Patch(Target(planet, "MoveToNextFloor"), prefix: new HarmonyMethod(typeof(VirtualGameplayStep), nameof(VirtualGameplayStep.Arrive)),
+            postfix: new HarmonyMethod(typeof(VirtualGameplayStep), nameof(VirtualGameplayStep.Landed)));
         h.Patch(Target(player, "OttoHoldHit"), prefix: new HarmonyMethod(typeof(VirtualGameplayStep), nameof(VirtualGameplayStep.Otto)));
         h.Patch(Target(player, "Simulated_PlayerControl_Update"),
             prefix: new HarmonyMethod(typeof(VirtualTileRuntime), nameof(BeginSimulation)),

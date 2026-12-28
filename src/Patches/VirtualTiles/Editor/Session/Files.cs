@@ -7,6 +7,7 @@ using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using ADOFAI;
 using HarmonyLib;
@@ -18,6 +19,7 @@ internal sealed partial class EditorSession
     private Task writing;
     private string pendingFile;
     private bool recoverySave;
+    private Task backup;
     private (long state, string path) lastBackup;
     private (long length, DateTime time) source;
     private static readonly AccessTools.FieldRef<scnEditor, bool> stall =
@@ -137,6 +139,12 @@ internal sealed partial class EditorSession
         return NameSurrogate(data.Tag);
     }
 
+    // On Linux, names that differ only in case are two files.
+    private static readonly bool CaseMatters = RuntimeInformation.IsOSPlatform(OSPlatform.Linux);
+
+    internal static bool SameFile(string a, string b, bool caseMatters) =>
+        string.Equals(a, b, caseMatters ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase);
+
     internal static bool NameSurrogate(uint tag) => (tag & 0x20000000) != 0;
 
     // Each save keeps the chart it replaced. Leave every file that does not carry our own generated name.
@@ -159,6 +167,58 @@ internal sealed partial class EditorSession
         if (pendingFile == null) return;
         try { File.Delete(pendingFile); } catch (Exception ex) { Main.Warn(ex.Message); }
         pendingFile = null;
+    }
+
+    internal bool BackingUp => backup is { IsCompleted: false };
+
+    private void FinishBackup()
+    {
+        if (backup == null) return;
+        try { backup.GetAwaiter().GetResult(); }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { Main.Warn("Backup failed: " + ex.Message); }
+        backup = null;
+    }
+
+    // The timer starts this on any frame, so the chart has to stay editable. Like stock, a failure only leaves the old backup.
+    private void StartBackup()
+    {
+        if (BackingUp) return;
+        FinishBackup();
+        string original = Path.GetFullPath(game.levelPath), folder = Path.GetDirectoryName(original);
+        string path = Path.Combine(folder, string.Equals(Path.GetFileNameWithoutExtension(original), "backup", StringComparison.OrdinalIgnoreCase)
+            ? "backup2.adofai" : "backup.adofai");
+        long state = Document.StateId;
+        if (lastBackup == (state, path) && File.Exists(path)) return;
+        int count = Document.Count;
+        var write = Document.Snapshot();
+        var token = lifetime.Token;
+        backup = Task.Run(() =>
+        {
+            string temp = Temporary(path);
+            try
+            {
+                bool exists = Stamp(path).Item1 >= 0;
+                write(temp, token);
+                Verify(temp, count, token);
+                token.ThrowIfCancellationRequested();
+                if (exists) File.Replace(temp, path, null);
+                else File.Move(temp, path);
+                lastBackup = (state, path);
+            }
+            finally { File.Delete(temp); }
+        }, token);
+    }
+
+    private static string Temporary(string path) =>
+        Path.Combine(Path.GetDirectoryName(path), ".potato-" + Guid.NewGuid().ToString("N") + ".tmp");
+
+    private static void Verify(string temp, int count, CancellationToken token)
+    {
+        using (var stream = File.Open(temp, FileMode.Open, FileAccess.Write, FileShare.None)) stream.Flush(true);
+        using var draft = StreamingChartLoader.Scan(temp, token);
+        if (draft.Status != LoadResult.Successful || draft.LogicalFloorCount != count)
+            throw new InvalidDataException(draft.Reason ?? "Saved chart failed verification");
     }
 
     private static string Destination(string path, string name)
@@ -211,21 +271,17 @@ internal sealed partial class EditorSession
         try
         {
             while (stall(Editor)) yield return null;
+            // Save As can choose the file that a backup is about to replace.
+            while (BackingUp) yield return null;
             string original = game.levelPath;
             if (kind == SaveKind.Save && string.IsNullOrEmpty(original)) kind = SaveKind.SaveAs;
-            if (kind == SaveKind.Backup)
-            {
-                string name = string.Equals(Path.GetFileNameWithoutExtension(original), "backup", StringComparison.OrdinalIgnoreCase)
-                    ? "backup2.adofai" : "backup.adofai";
-                path = Path.Combine(Path.GetDirectoryName(original), name);
-            }
-            else if (kind == SaveKind.Save && !string.IsNullOrEmpty(original)) path = original;
+            if (kind == SaveKind.Save && !string.IsNullOrEmpty(original)) path = original;
             else path = Destination(path, kind == SaveKind.New || string.IsNullOrEmpty(original)
                 ? "level" : Path.GetFileNameWithoutExtension(original));
             if (path != null)
             {
                 if (recoverySave && !string.IsNullOrEmpty(original) &&
-                    string.Equals(Path.GetFullPath(original), path, StringComparison.OrdinalIgnoreCase))
+                    SameFile(Path.GetFullPath(original), path, CaseMatters))
                     throw new IOException("Choose a different filename for recovery.");
                 if (kind is SaveKind.New or SaveKind.SaveAs)
                 {
@@ -254,13 +310,11 @@ internal sealed partial class EditorSession
     {
         if (!path.EndsWith(".adofai", StringComparison.OrdinalIgnoreCase))
             throw new IOException("Choose an .adofai file");
-        if (kind == SaveKind.Backup && lastBackup == (Document.StateId, path) && File.Exists(path)) yield break;
         var expected = Stamp(path);
         if (kind != SaveKind.New && !string.IsNullOrEmpty(game.levelPath) &&
-            string.Equals(path, Path.GetFullPath(game.levelPath), StringComparison.OrdinalIgnoreCase) &&
-            (kind == SaveKind.Backup || expected != source))
+            SameFile(path, Path.GetFullPath(game.levelPath), CaseMatters) && expected != source)
             throw new IOException("Chart changed outside the editor. Use Save As with a different filename.");
-        string temp = pendingFile = Path.Combine(Path.GetDirectoryName(path), ".potato-" + Guid.NewGuid().ToString("N") + ".tmp");
+        string temp = pendingFile = Temporary(path);
         long revision = Document.Revision, state = Document.StateId;
         int count = Document.Count;
         var token = lifetime.Token;
@@ -269,10 +323,7 @@ internal sealed partial class EditorSession
             var task = writing = Task.Run(() =>
             {
                 Document.WriteTemp(temp, revision, token);
-                using (var stream = File.Open(temp, FileMode.Open, FileAccess.Write, FileShare.None)) stream.Flush(true);
-                using var draft = StreamingChartLoader.Scan(temp, token);
-                if (draft.Status != LoadResult.Successful || draft.LogicalFloorCount != count)
-                    throw new InvalidDataException(draft.Reason ?? "Saved chart failed verification");
+                Verify(temp, count, token);
             }, token);
             while (!task.IsCompleted) yield return null;
             task.GetAwaiter().GetResult();
@@ -281,12 +332,11 @@ internal sealed partial class EditorSession
                 kind != SaveKind.New && (Current != this || !Owns(Editor) || Stage != EditorStage.Saving))
                 throw new IOException("Chart changed during save");
             if (expected.Item1 < 0) File.Move(temp, path);
-            else File.Replace(temp, path, kind == SaveKind.Backup ? null : path + "." + Guid.NewGuid().ToString("N") + ".bak");
+            else File.Replace(temp, path, path + "." + Guid.NewGuid().ToString("N") + ".bak");
             pendingFile = null;
-            if (kind != SaveKind.Backup) PruneBackups(path, 3);
+            PruneBackups(path, 3);
         }
         finally { FinishWrite(); }
-        if (kind == SaveKind.Backup) { lastBackup = (state, path); yield break; }
         Document.MarkSaved(state);
         if (kind == SaveKind.New) yield break;
         game.levelPath = path;

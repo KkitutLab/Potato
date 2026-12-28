@@ -358,8 +358,9 @@ public static partial class PlayerCheck
         Check(!store.At(id).Source.Get<Vector2>("position").Equals(position) &&
             !store.At(id).Position.Equals(original.Position), "46 drag");
         Counts46("dragged decoration", false);
-        // The backup timer can save between the drag and the key press.
-        session.Save(SaveKind.Backup, null, null);
+        // The backup timer can start between the drag and the key press.
+        AccessTools.Method(typeof(scnEditor), "SaveBackup").Invoke(editor, null);
+        Check(session.BackingUp && session.Stage == EditorStage.Editing, "46 editable during a backup");
         Log("46 undo during " + session.Stage);
         editor.Undo();
         yield return Settle46(session);

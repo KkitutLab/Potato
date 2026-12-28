@@ -147,7 +147,7 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
     // The stock light is a SpriteRenderer, which clamps its colour. Track opacity alone can reach 10000%.
     internal static Color LightColor(float opacity, float glow) => new(1, 1, 1, Mathf.Clamp01(opacity * glow * .8f));
     private Vector2 dimensions;
-    private bool inset, hex, customShadow, animateSpeed, paused;
+    private bool inset, hex, customShadow, animateSpeed;
     private float bpm;
     private EditorView editor;
     private LevelEventType eventIcon;
@@ -332,7 +332,6 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
         var style = editing ? default : scrVfx.instance.tileFlashStyle;
         int hit = editing ? 0 : VirtualTileRuntime.HitRevision;
         bool trial = GCS.speedTrialMode, pure = GCS.hitMarginLimit == HitMarginLimit.PurePerfectOnly;
-        bool isPaused = editing || controller.paused;
         int width = camera.pixelWidth, height = camera.pixelHeight, layers = camera.cullingMask;
         var size = controller.baseFloorDimensions;
         bool animation = Persistence.animateSpeedChange;
@@ -354,8 +353,7 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
             lastOffsets == offsets && lastComments == comments && ((mask ^ layers) & (1 << top.Layer)) == 0;
         if (!geometry) InvalidatePages();
         bool paint = geometry && mask == layers && pixelWidth == width && pixelHeight == height &&
-            paused == isPaused && animateSpeed == animation &&
-            lastCheckpoint == GCS.checkpointNum && lastNumbers == numbers && lastSwirl == GCS.FOOL_SWIRL &&
+            animateSpeed == animation && lastCheckpoint == GCS.checkpointNum && lastNumbers == numbers && lastSwirl == GCS.FOOL_SWIRL &&
             lastGimmicks == hidden && lastVfx.Equals(vfx) && lastTrial == trial && lastPure == pure;
         bool compatible = paint && lastRevision == store.Revision && lastPack == pack;
         if (!paint) paintEpoch++;
@@ -401,7 +399,6 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
         lastTrial = trial;
         lastPure = pure;
         animateSpeed = animation;
-        paused = isPaused;
         LastBodiesDrawn = LastDraws = LastNodesVisited = 0;
         LodEngaged = false;
         lightPass++;
@@ -809,10 +806,14 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
 
     private static bool Box(in Bounds local, in Matrix4x4 m, out Vector3 c, out Vector3 r)
     {
-        c = m.MultiplyPoint3x4(local.center);
+        var lc = local.center;
+        c.x = m.m00 * lc.x + m.m01 * lc.y + m.m02 * lc.z + m.m03;
+        c.y = m.m10 * lc.x + m.m11 * lc.y + m.m12 * lc.z + m.m13;
+        c.z = m.m20 * lc.x + m.m21 * lc.y + m.m22 * lc.z + m.m23;
         var e = local.extents;
-        r = new Vector3(Abs(m.m00) * e.x + Abs(m.m01) * e.y,
-            Abs(m.m10) * e.x + Abs(m.m11) * e.y, Abs(m.m20) * e.x + Abs(m.m21) * e.y);
+        r.x = Abs(m.m00) * e.x + Abs(m.m01) * e.y;
+        r.y = Abs(m.m10) * e.x + Abs(m.m11) * e.y;
+        r.z = Abs(m.m20) * e.x + Abs(m.m21) * e.y;
         return float.IsFinite(c.x) && float.IsFinite(c.y) && float.IsFinite(c.z) && float.IsFinite(r.x + r.y + r.z);
     }
 
@@ -911,15 +912,19 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
 
     // Whether a tile with a checkpoint shows it instead of its other icon: from the moment play lands on it. A level that
     // starts from a checkpoint also shows the earlier ones, but the editor leaves the tiles up to its start alone.
-    internal static bool Reached(int id, bool passed, int start, bool editing) => passed && (!editing || id > start);
+    // Practice marks no new ones, but starting from a checkpoint still shows those up to it.
+    internal static bool Reached(int id, bool passed, int start, bool editing, bool practice, int checkpoint) =>
+        practice ? !editing && checkpoint != 0 && id <= checkpoint : passed && (!editing || id > start);
 
+    // The game chooses icons when Play starts, so a pause during play changes none of them.
     private void Icon(in FloorSample f, in TilePose p, float time, ref State s)
     {
         Sprite icon = null, outline = null;
         var kind = p.Icon;
-        if (editor == null && f.Checkpoint && kind != FloorIcon.Portal && !GCS.speedTrialMode && !GCS.practiceMode &&
+        if (editor == null && f.Checkpoint && kind != FloorIcon.Portal && !GCS.speedTrialMode &&
             GCS.hitMarginLimit != HitMarginLimit.PurePerfectOnly &&
-            Reached(f.Id, p.GraySpeed, ADOBase.controller.playerOne.marginTracker.startSeqID, ADOBase.isLevelEditor)) kind = FloorIcon.Checkpoint;
+            Reached(f.Id, p.GraySpeed, ADOBase.controller.playerOne.marginTracker.startSeqID, ADOBase.isLevelEditor,
+                GCS.practiceMode, GCS.checkpointNum)) kind = FloorIcon.Checkpoint;
         switch (kind)
         {
             case FloorIcon.Portal: icon = gc.sprPortal; break;
@@ -929,7 +934,7 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
                 outline = gc.sprOutlineSwirl;
                 break;
             case FloorIcon.Checkpoint:
-                if (!GCS.speedTrialMode && (paused || GCS.hitMarginLimit != HitMarginLimit.PurePerfectOnly))
+                if (!GCS.speedTrialMode && (editor != null || GCS.hitMarginLimit != HitMarginLimit.PurePerfectOnly))
                 {
                     icon = GCS.checkpointNum >= f.Id + f.CheckpointOffset ? gc.sprIconCheckpointLit : gc.sprIconCheckpoint;
                     outline = gc.sprOutlineCheckpoint;
@@ -942,8 +947,8 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
             case FloorIcon.HoldArrowShort: icon = gc.sprIconHoldArrowShort; outline = gc.sprOutlineHoldArrowShort; break;
             case FloorIcon.HoldReleaseLong: icon = gc.sprIconHoldReleaseLong; outline = gc.sprOutlineHoldReleaseLong; break;
             case FloorIcon.HoldReleaseShort: icon = gc.sprIconHoldReleaseShort; outline = gc.sprOutlineHoldReleaseShort; break;
-            case FloorIcon.SameSpeed when paused: icon = gc.sprIconSameSpeed; outline = gc.sprOutlineSameSpeed; break;
-            case FloorIcon.OneVfx when paused: icon = gc.sprIconVfx; break;
+            case FloorIcon.SameSpeed when editor != null: icon = gc.sprIconSameSpeed; outline = gc.sprOutlineSameSpeed; break;
+            case FloorIcon.OneVfx when editor != null: icon = gc.sprIconVfx; break;
             case FloorIcon.Vfx when editor != null:
                 icon = VfxSprite(eventIcon, gc.sprIconVfx, GCS.levelEventIcons, ref s.IconScale);
                 s.IconColor = editor.Editor.vfxIconColor;
@@ -1003,7 +1008,7 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
         s.Outline = outline ? outline.texture : gc.tex_clear;
         Sprite sized = outline ? outline : icon;
         if (sized) s.IconScale *= (float)sized.texture.width / sized.pixelsPerUnit;
-        if (!paused) s.IconColor.a *= p.Opacity;
+        if (editor == null) s.IconColor.a *= p.Opacity;
     }
 
     private void EndCamera(Camera camera)

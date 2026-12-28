@@ -63,6 +63,7 @@ internal static class TextureBounds
             Bounded();
             Roomy();
             Ordinary();
+            AskedOnce();
             Replace(typeof(TextureManager), "LoadTexture", nameof(Stock));
             Order();
             Replace(typeof(TexturePrefetch), "Own", nameof(Own));
@@ -142,6 +143,47 @@ internal static class TextureBounds
             Require(Get<long>(batch, "limit") == 120, "large chart not limited");
             for (int i = 2049; i < 9000; i++) batch.Enqueue(i.ToString());
             Require(Get<int>(batch, "queued") == most, "image count");
+        }
+    }
+
+    // A sprite request reads the file's data once, for its own time stamp and for the check of the image.
+    private static void AskedOnce()
+    {
+        string path = Path.GetTempFileName();
+        var pointer = AccessTools.Field(typeof(UnityEngine.Object), "m_CachedPtr");
+        var main = AccessTools.Field(typeof(LevelLifecycle), "mainThread");
+        object thread = main.GetValue(null);
+        var texture = (Texture2D)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(Texture2D));
+        try
+        {
+            main.SetValue(null, Environment.CurrentManagedThreadId);
+            pointer.SetValue(texture, (IntPtr)1);
+            var file = new FileInfo(path);
+            var batch = new TexturePrefetch();
+            Set(batch, "current", batch);
+            bool Load(bool sprite, long time)
+            {
+                Get<Dictionary<string, Image>>(batch, "images")[path] = new Image { Path = path, Owner = batch, Step = Step.Ready, Texture = texture, Time = time };
+                Set(batch, "sprite", sprite);
+                var status = default(ADOFAI.LoadResult);
+                Texture2D result = null;
+                return !TexturePrefetch.Load(path, ref status, -1, ref result) && ReferenceEquals(result, texture);
+            }
+            long time = file.LastWriteTimeUtc.Ticks;
+            var stamp = (DateTime)typeof(FastJsonAndDecodeModule).GetMethod("Timestamp", Fields).Invoke(null, new object[] { path, null, "key", -1, false, true });
+            Require(stamp.Ticks == time, "time stamp of a sprite");
+            File.Delete(path);
+            Require(Load(true, time), "file read twice for a sprite");
+            Require(!Load(true, time + 1) && !Load(false, time), "changed or missing file accepted");
+        }
+        finally
+        {
+            Set(null, "current", null);
+            Set(null, "sprite", false);
+            Set(null, "asked", default((string, FileInfo)));
+            main.SetValue(null, thread);
+            pointer.SetValue(texture, IntPtr.Zero);
+            File.Delete(path);
         }
     }
 

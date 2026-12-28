@@ -91,21 +91,22 @@ Install the .NET SDK and Unity Mod Manager for ADOFAI. From the repository root,
 dotnet build Potato.csproj -c Release
 ```
 
+This makes `bin/Release/Potato.zip`. The same zip is for Windows, macOS and Linux, and any of them can build it.
+
 > [!TIP]
-> The build reads game and mod manager assemblies from the default Steam installation on Linux or macOS. For another location, append `-p:GameDir="/path/to/game"` to the command. On macOS, use the folder that contains `ADanceOfFireAndIce.app`, not the app itself.
+> The build reads game and mod manager assemblies from the default Steam installation. For another location, append `-p:GameDir="/path/to/game"` to the command. On macOS, use the folder that contains `ADanceOfFireAndIce.app`, not the app itself.
 
 1. Close the game.
-2. Copy `bin/Release/netstandard2.1/Potato.dll` and `Info.json` into `Mods/Potato/` under the game directory.
-   On 64-bit Windows, add `PotatoNative.dll` (see below) for faster image decoding. Players need no .NET for it, and the mod works without it.
+2. Unpack `Potato.zip` into `Mods/` under the game directory.
 3. Launch the game and enable **Potato** in Unity Mod Manager.
 
-To build `PotatoNative.dll`, install the .NET 10 SDK and the C++ tools of Visual Studio, then run:
+`PotatoNative.dll` is optional and makes image decoding faster on 64-bit Windows. Other systems ignore it and use the decoders in `Potato.dll` or system libraries. Players need no .NET for it. To put it into the zip, install the .NET 10 SDK and the C++ tools of Visual Studio on Windows, and run this before the build:
 
 ```sh
 dotnet publish native/PotatoNative.csproj -c Release
 ```
 
-The file is in `native/bin/Release/net10.0/win-x64/publish/`.
+The build takes the file from `native/bin/Release/net10.0/win-x64/publish/`. On macOS or Linux, copy one built on Windows there.
 
 ## License
 

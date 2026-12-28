@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
 using Potato;
 using Kind = Potato.FilterPlan.Kind;
 using Act = Potato.FilterPlan.Act;
@@ -8,42 +10,118 @@ using Place = Potato.FilterPlan.Place;
 internal sealed partial class VirtualFixture
 {
     // Every chain of up to seven filters against a model of Unity's image effects. A picture is the list of filters that
-    // changed it, one digit each. Null stands for an image whose contents nobody guarantees.
+    // changed it, three bits each. Missing stands for an image whose contents nobody guarantees.
     static void FilterPlanCheck()
     {
         long chains = 0, stock = 0, drawn = 0;
         var kinds = new (Kind kind, int steps)[] { (Kind.Neutral, 0), (Kind.Plain, 0), (Kind.Local, 1), (Kind.Local, 2), (Kind.Head, 0), (Kind.Foreign, 0) };
-        for (int count = 1; count <= 7; count++)
+        int klen = kinds.Length;
+        var ranges = new List<(int count, int prefix, int prefixLen)>();
+        for (int count = 1; count <= 6; count++) ranges.Add((count, 0, 0));
+        for (int p = 0; p < klen * klen; p++) ranges.Add((7, p, 2));
+        Parallel.For(0, ranges.Count, idx =>
         {
+            var (count, prefix, prefixLen) = ranges[idx];
             var pick = new int[count];
+            var chain = new FilterPlan.Pass[count];
+            var passes = new FilterPlan.Pass[count];
+            var images = new ulong[4 + count];
+            if (prefixLen == 2) { pick[count - 2] = prefix % klen; pick[count - 1] = prefix / klen; }
+            int free = count - prefixLen;
+            long localChains = 0, localStock = 0, localDrawn = 0;
             while (true)
             {
-                var chain = new FilterPlan.Pass[count];
                 for (int i = 0; i < count; i++) chain[i] = new FilterPlan.Pass { Slot = i, Kind = kinds[pick[i]].kind, Steps = kinds[pick[i]].steps };
                 for (int mode = 0; mode < 6; mode++)
                 {
-                    // The camera's image is the target, another image is, or the camera draws to the screen.
                     bool own = mode % 2 == 0, final = mode < 4, loop = mode < 2;
-                    int draws = Run(chain, own, final, loop, out string wrong);
-                    Check(wrong == null, $"{wrong}: {Name(chain)} own {own} final {final} loop {loop}");
-                    Check(draws <= count, $"{draws} draws: {Name(chain)} own {own} final {final} loop {loop}");
+                    int draws = RunFast(chain, passes, images, own, final, loop, out string wrong);
+                    // The messages are built for failures only, millions of strings would hold the threads up.
+                    if (wrong != null) Check(false, $"{wrong}: {Name(chain)} own {own} final {final} loop {loop}");
+                    if (draws > count) Check(false, $"{draws} draws: {Name(chain)} own {own} final {final} loop {loop}");
                     if (mode != 0) continue;
-                    chains++;
-                    stock += count;
-                    drawn += draws;
+                    localChains++;
+                    localStock += count;
+                    localDrawn += draws;
                     int least = Least(chain);
-                    Check(least < 0 || draws == least, $"{draws} draws instead of {least}: {Name(chain)}");
+                    if (least >= 0 && draws != least) Check(false, $"{draws} draws instead of {least}: {Name(chain)}");
                 }
                 int at = 0;
-                while (at < count && ++pick[at] == kinds.Length) pick[at++] = 0;
-                if (at == count) break;
+                while (at < free && ++pick[at] == klen) pick[at++] = 0;
+                if (at == free) break;
             }
-        }
+            Interlocked.Add(ref chains, localChains);
+            Interlocked.Add(ref stock, localStock);
+            Interlocked.Add(ref drawn, localDrawn);
+        });
         // A run never takes more steps than the shader has.
         var many = new FilterPlan.Pass[20];
         for (int i = 0; i < many.Length; i++) many[i] = new FilterPlan.Pass { Kind = Kind.Local, Steps = 1 };
         Check(Run(many, true, true, true, out string broken) == 3 && broken == null, "long run " + broken);
         Console.WriteLine($"{chains:N0} filter chains: {stock:N0} filters in {drawn:N0} draws PASS");
+    }
+
+    // Exact base-8 sequence encoding for chains of length <= 7 (IDs 1..7), zero allocations.
+    static int RunFast(FilterPlan.Pass[] chain, FilterPlan.Pass[] passes, ulong[] images, bool own, bool final, bool loop, out string wrong)
+    {
+        const ulong Missing = ulong.MaxValue;
+        wrong = null;
+        int count = chain.Length;
+        Array.Copy(chain, passes, count);
+        var plan = new FilterPlan { Own = own, Final = final, Loop = loop, Held = Place.First };
+        const int first = 0, others = 2;
+        int target = loop ? first : 1, draws = 0;
+        Array.Fill(images, Missing);
+        images[first] = 0;
+        ulong expected = 0;
+        int source = first;
+        for (int i = 0; i < count; i++)
+        {
+            int output = i == count - 1 && count > 1 ? target : 4 + i;
+            ulong id = chain[i].Kind == Kind.Neutral ? 0UL : (ulong)(i + 1);
+            if (id != 0) expected = (expected << 3) | id;
+            if (chain[i].Kind == Kind.Foreign)
+            {
+                plan.Held = Place.Unity;
+                if (images[source] == Missing) { wrong = "effect " + i + " reads nothing"; return draws; }
+                images[output] = id != 0 ? (images[source] << 3) | id : images[source];
+                draws++;
+            }
+            else
+            {
+                var move = plan.Next(passes, i);
+                int from = move.From == Place.Unity ? source : move.From == Place.First ? first : move.From == Place.Final ? target : others + (int)move.From;
+                int to = move.To == Place.Unity ? output : move.To == Place.First ? first : move.To == Place.Final ? target : others + (int)move.To;
+                if (move.Act == Act.Rest)
+                {
+                    if (i == count - 1 && from != output) { wrong = "the target stays empty"; return draws; }
+                    if (chain[i].Kind != Kind.Neutral && !passes[i].Drawn) { wrong = "filter " + i + " is lost"; return draws; }
+                }
+                else
+                {
+                    if (from == to) { wrong = "filter " + i + " reads what it draws to"; return draws; }
+                    if (images[from] == Missing) { wrong = "filter " + i + " reads nothing"; return draws; }
+                    if (move.To >= Place.Own && move.To <= Place.Other && !own || move.To == Place.Final && !final) { wrong = "no such image"; return draws; }
+                    ulong next = images[from];
+                    if (id != 0) next = (next << 3) | id;
+                    if (move.Act == Act.Draw)
+                        for (int k = i + 1; k < move.End; k++)
+                            if (passes[k].Kind != Kind.Neutral)
+                            {
+                                if (passes[k].Kind != Kind.Local || passes[k].Drawn) { wrong = "filter " + k + " cannot join"; return draws; }
+                                passes[k].Drawn = true;
+                                next = (next << 3) | (uint)(k + 1);
+                            }
+                    images[to] = next;
+                    draws++;
+                }
+            }
+            if (source != first) images[source] = Missing;
+            source = output;
+        }
+        int end = count == 1 ? source : target;
+        if (images[end] != expected) wrong = $"shows {images[end]} instead of {expected}";
+        return draws;
     }
 
     static string Name(FilterPlan.Pass[] chain) => string.Join(" ", Array.ConvertAll(chain, p => p.Kind + (p.Steps > 1 ? "2" : "")));

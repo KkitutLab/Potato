@@ -368,7 +368,7 @@ internal sealed partial class VirtualFloorStore
             {
                 ref readonly var d = ref r.Descriptor;
                 if (id < d.Lo || id > d.Hi) break;
-                if (r.Log.Count == 0 || (id - d.Lo) % d.Stride != 0 && d.Type != E.RecolorTrack) continue;
+                if (r.Log.Count == 0 || d.Stride != 1 && (id - d.Lo) % d.Stride != 0 && d.Type != E.RecolorTrack) continue;
                 int index = 0;
                 if (consumed != 0 || backward)
                 {
@@ -923,10 +923,17 @@ internal sealed partial class VirtualFloorStore
         internal Channel(float value) : this() { From = To = value; }
         // The same for a channel that is all zero.
         internal void Rest(float value) { From = value; To = value; }
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal float At(double clock)
         {
             if (Duration <= 0 || clock >= Start + Duration) return To;
             if (clock <= Start) return From;
+            return EvaluateAt(clock);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private float EvaluateAt(double clock)
+        {
             float elapsed = (float)(clock - Start);
             float p = Ease is Ease.Linear or Ease.Unset ? elapsed / Duration :
                 EaseManager.Evaluate(Ease, null, elapsed, Duration, Ease is >= Ease.Flash and <= Ease.InOutFlash ? 1 : 1.70158f, 0);
@@ -957,6 +964,7 @@ internal sealed partial class VirtualFloorStore
         internal int Order;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static float Combined(in Channel axis, in Channel vector, double clock)
     {
         if (axis.Order == 0) return vector.At(clock);
@@ -1168,6 +1176,19 @@ internal sealed partial class VirtualFloorStore
         }
     }
 
+    // Stock advances running tweens before a planet lands, and starts new ones after it. False once SetFrame ran in this frame.
+    internal bool EvalLanding(int id, float unityTime, float tweenTime, out TilePose pose)
+    {
+        pose = default;
+        if (frames.Count == 0 || unityTime == this.unityTime) return false;
+        float clock = this.tweenTime;
+        this.tweenTime = tweenTime - clockOrigin;
+        FrameVersion++;
+        try { Eval(id, frameSong, out pose); }
+        finally { this.tweenTime = clock; FrameVersion++; }
+        return true;
+    }
+
     internal void Eval(int id, double songTime, out TilePose pose)
     {
         if ((uint)id >= Count) throw new ArgumentOutOfRangeException(nameof(id));
@@ -1321,7 +1342,8 @@ internal sealed partial class VirtualFloorStore
             tried = true;
             if (resume) goto Resume;
         }
-        randomIn.TryGetValue(id, out var random);
+        Vector3 random = default;
+        if (randomIn.Count != 0) randomIn.TryGetValue(id, out random);
         Query(id);
         bool setup = anim.In != Arrival.None;
         while (heapCount > 0 || arrive || depart || setup)
@@ -1389,7 +1411,7 @@ internal sealed partial class VirtualFloorStore
         pose = default;
         pose.Position.x = Combined(s.X, s.VectorX, clock); pose.Position.y = Combined(s.Y, s.VectorY, clock);
         pose.Scale.x = Combined(s.SX, s.VectorSX, clock); pose.Scale.y = Combined(s.SY, s.VectorSY, clock); pose.Scale.z = 1;
-        pose.Euler.z = s.Rotation.At(clock); pose.Order = s.Order; pose.Opacity = pose.HoldOpacity = alpha;
+        pose.Euler.z = s.Rotation.At(clock); pose.Order = s.Order; pose.Opacity = alpha;
         pose.Extend = s.Extend; pose.Glow = s.Glow.At(clock); pose.Color = color; pose.Shadow = s.Paint.Shadow; pose.IconColor = Color.white;
         pose.TopGlow = color; pose.BottomGlow = color; pose.TextureId = Skin(s.Paint); pose.TextureScale = s.Paint.TextureScale;
         pose.Style = s.Paint.Style; pose.Outline = s.Paint.Outline; pose.Body = pose.Top = pose.Bottom = true;

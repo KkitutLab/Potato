@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
@@ -265,6 +266,7 @@ internal sealed class FloorInstances : IDisposable
         for (int i = 0; i < late.Length; i++) Array.Resize(ref late[i], size * Words);
         Array.Resize(ref touched, size);
         for (int i = old; i < size; i++) Pages[i] = new FloorPage(i);
+        changed = true;
         return true;
     }
 
@@ -365,6 +367,7 @@ internal sealed class FloorInstances : IDisposable
     // Index of the lowest set bit, by the de Bruijn sequence.
     private static readonly byte[] position = { 0, 1, 28, 2, 29, 14, 24, 3, 30, 22, 20, 15, 25, 17, 4, 8,
         31, 27, 13, 23, 21, 19, 16, 7, 26, 12, 18, 6, 11, 5, 10, 9 };
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static int Low(uint bits) => position[unchecked((bits & (0 - bits)) * 0x077CB531u) >> 27];
 
     internal int Collect(int page, Span<(int First, int Count)> ranges)
@@ -391,26 +394,19 @@ internal sealed class FloorInstances : IDisposable
     internal unsafe void Upload(Material material)
     {
         Span<(int First, int Count)> ranges = stackalloc (int, int)[MaxRanges];
-        var data = ring[0];
-        if (data == null || !data.IsValid() || data.count != Records.Length)
-        {
-            for (int i = 0; i < Buffers; i++)
-            {
-                ring[i]?.Dispose();
-                ring[i] = new GraphicsBuffer(GraphicsBuffer.Target.Structured, Records.Length, Stride);
-                ring[i].SetData(Records);
-            }
-            material.SetBuffer("_PotatoData", ring[0]);
-            turn = 0;
-            Array.Clear(dirty, 0, dirty.Length);
-            foreach (var missed in late) Array.Clear(missed, 0, missed.Length);
-            Array.Clear(touched, 0, touched.Length);
-            changed = false;
-            return;
-        }
-        if (!changed) return;
+        var data = ring[turn % Buffers];
+        if (!changed && data != null && data.IsValid()) return;
         changed = false;
-        data = ring[++turn % Buffers];
+        ref var next = ref ring[++turn % Buffers];
+        // Each buffer grows on its own turn. All of them at once are up to 19 MB in one frame.
+        bool full = next == null || !next.IsValid() || next.count != Records.Length;
+        if (full)
+        {
+            next?.Dispose();
+            next = new GraphicsBuffer(GraphicsBuffer.Target.Structured, Records.Length, Stride);
+            next.SetData(Records);
+        }
+        data = next;
         material.SetBuffer("_PotatoData", data);
         // The array overload of SetData inspects the element type through reflection on every call.
         fixed (FloorInstance* first = Records)
@@ -419,7 +415,7 @@ internal sealed class FloorInstances : IDisposable
             for (int page = 0; page < Pages.Length; page++)
             {
                 int n = Collect(page, ranges), start = page * PageRecords;
-                for (int i = 0; i < n; i++)
+                for (int i = 0; i < n && !full; i++)
                     data.SetData(all, start + ranges[i].First, start + ranges[i].First, ranges[i].Count);
             }
         }

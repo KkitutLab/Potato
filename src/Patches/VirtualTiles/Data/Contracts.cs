@@ -61,7 +61,7 @@ internal struct FloorSample
 internal struct TilePose
 {
     public Vector3 Position, Euler, Scale;
-    public float Opacity, Glow, Extend, HoldOpacity, TextureScale, IconAngle, IconScale;
+    public float Opacity, Glow, Extend, TextureScale, IconAngle, IconScale;
     public float Flash, FlashColor;
     public Color Color, Shadow, IconColor, TopGlow, BottomGlow;
     public Vector4 UV2Offset;
@@ -211,7 +211,7 @@ internal sealed class ChartDraft : IDisposable
         Presence[floor >> 6] |= 1UL << floor;
     }
 
-    internal void Append(List<ActionRef> rows, ActionRef row, byte[] data)
+    internal void Append(List<ActionRef> rows, ActionRef row, byte[] data, int start = 0)
     {
         row.Offset = length;
         if (length + row.Length > 256L * Page) throw new FormatException("Packed action budget exceeded");
@@ -220,7 +220,7 @@ internal sealed class ChartDraft : IDisposable
             int offset = (int)(length % Page);
             if (offset == 0) slabs.Add(new byte[Page]);
             int n = Math.Min(Page - offset, row.Length - i);
-            Buffer.BlockCopy(data, i, slabs[slabs.Count - 1], offset, n);
+            Buffer.BlockCopy(data, start + i, slabs[slabs.Count - 1], offset, n);
             length += n;
             i += n;
         }

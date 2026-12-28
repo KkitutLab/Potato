@@ -273,7 +273,8 @@ static partial class Program
                 foreach (var type in new[] { typeof(File), typeof(RDFile) })
                     foreach (var read in type.GetMethods().Where(m => m.Name == "ReadAllText"))
                         h.Patch(read, prefix: Hook(nameof(Read)));
-                h.Patch(AccessTools.DeclaredMethod(AccessTools.TypeByName("UnityFileDialog.FileBrowser"), "PickFile"), prefix: Hook(nameof(Pick)));
+                h.Patch(AccessTools.DeclaredMethod(AccessTools.TypeByName("UnityFileDialog.FileBrowser") ??
+                    Assembly.Load("UnityFileDialog").GetType("UnityFileDialog.FileBrowser"), "PickFile"), prefix: Hook(nameof(Pick)));
                 Skip(typeof(AudioManager), "StopLoadingMP3File");
                 Skip(typeof(UnityEngine.Object), "Destroy", typeof(UnityEngine.Object));
                 h.Patch(AccessTools.DeclaredMethod(typeof(scnEditor), "ClearAllFloorOffsets"), prefix: Hook(nameof(Clear)));

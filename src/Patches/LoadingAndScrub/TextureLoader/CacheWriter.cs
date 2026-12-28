@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
+using HarmonyLib;
 using Unity.Collections.LowLevel.Unsafe;
 using UnityEngine;
 
@@ -96,12 +97,18 @@ internal static class CacheWriter
         }
     }
 
+    private static readonly AccessTools.FieldRef<scrController> controller =
+        AccessTools.StaticFieldRefAccess<scrController>(AccessTools.Field(typeof(scrController), "_instance"));
+
+    // A level that the stock loader took over has no virtual runtime. These only read fields, which any thread may do.
+    private static bool Playing => VirtualTileRuntime.Running || controller() is { gameworld: true, paused: false } level && level;
+
     private static void Run()
     {
-        byte[] buffer = null;
+        byte[] buffer = null, blocks = null;
         while (true)
         {
-            while (VirtualTileRuntime.Running || TexturePrefetch.Loading) Thread.Sleep(100);
+            while (Playing || TexturePrefetch.Loading) Thread.Sleep(100);
             TexturePrefetch.Image image;
             lock (queue)
             {
@@ -122,7 +129,7 @@ internal static class CacheWriter
                     if (!image.Fill(ref buffer)) continue;
                 }
                 if (!TextureCache.Write(image.Load, image.Path, image.Form, image.Length, image.Time, image.Wide, image.High, image.Format,
-                    image.Pixels, size)) Drop(image.Load);
+                    image.Pixels, size, ref blocks)) Drop(image.Load);
             }
             // The next load decodes this file again.
             catch (Exception) { }

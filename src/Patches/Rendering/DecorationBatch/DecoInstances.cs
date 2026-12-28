@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using UnityEngine;
 
@@ -57,8 +58,10 @@ internal static partial class DecoBatch
             internal int Count;
 
             // Offsets arrive in ascending order. Close edits share one driver call.
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
             internal void Add(int offset, int gap) => Add(offset, offset + 1, gap);
 
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
             internal void Add(int start, int end, int gap)
             {
                 if (Count != 0 && start - Items[Count - 1].End <= gap)
@@ -208,12 +211,15 @@ internal static partial class DecoBatch
             Move(offset);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal void Change(int offset) => changed[offset >> 5] |= 1u << (offset & 31);
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private void Move(int offset) => moved[offset >> 10] |= 1u << ((offset >> 5) & 31);
 
         internal int Words => changed.Length;
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal uint Take(int word)
         {
             uint bits = changed[word];
@@ -221,8 +227,10 @@ internal static partial class DecoBatch
             return bits;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal bool IsActive(int offset) => (active[offset >> 5] & (1u << (offset & 31))) != 0;
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal uint ActiveWord(int word) => active[word];
 
         internal void Write(int offset, in Vector3 a, in Vector3 b, in Vector3 c, in Vector3 d, in Color tint)
@@ -262,6 +270,7 @@ internal static partial class DecoBatch
         internal void MoveAll()
         {
             for (int i = 0; i < boxes.Length; i++) moved[i >> 5] |= 1u << (i & 31);
+            box = Box.Empty;
         }
 
         // Four equal, finite corners cover no pixels.
@@ -280,52 +289,114 @@ internal static partial class DecoBatch
 
         // The same bounds as a dense vertex scan. Only blocks with an edit are read
         // again, unless one of them held an outer edge of the page.
-        internal Bounds Bounds()
+        internal unsafe Bounds Bounds(bool zOnly = false)
         {
             bool scan = false;
-            for (int i = 0; i < moved.Length; i++)
-            {
-                uint bits = moved[i];
-                moved[i] = 0;
-                while (bits != 0)
+            fixed (DecoInstance* rec = Records)
+                for (int i = 0; i < moved.Length; i++)
                 {
-                    int word = i * 32 + Pop(ref bits);
-                    // Locals stay in registers, unlike the fields of a box.
-                    float x0 = float.PositiveInfinity, y0 = x0, z0 = x0, x1 = float.NegativeInfinity, y1 = x1, z1 = x1;
-                    uint live = active[word];
-                    while (live != 0)
+                    uint bits = moved[i];
+                    if (bits == 0) continue;
+                    moved[i] = 0;
+                    while (bits != 0)
                     {
-                        ref var r = ref Records[word * 32 + Pop(ref live)];
-                        float a = r.A.x, b = r.B.x, c = r.C.x, d = r.D.x;
-                        if (a < x0) x0 = a; if (a > x1) x1 = a;
-                        if (b < x0) x0 = b; if (b > x1) x1 = b;
-                        if (c < x0) x0 = c; if (c > x1) x1 = c;
-                        if (d < x0) x0 = d; if (d > x1) x1 = d;
-                        a = r.A.y; b = r.B.y; c = r.C.y; d = r.D.y;
-                        if (a < y0) y0 = a; if (a > y1) y1 = a;
-                        if (b < y0) y0 = b; if (b > y1) y1 = b;
-                        if (c < y0) y0 = c; if (c > y1) y1 = c;
-                        if (d < y0) y0 = d; if (d > y1) y1 = d;
-                        a = r.A.z; b = r.B.z; c = r.C.z; d = r.D.z;
-                        if (a < z0) z0 = a; if (a > z1) z1 = a;
-                        if (b < z0) z0 = b; if (b > z1) z1 = b;
-                        if (c < z0) z0 = c; if (c > z1) z1 = c;
-                        if (d < z0) z0 = d; if (d > z1) z1 = d;
+                        int word = i * 32 + Pop(ref bits);
+                        uint live = active[word];
+                        if (zOnly)
+                        {
+                            float z0 = float.PositiveInfinity, z1 = float.NegativeInfinity;
+                            if (live == ~0u)
+                            {
+                                for (DecoInstance* p = rec + word * 32, stop = p + 32; p < stop; p++)
+                                    GrowZ(p, ref z0, ref z1);
+                            }
+                            else
+                            {
+                                DecoInstance* basePtr = rec + word * 32;
+                                while (live != 0)
+                                    GrowZ(basePtr + Pop(ref live), ref z0, ref z1);
+                            }
+                            ref var slot = ref boxes[word];
+                            scan |= slot.Z0 == box.Z0 && z0 > box.Z0 || slot.Z1 == box.Z1 && z1 < box.Z1;
+                            slot.Z0 = z0; slot.Z1 = z1;
+                            if (z0 < box.Z0) box.Z0 = z0;
+                            if (z1 > box.Z1) box.Z1 = z1;
+                            continue;
+                        }
+                        // Locals stay in registers, unlike the fields of a box.
+                        float x0 = float.PositiveInfinity, y0 = x0, z0b = x0, x1 = float.NegativeInfinity, y1 = x1, z1b = x1;
+                        if (live == ~0u)
+                        {
+                            for (DecoInstance* p = rec + word * 32, stop = p + 32; p < stop; p++)
+                                Grow(p, ref x0, ref y0, ref z0b, ref x1, ref y1, ref z1b);
+                        }
+                        else
+                        {
+                            DecoInstance* basePtr = rec + word * 32;
+                            while (live != 0)
+                                Grow(basePtr + Pop(ref live), ref x0, ref y0, ref z0b, ref x1, ref y1, ref z1b);
+                        }
+                        var next = new Box { X0 = x0, Y0 = y0, Z0 = z0b, X1 = x1, Y1 = y1, Z1 = z1b };
+                        scan |= box.Shrinks(boxes[word], next);
+                        boxes[word] = next;
+                        box.Add(next);
                     }
-                    var next = new Box { X0 = x0, Y0 = y0, Z0 = z0, X1 = x1, Y1 = y1, Z1 = z1 };
-                    scan |= box.Shrinks(boxes[word], next);
-                    boxes[word] = next;
-                    box.Add(next);
                 }
-            }
             if (scan)
             {
-                box = Box.Empty;
-                for (int i = 0; i < boxes.Length; i++) box.Add(boxes[i]);
+                if (zOnly)
+                {
+                    float z0 = float.PositiveInfinity, z1 = float.NegativeInfinity;
+                    for (int i = 0; i < boxes.Length; i++)
+                    {
+                        if (boxes[i].Z0 < z0) z0 = boxes[i].Z0;
+                        if (boxes[i].Z1 > z1) z1 = boxes[i].Z1;
+                    }
+                    box.Z0 = z0; box.Z1 = z1;
+                }
+                else
+                {
+                    box = Box.Empty;
+                    for (int i = 0; i < boxes.Length; i++) box.Add(boxes[i]);
+                }
             }
+            if (zOnly) return new Bounds(new Vector3(0, 0, (box.Z0 + box.Z1) * .5f), new Vector3(0, 0, box.Z1 - box.Z0 + .002f));
             var min = new Vector3(box.X0, box.Y0, box.Z0);
             var max = new Vector3(box.X1, box.Y1, box.Z1);
             return new Bounds((min + max) * .5f, max - min + Vector3.one * .002f);
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            static void GrowZ(DecoInstance* r, ref float z0, ref float z1)
+            {
+                float a = r->A.z, b = r->B.z, c = r->C.z, d = r->D.z;
+                if (a == b && a == c && a == d)
+                {
+                    if (a < z0) z0 = a; if (a > z1) z1 = a;
+                }
+                else
+                {
+                    if (a < z0) z0 = a; if (a > z1) z1 = a;
+                    if (b < z0) z0 = b; if (b > z1) z1 = b;
+                    if (c < z0) z0 = c; if (c > z1) z1 = c;
+                    if (d < z0) z0 = d; if (d > z1) z1 = d;
+                }
+            }
+
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            static void Grow(DecoInstance* r, ref float x0, ref float y0, ref float z0, ref float x1, ref float y1, ref float z1)
+            {
+                float a = r->A.x, b = r->B.x, c = r->C.x, d = r->D.x;
+                if (a < x0) x0 = a; if (a > x1) x1 = a;
+                if (b < x0) x0 = b; if (b > x1) x1 = b;
+                if (c < x0) x0 = c; if (c > x1) x1 = c;
+                if (d < x0) x0 = d; if (d > x1) x1 = d;
+                a = r->A.y; b = r->B.y; c = r->C.y; d = r->D.y;
+                if (a < y0) y0 = a; if (a > y1) y1 = a;
+                if (b < y0) y0 = b; if (b > y1) y1 = b;
+                if (c < y0) y0 = c; if (c > y1) y1 = c;
+                if (d < y0) y0 = d; if (d > y1) y1 = d;
+                GrowZ(r, ref z0, ref z1);
+            }
         }
 
         // One value covers start to end, which lie in one compiled run and one block.

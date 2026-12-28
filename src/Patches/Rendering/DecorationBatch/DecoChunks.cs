@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
 using UnityEngine;
@@ -15,9 +16,31 @@ internal static partial class DecoBatch
     // The layers of the members of a page that shares its depth with native images.
     private static int[][] pageLayers;
     private static bool[] nativeAtSlot;
-    private static Dictionary<long, (int Page, int Offset)> offsets;
+    private static (int Slot, int Page, int Offset)[][] multiOffsets;
     private static int[] lastSlot;
     private static (int Page, int Offset)[] lastOffset;
+
+    private static (int Page, int Offset) FindOffset(int id, int slot)
+    {
+        var list = multiOffsets[id];
+        if (list.Length <= 16)
+        {
+            for (int i = 0; i < list.Length; i++)
+                if (list[i].Slot == slot) return (list[i].Page, list[i].Offset);
+        }
+        else
+        {
+            int lo = 0, hi = list.Length - 1;
+            while (lo <= hi)
+            {
+                int mid = (lo + hi) >> 1;
+                int s = list[mid].Slot;
+                if (s == slot) return (list[mid].Page, list[mid].Offset);
+                if (s < slot) lo = mid + 1; else hi = mid - 1;
+            }
+        }
+        throw new KeyNotFoundException($"Missing page offset for decoration {id} slot {slot}");
+    }
 
     private static void CompileSlots(DecoStore store)
     {
@@ -34,10 +57,21 @@ internal static partial class DecoBatch
         }
         var result = new List<int[]>(slots.Count);
         var kept = new List<int>(slots.Count);
-        offsets = new();
         lastSlot = new int[rows.Length];
         Array.Fill(lastSlot, -1);
         lastOffset = new (int, int)[rows.Length];
+        multiOffsets = null;
+        var counts = new int[rows.Length];
+        foreach (var pair in slots)
+            foreach (int id in pair.Value)
+                if (rows[id].Owned) counts[id]++;
+        for (int id = 0; id < counts.Length; id++)
+            if (counts[id] > 1)
+            {
+                multiOffsets ??= new (int, int, int)[rows.Length][];
+                multiOffsets[id] = new (int, int, int)[counts[id]];
+                counts[id] = 0;
+            }
         foreach (var pair in slots)
         {
             var ids = new List<int>(pair.Value.Count);
@@ -48,12 +82,17 @@ internal static partial class DecoBatch
             for (int i = 0; i < ids.Count; i++)
             {
                 int id = ids[i];
-                offsets.Add(DecoStore.MemberKey(id, pair.Key), (pageIndex, i));
                 if (lastSlot[id] == -1) { lastSlot[id] = pair.Key; lastOffset[id] = (pageIndex, i); }
+                if (multiOffsets != null && multiOffsets[id] is { } list)
+                    list[counts[id]++] = (pair.Key, pageIndex, i);
             }
             result.Add(ids.ToArray());
             kept.Add(pair.Key);
         }
+        if (multiOffsets != null)
+            for (int id = 0; id < multiOffsets.Length; id++)
+                if (multiOffsets[id] is { Length: > 16 } list)
+                    Array.Sort(list, static (a, b) => a.Slot.CompareTo(b.Slot));
         pages = result.ToArray();
         pageSlots = kept.ToArray();
         runCapacity = new int[pages.Length];
@@ -100,16 +139,12 @@ internal static partial class DecoBatch
     }
 
     // Clear the least significant set bit and return its ascending offset.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static int Pop(ref uint bits)
     {
-        uint x = bits;
+        int i = FloorInstances.Low(bits);
         bits &= bits - 1;
-        int i = 0;
-        if ((x & 65535) == 0) { i += 16; x >>= 16; }
-        if ((x & 255) == 0) { i += 8; x >>= 8; }
-        if ((x & 15) == 0) { i += 4; x >>= 4; }
-        if ((x & 3) == 0) { i += 2; x >>= 2; }
-        return i + ((x & 1) == 0 ? 1 : 0);
+        return i;
     }
 
     internal struct Run
@@ -565,7 +600,7 @@ internal static partial class DecoBatch
                 int slot = DecoStore.Slot(s.Depth);
                 if (lastSlot[id] != slot)
                 {
-                    lastOffset[id] = offsets[DecoStore.MemberKey(id, slot)];
+                    lastOffset[id] = FindOffset(id, slot);
                     lastSlot[id] = slot;
                 }
                 var next = lastOffset[id];
@@ -1190,7 +1225,7 @@ internal static partial class DecoBatch
                 // Growing the submesh list makes Unity recompute bounds from slot numbers.
                 bool resized = total > mesh.subMeshCount;
                 if (resized) mesh.subMeshCount = total;
-                var bounds = page.Bounds();
+                var bounds = page.Bounds(v.planar);
                 if (v.planar) bounds = new Bounds(new Vector3(0, 0, bounds.center.z), new Vector3(Wide, Wide, bounds.size.z));
                 // A renderer culls and sorts by the mesh bounds. Submesh bounds follow layout changes only,
                 // because every SetSubMesh call costs more than the rest of a one-quad update.
