@@ -16,11 +16,11 @@ internal static class TurningFloors
     internal static void Install(Harmony h)
     {
         h.Patch(AccessTools.DeclaredMethod(typeof(FloorMesh), "UpdateAllRequired"), prefix: new HarmonyMethod(typeof(TurningFloors), nameof(Take)));
-        foreach (string name in new[] { "ClearDecorations", "ResetDecorations" })
-            h.Patch(AccessTools.DeclaredMethod(typeof(scrDecorationManager), name), prefix: new HarmonyMethod(typeof(TurningFloors), nameof(Clear)));
+        h.Patch(AccessTools.DeclaredMethod(typeof(scrDecorationManager), "ClearDecorations"), prefix: new HarmonyMethod(typeof(TurningFloors), nameof(Clear)));
+        h.Patch(AccessTools.DeclaredMethod(typeof(scrDecorationManager), "ResetDecorations"), prefix: new HarmonyMethod(typeof(TurningFloors), nameof(Reset)));
         h.Patch(AccessTools.DeclaredMethod(typeof(scnGame), "OnDestroy"), prefix: new HarmonyMethod(typeof(TurningFloors), nameof(Clear)));
-        Main.RenderRestoreHook -= Clear;
-        Main.RenderRestoreHook += Clear;
+        Main.RenderRestoreHook -= Restore;
+        Main.RenderRestoreHook += Restore;
     }
 
     private static void Take()
@@ -44,13 +44,22 @@ internal static class TurningFloors
         return true;
     }
 
+    // The floors get their first angle next. Stock would keep a mesh of the angle they have now.
+    private static void Reset()
+    {
+        foreach (var floor in meshes.Keys) if (floor) floor.meshChanged = true;
+        Clear();
+    }
+
+    private static void Restore()
+    {
+        foreach (var floor in meshes.Keys) if (floor) floor.UpdateMesh();
+        Clear();
+    }
+
     private static void Clear()
     {
-        foreach (var pair in meshes)
-        {
-            if (pair.Key) pair.Key.UpdateMesh();
-            Object.Destroy(pair.Value);
-        }
+        foreach (var mesh in meshes.Values) Object.Destroy(mesh);
         meshes.Clear();
     }
 }
