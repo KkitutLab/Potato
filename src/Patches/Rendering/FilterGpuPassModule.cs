@@ -11,8 +11,6 @@ namespace Potato;
 public sealed class FilterGpuPassModule : IPotatoModule
 {
     public string Id => nameof(PotatoSettings.FilterPropertyIds);
-    public string DisplayName => "Filter IDs, temporary lifetimes and resolution";
-    public string Category => "Rendering & Decos";
     public bool IsEnabled(PotatoSettings s) => s.FilterPropertyIds || s.ExtraFilterLifetimeFix || NormalizeScale(s.RenderScale) < 1f ||
         (s.FilterReflectionAndBlitFix && NormalizeScale(s.FilterResolutionScale) < 1f);
 
@@ -89,7 +87,6 @@ public sealed class FilterGpuPassModule : IPotatoModule
     private static bool Extra(MonoBehaviour __instance, RenderTexture sourceTexture, RenderTexture destTexture,
         ref float ___TimeX, ref Material ___SCMaterial)
     {
-        CustomFpsRenderModule.Effect(__instance);
         if (!Main.Settings.ExtraFilterLifetimeFix || !RenderGuard.Gameplay() || sourceTexture == null) return true;
         int divisor;
         float amount, a, b, c;

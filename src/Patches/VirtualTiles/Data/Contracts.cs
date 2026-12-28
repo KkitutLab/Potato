@@ -149,7 +149,7 @@ internal struct VirtualHoldRecord
 
 internal struct VirtualCheckpointRecord
 {
-    public int Id, Offset;
+    public int Offset;
     public bool ScrubFourBack;
 }
 
@@ -178,11 +178,6 @@ internal struct VirtualBoundsSummary
 {
     public Bounds Swept;
     public double Earliest, Latest;
-}
-
-internal struct VirtualAudioScheduleSummary
-{
-    public int Sounds, HoldSounds, Holds, Regions;
 }
 
 internal struct ActionRef

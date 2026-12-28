@@ -50,9 +50,6 @@ internal sealed partial class VirtualFloorStore : IDisposable
     internal IReadOnlyList<VirtualHoldSoundRecord> HoldSounds => holdSounds;
     internal IReadOnlyList<VirtualHoldRecord> Holds => holds;
     internal IReadOnlyList<VirtualRegionRecord> Regions => regions;
-    internal IReadOnlyList<VirtualCheckpointRecord> Checkpoints => checkpoints;
-    internal VirtualAudioScheduleSummary AudioSummary => new() { Sounds = sounds.Count, HoldSounds = holdSounds.Count,
-        Holds = holds.Count, Regions = regions.Count };
     internal int Count { get; private set; }
     internal float[] Angles => angles;
     internal string LegacyPath;
@@ -538,7 +535,7 @@ internal sealed partial class VirtualFloorStore : IDisposable
                 int offset = e.TryGet<int>("tileOffset", out var t) ? Math.Min(Count - 2 - i, Math.Max(-i, t)) : 0;
                 flags[i] |= Hit;
                 checkpointIndex[i] = checkpoints.Count;
-                checkpoints.Add(new VirtualCheckpointRecord { Id = i, Offset = offset, ScrubFourBack = e.GetBool("scrubFourBack") });
+                checkpoints.Add(new VirtualCheckpointRecord { Offset = offset, ScrubFourBack = e.GetBool("scrubFourBack") });
                 break;
             case E.AnimateTrack: case E.ChangeTrack: case E.ColorTrack:
                 TrackChange(e, ref carry, ref a);

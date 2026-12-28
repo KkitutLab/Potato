@@ -47,10 +47,9 @@ internal static partial class DecoBatch
         if (!depthOnly || !depthOnly.isSupported) { Main.Warn("Hidden decorations stay drawn: no depth shader."); return; }
         if (GpuPrograms.Load(DecoQuadProgram.Bundle, OpaqueDraws, "decoopaque") is not { } shaders) return;
         opaqueProgram = shaders[0];
-        emptyCells = EmptyDraws(opaqueProgram) && GpuPrograms.CellDraws(legacyProgram) && GpuPrograms.CellDraws(modernProgram);
+        emptyCells = EmptyDraws(opaqueProgram) && GpuPrograms.CellDraws(legacyProgram);
         if (!emptyCells) Main.Warn("Transparent decoration parts stay drawn: the self-test failed.");
-        occlusion = GpuPrograms.OcclusionDraws(legacyProgram, DepthOnly()) &&
-            GpuPrograms.OcclusionDraws(modernProgram, DepthOnly()) && OpaqueDraws(opaqueProgram);
+        occlusion = GpuPrograms.OcclusionDraws(legacyProgram, DepthOnly()) && OpaqueDraws(opaqueProgram);
         if (!occlusion) Main.Warn("Hidden decorations stay drawn: the depth self-test failed.");
     }
 

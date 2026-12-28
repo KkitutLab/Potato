@@ -7,15 +7,12 @@ using System.Runtime.CompilerServices;
 using HarmonyLib;
 using UnityEngine;
 using UnityStandardAssets.ImageEffects;
-using ModEntry = UnityModManagerNet.UnityModManager.ModEntry;
 
 namespace Potato;
 
 internal sealed class FilterRenderOptModule : IPotatoModule
 {
     public string Id => nameof(FilterRenderOptModule);
-    public string DisplayName => "Filter uniform uploads and scratch textures";
-    public string Category => "Rendering & Decos";
     public bool IsEnabled(PotatoSettings s) => s.FilterPropertyIds;
 
     // Single-pass effects with a private material, one setter per property and destruction on disable.
@@ -46,7 +43,6 @@ internal sealed class FilterRenderOptModule : IPotatoModule
     private static ConditionalWeakTable<Material, Uniforms> cache = new();
     private static ConditionalWeakTable<MonoBehaviour, Uniforms> owners = new();
     internal static int generation;
-    private static ModEntry entry;
     internal static bool Installed { get; private set; }
 
     public void Apply(Harmony harmony, PotatoContext ctx)
@@ -55,10 +51,6 @@ internal sealed class FilterRenderOptModule : IPotatoModule
         foreach (var effect in effects) harmony.Patch(FilterGpuPassModule.Render(effect), transpiler: render);
         harmony.Patch(AccessTools.DeclaredMethod(typeof(scrVfxPlus), "ScrubToTime"),
             prefix: new HarmonyMethod(typeof(FilterRenderOptModule), nameof(Invalidate)));
-        harmony.Patch(AccessTools.DeclaredMethod(typeof(CameraMotionBlur), "OnDisable"),
-            prefix: new HarmonyMethod(typeof(FilterRtPool), nameof(FilterRtPool.Disable)));
-        // VideoBloom and its base classes declare no OnDisable callback.
-        FilterRtPool.Prepare();
         // Filters that may rest or join, and the effects that may then read or draw to another image.
         FilterFusion.Apply(harmony, effects.Concat(new[]
         {
@@ -72,15 +64,11 @@ internal sealed class FilterRenderOptModule : IPotatoModule
             typeof(PolarScreen), typeof(CameraMotionBlur), typeof(VideoBloom)
         }));
         FilterChain.Apply(harmony);
-        entry = ctx?.Entry;
-        if (entry != null) entry.OnLateUpdate += ReleaseInactive;
         Installed = true;
     }
 
     internal static bool Fuse(MonoBehaviour __instance, ref RenderTexture __0, ref RenderTexture __1) =>
         FilterFusion.Render(__instance, ref __0, ref __1);
-
-    private static void ReleaseInactive(ModEntry _, float dt) => FilterRtPool.Prune();
 
     internal static void Invalidate() => generation++;
 
@@ -94,18 +82,14 @@ internal sealed class FilterRenderOptModule : IPotatoModule
     {
         Invalidate();
         FilterFusion.Forget();
-        FilterRtPool.Clear();
     }
 
     internal static void Shutdown()
     {
         Installed = false;
-        if (entry != null) entry.OnLateUpdate -= ReleaseInactive;
-        entry = null;
         cache = new();
         owners = new();
         FilterFusion.Shutdown();
-        FilterRtPool.Clear();
     }
 
     internal sealed class Uniforms

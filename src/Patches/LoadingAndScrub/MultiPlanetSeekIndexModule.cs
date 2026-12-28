@@ -9,8 +9,6 @@ namespace Potato;
 public sealed class MultiPlanetSeekIndexModule : IPotatoModule
 {
     public string Id => nameof(PotatoSettings.MultiPlanetSeekIndex);
-    public string DisplayName => "Multi-planet seek index";
-    public string Category => "Loading & Scrub";
     public bool IsEnabled(PotatoSettings settings) => settings.MultiPlanetSeekIndex;
     public void OnResetCaches() { }
 

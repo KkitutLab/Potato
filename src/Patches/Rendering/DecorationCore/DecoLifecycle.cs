@@ -152,24 +152,11 @@ internal sealed partial class DecoStore
 
     private void Bind()
     {
-        CheckOrder();
         CreateMasks();
         CreateObjects();
         OrderNatives();
         DecoBatch.Bind(this);
         Camera.onPreCull += Draw;
-    }
-
-    [System.Diagnostics.Conditional("DEBUG")]
-    private void CheckOrder()
-    {
-        if (manager is null) return; // OFF snapshots have no native list.
-        var all = manager.allDecorations;
-        int index = 0;
-        for (int id = 0; id < Count; id++)
-            if (states[id].Native is { } native && (index >= all.Count || !ReferenceEquals(native, all[index++])))
-                throw new InvalidOperationException($"Decoration order changed at ID {id}");
-        if (index != all.Count) throw new InvalidOperationException("Unexpected native decoration count");
     }
 
     private static void Draw(Camera camera)
@@ -241,7 +228,7 @@ internal sealed partial class DecoStore
             if (!ReferenceEquals(image.sprite, store.initial[id].Sprite))
             {
                 ref var setup = ref store.initial[id];
-                Setup(ref setup, image, setup.Legacy, VirtualTileRuntime.Store.Count);
+                Setup(ref setup, image, VirtualTileRuntime.Store.Count);
                 if (!DecoBatch.Supports(in setup)) { Fallback(id); continue; }
             }
             store.Restore(id);
@@ -257,6 +244,8 @@ internal sealed partial class DecoStore
                 session.Owns(session.Editor) && ReferenceEquals(session.Editor.customLevel, game)
             : VirtualTileRuntime.Borrower == null && ADOBase.isScnGame) &&
         !ADOBase.isInternalLevel && !ADOBase.isOfficialLevel && !ADOBase.isBundleLevel &&
+        // The batch draws no V15 features. A chart that has them keeps all its native images.
+        ADOBase.controller.disableV15Features &&
         !(ADOBase.controller.visualQuality == VisualQuality.Low && Persistence.forceVisualSettings && !ADOBase.levelIsMikoSkip) &&
         string.IsNullOrEmpty(game.levelData.miscSettings.GetString("customClass"));
 

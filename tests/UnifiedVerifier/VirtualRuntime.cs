@@ -430,7 +430,7 @@ static partial class Program
                 return p.Prefixes.Concat(p.Postfixes).Concat(p.Transpilers).Concat(p.Finalizers)
                     .Count(x => x.owner == PatchRegistry.HarmonyId);
             }), "Patch count changed during refresh");
-            Require(ctx.Registry.Failures.Count == 0 && ctx.Registry.Applied.Count == 25 &&
+            Require(ctx.Registry.Failures.Count == 0 && ctx.Registry.Applied.Count == 21 &&
                 ctx.Registry.Applied.SequenceEqual(ctx.Registry.Modules) && ctx.Registry.Applied.Any(m => m is VolumeTrackZeroAllocModule),
                 "Quartz module rollback: " + string.Join("; ", ctx.Registry.Failures.Values));
             var volume = AccessTools.DeclaredMethod(typeof(VolumeTrackZeroAllocModule), "Volume");
@@ -441,7 +441,7 @@ static partial class Program
             Require(order.SequenceEqual(first ? new[] { sequence, volume } : new[] { volume, sequence }) &&
                 body.Count(c => c.Calls(sequenceFor)) == 1 && body.Any(c => c.Calls(count)) == !first,
                 "Volume and TrackSequence patch order or rewrite");
-            Console.WriteLine("3.0.1 Volume + TrackSequence: 25/25 applied, 0 failures, 0 rollbacks PASS");
+            Console.WriteLine("3.0.1 Volume + TrackSequence: 21/21 applied, 0 failures, 0 rollbacks PASS");
             Require(VirtualModCompat.Observed, "Missing foreign judgment callbacks");
             ProxyLeases();
             CheckEditorEvents();

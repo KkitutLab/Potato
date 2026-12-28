@@ -1,5 +1,4 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
 
 namespace Potato;
@@ -47,15 +46,4 @@ public static class ScratchList<T>
 public static class ScratchHashSet<T>
 {
     public static ScratchLease<HashSet<T>> Rent() => new(static () => new HashSet<T>(), static set => set.Clear());
-}
-
-public static class BitArrayPool
-{
-    public static ScratchLease<BitArray> Rent(int length)
-    {
-        if (length < 0) throw new ArgumentOutOfRangeException(nameof(length));
-        var lease = new ScratchLease<BitArray>(static () => new BitArray(0), static bits => bits.SetAll(false));
-        lease.Value.Length = length;
-        return lease;
-    }
 }

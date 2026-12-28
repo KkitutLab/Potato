@@ -89,8 +89,6 @@ public static class HexColorFastParser
 public sealed class FastJsonAndDecodeModule : IPotatoModule
 {
     public string Id => nameof(PotatoSettings.FastJsonAndDecode);
-    public string DisplayName => "JSON parsing and decoding";
-    public string Category => "Loading & Scrub";
     public bool IsEnabled(PotatoSettings settings) => settings.FastJsonAndDecode;
     public void OnResetCaches() => Invalidate();
 
@@ -448,10 +446,7 @@ public sealed class FastJsonAndDecodeModule : IPotatoModule
     public static Texture2D GuardSprite(Texture2D texture, ref LoadResult status)
     {
         if (ReferenceEquals(texture, null) && status == LoadResult.Successful)
-        {
             status = LoadResult.Error;
-            PotatoStats.BrokenSprites++;
-        }
         return texture;
     }
 

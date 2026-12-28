@@ -13,7 +13,7 @@ internal sealed partial class DecoStore
         bool blended = false;
         for (int id = 0; id < Count; id++) blended |= states[id].Native is null && states[id].Blend != DecorationBlendMode.None;
         // Of all rows with the same depth stock draws the particles first, before it copies the screen for blended images.
-        if (ADOBase.controller.disableV15Features) OrderParticles(layers == null ? 2998 : ParticleQueue);
+        OrderParticles(layers == null ? 2998 : ParticleQueue);
         DecoBatch.OrderCopies(layers == null ? 2999 : CopyQueue);
         if (objects != null) foreach (var row in objects) row?.SetQueue(ObjectQueue);
         if (layers != null) for (int id = 0; id < Count; id++) PlaceObject(id, ObjectQueue);

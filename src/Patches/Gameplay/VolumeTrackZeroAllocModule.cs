@@ -10,8 +10,6 @@ namespace Potato;
 public sealed class VolumeTrackZeroAllocModule : IPotatoModule
 {
     public string Id => nameof(VolumeTrackZeroAllocModule);
-    public string DisplayName => "Volume tracks";
-    public string Category => "Gameplay & VFX";
     public bool IsEnabled(PotatoSettings settings) => settings.VolumeTrackZeroAlloc;
     public void OnResetCaches() { }
 
@@ -97,5 +95,6 @@ public sealed class VolumeTrackZeroAllocModule : IPotatoModule
         return c;
     }
 
-    private static void Count() => ++PotatoStats.VolumeSeqsAvoided;
+    // Marks the arm without a closure in the rewritten body.
+    private static void Count() { }
 }

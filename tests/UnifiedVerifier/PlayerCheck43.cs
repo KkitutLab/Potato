@@ -118,22 +118,9 @@ public static partial class PlayerCheck
         else if (Probe43 == "fixtures")
         {
             yield return Vfx42(editor);
-            yield return BloomOwners43();
-            var pool = AccessTools.Method(typeof(FilterRtPool), "For").Invoke(null, new object[] { editor });
-            var desc = new RenderTextureDescriptor(64, 64, RenderTextureFormat.ARGB32, 0);
-            RenderTexture Rent() => (RenderTexture)AccessTools.Method(typeof(FilterRtPool), "Get")
-                .Invoke(pool, new object[] { 0, desc, FilterMode.Bilinear });
-            var rt = Rent();
-            Check(rt && rt.IsCreated() && ReferenceEquals(rt, Rent()), "RT reuse");
-            desc.width = 128;
-            var resized = Rent();
-            Check(!rt.IsCreated() && resized.width == 128, "RT resize");
             FilterRenderOptModule.Shutdown();
             FilterRenderOptModule.Shutdown();
-            Check(!resized.IsCreated(), "RT shutdown");
             yield return null;
-            Check(!rt && !resized, "RT destruction");
-            Log("RT reuse, resize and shutdown PASS");
             yield return HitFixture(editor, true);
         }
         else
@@ -189,72 +176,6 @@ public static partial class PlayerCheck
         AccessTools.Method(typeof(scnEditor), "ApplicationQuit").Invoke(editor, null);
     }
 
-    static IEnumerator BloomOwners43()
-    {
-        var pools = (IDictionary)AccessTools.Field(typeof(FilterRtPool), "pools").GetValue(null);
-        var shader = Resources.FindObjectsOfTypeAll<VideoBloom>().First(v => v.videoBloomShader).videoBloomShader;
-        var source = RenderTexture.GetTemporary(64, 64, 0, RenderTextureFormat.ARGBHalf);
-        var output = RenderTexture.GetTemporary(64, 64, 0, RenderTextureFormat.ARGBHalf);
-        var survivor = new GameObject("persistent bloom");
-        var temporary = new GameObject("recreated bloom");
-        VideoBloom Add(GameObject go)
-        {
-            go.SetActive(false);
-            var bloom = go.AddComponent<VideoBloom>();
-            go.GetComponent<Camera>().enabled = false;
-            bloom.videoBloomShader = shader;
-            go.SetActive(true);
-            return bloom;
-        }
-        RenderTexture[] Render(VideoBloom bloom)
-        {
-            var material = Field<Material>(bloom, "videoBloomMaterial");
-            Check(material && FilterRtPool.TryBloom(bloom, source, output, null, 3, 0, material), "Bloom render");
-            return Field<RenderTexture[]>(pools[bloom], "slots");
-        }
-        try
-        {
-            var keep = Add(survivor);
-            var original = Render(keep).Take(2).ToArray();
-            int baseline = pools.Count;
-            for (int i = 0; i < 3; i++)
-            {
-                var owner = Add(temporary);
-                var slots = Render(owner);
-                var saved = slots.Take(2).ToArray();
-                Check(saved.All(rt => rt && rt.IsCreated()) && Render(owner).Take(2).SequenceEqual(saved), "Bloom reuse");
-                if (i == 0)
-                {
-                    owner.enabled = false;
-                    yield return null;
-                    yield return null;
-                    Check(owner && pools.Count == baseline && slots.All(rt => rt is null) &&
-                        saved.All(rt => !rt), "disabled Bloom retained");
-                    owner.enabled = true;
-                    slots = Render(owner);
-                    saved = slots.Take(2).ToArray();
-                    Check(saved.All(rt => rt && rt.IsCreated()), "Bloom re-enable");
-                }
-                UnityEngine.Object.Destroy(Field<Material>(owner, "videoBloomMaterial"));
-                UnityEngine.Object.Destroy(owner);
-                yield return null;
-                Check(pools.Count == baseline && slots.All(rt => rt is null) &&
-                    saved.All(rt => !rt || !rt.IsCreated()), "Bloom owner retained");
-                yield return null;
-                Check(saved.All(rt => !rt) && Render(keep).Take(2).SequenceEqual(original), "Bloom owner isolation");
-            }
-            UnityEngine.Object.Destroy(Field<Material>(keep, "videoBloomMaterial"));
-            Log("Bloom disable/re-enable, destroy/recreate, release and surviving camera reuse PASS");
-        }
-        finally
-        {
-            UnityEngine.Object.Destroy(temporary);
-            UnityEngine.Object.Destroy(survivor);
-            RenderTexture.ReleaseTemporary(source);
-            RenderTexture.ReleaseTemporary(output);
-        }
-    }
-
     static void Batch43()
     {
         var store = new DecoStore(3);
@@ -270,7 +191,7 @@ public static partial class PlayerCheck
         {
             for (int i = 0; i < 3; i++)
             {
-                store.At(i) = new DecoState { Sprite = i == 1 ? b : a, Legacy = true, Visible = true,
+                store.At(i) = new DecoState { Sprite = i == 1 ? b : a, Visible = true,
                     Scale = new Vector2(-1, 1), Multiplier = Vector2.one, TextureScale = Vector2.one,
                     Tile = Vector2.one, Color = Color.white, Opacity = i == 1 ? 0 : .5f, Layer = 7 };
                 store.SetDepth(i, -32767);

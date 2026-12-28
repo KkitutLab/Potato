@@ -31,7 +31,7 @@ public static class CompiledFilterFieldCache
     public static Type Resolve(string name)
     {
         if (name == null) return Type.GetType(name + ", Assembly-CSharp-firstpass");
-        if (types.TryGetValue(name, out var type)) { PotatoStats.FilterHits++; return type; }
+        if (types.TryGetValue(name, out var type)) return type;
         type = Type.GetType(name + ", Assembly-CSharp-firstpass");
         if (type != null) types.Add(name, type);
         return type;
@@ -99,18 +99,13 @@ public static class CompiledFilterFieldCache
 public sealed class FilterReflectionAndBlitFixModule : IPotatoModule
 {
     public string Id => nameof(PotatoSettings.FilterReflectionAndBlitFix);
-    public string DisplayName => "Filter bindings and temporary textures";
-    public string Category => "Rendering & Decos";
     public bool IsEnabled(PotatoSettings settings) => settings.FilterReflectionAndBlitFix;
-    private static ConditionalWeakTable<MonoBehaviour, Action<RenderTexture, RenderTexture>> renderers = new();
-    public void OnResetCaches() => renderers = new();
+    public void OnResetCaches() { }
     private static int checkedGeneration = -1;
     private static bool exclusive;
     private static readonly Type[] gated = { typeof(CameraFilterPack_Glow_Glow), typeof(CameraFilterPack_Glow_Glow_Color),
         typeof(CameraFilterPack_Blur_Tilt_Shift), typeof(CameraFilterPack_Blur_Tilt_Shift_Hole), typeof(CameraFilterPack_Blur_Tilt_Shift_V) };
 
-    private static readonly Func<VideoBloom, float, float> blurScale = AccessTools.MethodDelegate<Func<VideoBloom, float, float>>(
-        AccessTools.DeclaredMethod(typeof(VideoBloom), "videoBlurGetMaxScaleFor"));
     private static readonly Func<CameraFilterPack_Glow_Glow, Material> glowMaterial =
         AccessTools.MethodDelegate<Func<CameraFilterPack_Glow_Glow, Material>>(AccessTools.PropertyGetter(typeof(CameraFilterPack_Glow_Glow), "material"));
     private static readonly Func<CameraFilterPack_Blur_Tilt_Shift, Material> tiltMaterial =
@@ -136,7 +131,6 @@ public sealed class FilterReflectionAndBlitFixModule : IPotatoModule
             count++;
         }
         if (count != 4) throw new InvalidOperationException("Unexpected advanced filter tween setters");
-        harmony.Patch(AccessTools.DeclaredMethod(typeof(scrVisualDecoration), "UpdateShader"), transpiler: Patch(nameof(Render)));
         harmony.Patch(AccessTools.DeclaredMethod(typeof(VideoBloom), "BloomBlit"), prefix: Patch(nameof(Bloom)));
         harmony.Patch(AccessTools.DeclaredMethod(typeof(CameraFilterPack_Glow_Glow), "OnRenderImage"), prefix: Patch(nameof(Glow)));
         harmony.Patch(AccessTools.DeclaredMethod(typeof(CameraFilterPack_Blur_Tilt_Shift), "OnRenderImage"), prefix: Patch(nameof(Tilt)));
@@ -268,45 +262,6 @@ public sealed class FilterReflectionAndBlitFixModule : IPotatoModule
         return code;
     }
 
-    private static IEnumerable<CodeInstruction> Render(IEnumerable<CodeInstruction> instructions)
-    {
-        var code = instructions.ToList();
-        int i = code.FindIndex(c => c.opcode == OpCodes.Newarr && c.operand as Type == typeof(object));
-        if (i < 1 || i + 11 >= code.Count || !code[i - 1].LoadsConstant(2) ||
-            code[i + 1].opcode != OpCodes.Dup || !code[i + 2].LoadsConstant(0) || code[i + 4].opcode != OpCodes.Stelem_Ref ||
-            code[i + 5].opcode != OpCodes.Dup || !code[i + 6].LoadsConstant(1) || code[i + 9].opcode != OpCodes.Stelem_Ref ||
-            code[i + 10].operand is not MethodInfo { Name: "Invoke" } || code[i + 11].opcode != OpCodes.Pop)
-            throw new InvalidOperationException("Unexpected decoration filter invocation IL");
-        // Leave the original method, component, source and destination loads on the stack.
-        foreach (int offset in new[] { -1, 0, 1, 2, 4, 5, 6, 9, 11 })
-        {
-            code[i + offset].opcode = OpCodes.Nop;
-            code[i + offset].operand = null;
-        }
-        code[i + 10].opcode = OpCodes.Call;
-        code[i + 10].operand = AccessTools.Method(typeof(FilterReflectionAndBlitFixModule), nameof(Invoke));
-        return code;
-    }
-
-    internal static void Invoke(MethodInfo method, MonoBehaviour target, RenderTexture source, RenderTexture destination)
-    {
-        if (ADOBase.isScnGame && !ADOBase.isLevelEditor)
-        {
-            if (!renderers.TryGetValue(target, out var render))
-            {
-                render = Delegate.CreateDelegate(typeof(Action<RenderTexture, RenderTexture>), target, method, false)
-                    as Action<RenderTexture, RenderTexture>;
-                if (render != null) renderers.Add(target, render);
-            }
-            if (render != null)
-            {
-                render(source, destination);
-                return;
-            }
-        }
-        method.Invoke(target, new object[] { source, destination });
-    }
-
     private static float seenSize, steadySize;
 
     // The focus shaders add samples in steps of 0.2 until they reach the size, which the game rounds to such a step.
@@ -346,7 +301,6 @@ public sealed class FilterReflectionAndBlitFixModule : IPotatoModule
 
     private static bool Glow(CameraFilterPack_Glow_Glow __instance, RenderTexture sourceTexture, RenderTexture destTexture, ref float ___TimeX)
     {
-        CustomFpsRenderModule.Effect(__instance);
         if (!ADOBase.isScnGame || ADOBase.isLevelEditor || __instance.SCShader == null) return true;
         Blit(__instance, sourceTexture, destTexture, glowMaterial(__instance), ref ___TimeX, Mathf.Max(1, __instance.FastFilter),
             __instance.Amount, __instance.Threshold, __instance.Intensity, __instance.Precision, true);
@@ -355,7 +309,6 @@ public sealed class FilterReflectionAndBlitFixModule : IPotatoModule
 
     private static bool Tilt(CameraFilterPack_Blur_Tilt_Shift __instance, RenderTexture sourceTexture, RenderTexture destTexture, ref float ___TimeX)
     {
-        CustomFpsRenderModule.Effect(__instance);
         if (!ADOBase.isScnGame || ADOBase.isLevelEditor || __instance.SCShader == null) return true;
         Blit(__instance, sourceTexture, destTexture, tiltMaterial(__instance), ref ___TimeX, __instance.FastFilter,
             __instance.Amount, __instance.Smooth, __instance.Size, __instance.Position, false);
@@ -458,55 +411,10 @@ public sealed class FilterReflectionAndBlitFixModule : IPotatoModule
         }
     }
 
-    private static bool Bloom(VideoBloom __instance, RenderTexture source, RenderTexture blur1, RenderTexture blur2,
-        float radius1, float radius2, Material ___videoBloomMaterial)
+    private static bool Bloom(VideoBloom __instance, RenderTexture source, RenderTexture blur1, RenderTexture blur2, float radius1, float radius2)
     {
         if (!ADOBase.isScnGame || ADOBase.isLevelEditor || radius1 == 0f) return true;
-        float small = blurScale(__instance, radius1), large = blurScale(__instance, radius2);
-        if (FilterRtPool.TryBloom(__instance, source, blur1, blur2, small, large, ___videoBloomMaterial)) return false;
-        float sign = (int)small != 0 ? 1f : -1f, scale = 1f;
-        int iteration = 0;
-        var material = ___videoBloomMaterial;
-        var current = RenderTexture.GetTemporary(source.width, source.height, 0, RenderTextureFormat.ARGBHalf);
-        RenderTexture next = null;
-        try
-        {
-            current.filterMode = FilterMode.Bilinear;
-            current.wrapMode = TextureWrapMode.Clamp;
-            Graphics.Blit(source, current);
-            for (int pass = 0; pass < 2; pass++)
-            {
-                if (pass == 1 && blur2 == null) break;
-                float radius = pass == 0 ? small : large;
-                for (; iteration < (int)radius; iteration++)
-                {
-                    sign = iteration % 2 == 0 ? 1f : -1f;
-                    material.SetVector(ShaderPropertyIds.Param0, Kernel(sign, scale));
-                    next = RenderTexture.GetTemporary(source.width, source.height, 0, RenderTextureFormat.ARGBHalf);
-                    next.filterMode = FilterMode.Bilinear;
-                    next.wrapMode = TextureWrapMode.Clamp;
-                    material.SetTexture(ShaderPropertyIds.MainTex, current);
-                    Graphics.Blit(current, next, material, 0);
-                    RenderTexture.ReleaseTemporary(current);
-                    current = next;
-                    next = null;
-                    scale *= 1.4142135f;
-                }
-                material.SetVector(ShaderPropertyIds.Param0, Kernel(-sign, scale));
-                material.SetFloat(ShaderPropertyIds.Param2, radius - (int)radius);
-                material.SetTexture(ShaderPropertyIds.MainTex, current);
-                Graphics.Blit(current, pass == 0 ? blur1 : blur2, material, 1);
-            }
-        }
-        finally
-        {
-            material.SetTexture(ShaderPropertyIds.MainTex, null);
-            if (next != null) RenderTexture.ReleaseTemporary(next);
-            RenderTexture.ReleaseTemporary(current);
-        }
+        FilterChain.BlurCopy(__instance, source, blur1, blur2, radius1, radius2);
         return false;
     }
-
-    private static Vector4 Kernel(float sign, float scale) =>
-        new(sign * scale * 1.3333334f, scale * (1f / 3f), sign * scale * (1f / 3f), -scale * 1.3333334f);
 }

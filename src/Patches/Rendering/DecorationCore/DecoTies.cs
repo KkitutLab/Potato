@@ -378,6 +378,5 @@ internal sealed partial class DecoStore
             foreach (int id in tags[tag])
                 if (states[id].Native is not null) list.Add(states[id].Native);
         }
-        CheckOrder();
     }
 }

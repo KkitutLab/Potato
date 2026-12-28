@@ -16,8 +16,6 @@ namespace Potato;
 internal sealed partial class VirtualTileModule : IPotatoModule
 {
     public string Id => nameof(VirtualTileModule);
-    public string DisplayName => "Virtual Tiles";
-    public string Category => "Gameplay & VFX";
     public bool IsEnabled(PotatoSettings settings) => settings.VirtualTileMode != VirtualTileMode.Off;
     public void OnResetCaches() { } // Decoration resets share the registry; only scene teardown owns the store.
 

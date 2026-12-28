@@ -32,30 +32,6 @@ public static unsafe class FastJsonParser
         }
     }
 
-    // Reuse only the location in the same immutable string. Never retain a chart or return a shared map.
-    [ThreadStatic] private static WeakReference<string> indexedChart;
-    [ThreadStatic] private static int settingsOffset;
-
-    public static Dictionary<string, object> ParseSettingsOnly(string json)
-    {
-        if (json == null) return null;
-        fixed (char* start = json)
-        {
-            var reader = new Reader(start, json.Length, null, false);
-            if (indexedChart != null && indexedChart.TryGetTarget(out var chart) && ReferenceEquals(chart, json)
-                && (uint)settingsOffset < json.Length && json[settingsOffset] == '{')
-                return reader.SettingsAt(start + settingsOffset);
-            var settings = reader.Settings(out var location);
-            if (settings != null && json.Length >= 65536)
-            {
-                if (indexedChart == null) indexedChart = new WeakReference<string>(json);
-                else indexedChart.SetTarget(json);
-                settingsOffset = (int)(location - start);
-            }
-            return settings;
-        }
-    }
-
     private enum Token { Object, EndObject, Array, EndArray, Colon, Comma, String, Number, True, False, Null }
 
     private ref struct Reader
@@ -87,84 +63,6 @@ public static unsafe class FastJsonParser
         private void RequireEnd()
         {
             if (Space(pos) != end) throw new FormatException("Trailing JSON content");
-        }
-
-        internal Dictionary<string, object> SettingsAt(char* location)
-        {
-            pos = location;
-            return Object(1);
-        }
-
-        internal Dictionary<string, object> Settings(out char* location)
-        {
-            location = null;
-            if (Next() != Token.Object) return null;
-            pos++;
-            Dictionary<string, object> settings = null;
-            // The last top-level settings wins, even after actions or decorations.
-            while (true)
-            {
-                var token = Next();
-                if (token == Token.EndObject) { RequireEnd(); return settings; }
-                if (token == Token.Comma) continue;
-                if (token != Token.String) return null;
-                bool wanted = String(true) == "settings";
-                if (Next() != Token.Colon) return null;
-                pos++;
-                token = Next();
-                if (wanted)
-                {
-                    location = pos;
-                    settings = Value(token, 1) as Dictionary<string, object>;
-                }
-                else Skip(token);
-            }
-        }
-
-        private void Skip(Token token)
-        {
-            if (token == Token.Number) { Number(); return; }
-            if (token == Token.String) { pos++; SkipString(); return; }
-            if (token is Token.True or Token.False or Token.Null) return;
-            if (token != Token.Array && token != Token.Object) throw new FormatException("Expected JSON value");
-            char* closes = stackalloc char[512];
-            int depth = 0;
-            char* p = pos;
-            while (p < end)
-            {
-                char c = *p++;
-                if (c == '"')
-                {
-                    while (p < end && *p != '"' && *p != '\\') p++;
-                    if (p == end) break;
-                    if (*p == '"') { p++; continue; }
-                    pos = p;
-                    SkipString();
-                    p = pos;
-                }
-                else if (c == '[' || c == '{')
-                {
-                    if (depth == 512) throw new FormatException("JSON nesting limit");
-                    closes[depth++] = c == '[' ? ']' : '}';
-                }
-                else if (c == ']' || c == '}')
-                {
-                    if (closes[--depth] != c) throw new FormatException("Mismatched JSON delimiter");
-                    if (depth == 0) { pos = p; return; }
-                }
-            }
-            throw new OverflowException();
-        }
-
-        private void SkipString()
-        {
-            while (pos < end)
-            {
-                char c = *pos++;
-                if (c == '"') return;
-                if (c == '\\' && pos < end && *pos++ == 'u') Unicode();
-            }
-            throw new OverflowException();
         }
 
         private Token Next()
@@ -285,7 +183,6 @@ public static unsafe class FastJsonParser
                     TryTwirl(out int floor))
                 {
                     list.Add(new Dictionary<string, object>(2) { ["floor"] = Integer(floor), ["eventType"] = "Twirl" });
-                    PotatoStats.PooledKeys += 2;
                     continue;
                 }
                 if (item != Token.Comma) list.Add(Value(item, depth + 1));
@@ -415,7 +312,6 @@ public static unsafe class FastJsonParser
                     if (end - start > len && start[len] == '"' && Equal(start, slot))
                     {
                         pos = start + len + 1;
-                        if (key) PotatoStats.PooledKeys++;
                         return slot;
                     }
                 }

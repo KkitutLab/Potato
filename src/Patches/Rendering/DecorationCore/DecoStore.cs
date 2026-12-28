@@ -24,7 +24,7 @@ internal struct DecoState
     internal Color Color;
     internal DecPlacementType Placement;
     internal int Floor, Depth, Layer, SortingLayer, Order;
-    internal bool Visible, ForceHide, LockRotation, LockScale, Smooth, Legacy;
+    internal bool Visible, ForceHide, LockRotation, LockScale, Smooth;
     internal bool ChildPosition, ChildRotation, ChildScale, CanSwap;
     // A floor object, which has its own renderer, and one whose order follows its tile.
     internal bool External, Sync;

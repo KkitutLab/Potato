@@ -15,7 +15,7 @@ internal static partial class DecoBatch
     private static readonly Dictionary<Sprite, Shape> shapes = new();
     private static readonly List<View> views = new();
     private static View current;
-    private static Shader legacy, modern;
+    private static Shader legacy;
     private static Transform parent;
     private static readonly Dictionary<Texture2D, int> repeats = new();
     private static readonly Dictionary<(DecorationBlendMode, bool), Material> blends = new();
@@ -25,7 +25,7 @@ internal static partial class DecoBatch
     {
         if (!Draws(state)) return true;
         if ((state.Blend != DecorationBlendMode.None || state.Mask != MaskingType.None) &&
-            (!state.Legacy || !ProgramReady() || blendPrograms == null)) return false;
+            (!ProgramReady() || blendPrograms == null)) return false;
         if (state.Blend == DecorationBlendMode.None) return true;
         if (!state.Tile.Equals(Vector2.one)) return false;
         var key = (state.Blend, state.Smooth);
@@ -150,37 +150,26 @@ internal static partial class DecoBatch
         return shapes[sprite] = result;
     }
 
+    internal static bool Finite(float x) => !float.IsNaN(x) && !float.IsInfinity(x);
+
     internal static bool Supports(in DecoState state)
     {
         if (state.Placement is not (DecPlacementType.Tile or DecPlacementType.Global or
             DecPlacementType.Camera or DecPlacementType.CameraAspect or DecPlacementType.RedPlanet or DecPlacementType.BluePlanet or DecPlacementType.GreenPlanet) ||
             state.Multiplier.x == 0 || state.Multiplier.y == 0 ||
             state.TextureScale.x == 0 || state.TextureScale.y == 0 ||
-            !MeshChunkBuilder.Finite(state.Tile) || !MeshChunkBuilder.Finite(state.Color) ||
-            !MeshChunkBuilder.Finite(state.Opacity) || Image(state.Sprite) is not { } image ||
+            !Finite(state.Tile.x) || !Finite(state.Tile.y) || !Finite(state.Color.r) || !Finite(state.Color.g) ||
+            !Finite(state.Color.b) || !Finite(state.Color.a) || !Finite(state.Opacity) || Image(state.Sprite) is not { } image ||
             // Repeating would show the extra texels. The game's own renderer gets another copy of the image.
             !image.Extent.Equals(Vector2.one) && !state.Tile.Equals(Vector2.one)) return false;
-        if (state.Legacy)
-        {
-            var shader = scrDecorationManager.tileShader;
-            if (legacy is not null && legacy == shader) return true;
-            // sharedassets4:23 multiplies COLOR0 by white and UV by RepeatX/Y.
-            if (!shader || !shader.isSupported || shader != Shader.Find("Sprites/Tile") ||
-                shader.passCount != 1 || QualitySettings.activeColorSpace != ColorSpace.Gamma ||
-                shader.FindPropertyIndex("RepeatX") < 0 || shader.FindPropertyIndex("RepeatY") < 0 ||
-                shader.FindPropertyIndex("_MainTex") < 0 || shader.FindPropertyIndex("_Color") < 0) return false;
-            legacy = shader;
-        }
-        else
-        {
-            var shader = scrDecorationManager.visualDecoShader;
-            if (modern is not null && modern == shader) return true;
-            if (!shader || !shader.isSupported || shader != Shader.Find("Hidden/BlendModes/VisualDeco/Grab") ||
-                shader.passCount is < 1 or > 2 || shader.FindPropertyIndex("_MainTex") < 0 ||
-                shader.FindPropertyIndex("_Color") < 0 || shader.FindPropertyIndex("_Opacity") < 0 ||
-                shader.FindPropertyIndex("_Tile") < 0) return false;
-            modern = shader;
-        }
+        var shader = scrDecorationManager.tileShader;
+        if (legacy is not null && legacy == shader) return true;
+        // sharedassets4:23 multiplies COLOR0 by white and UV by RepeatX/Y.
+        if (!shader || !shader.isSupported || shader != Shader.Find("Sprites/Tile") ||
+            shader.passCount != 1 || QualitySettings.activeColorSpace != ColorSpace.Gamma ||
+            shader.FindPropertyIndex("RepeatX") < 0 || shader.FindPropertyIndex("RepeatY") < 0 ||
+            shader.FindPropertyIndex("_MainTex") < 0 || shader.FindPropertyIndex("_Color") < 0) return false;
+        legacy = shader;
         return true;
     }
 
@@ -212,7 +201,6 @@ internal static partial class DecoBatch
         }
         // A rebind can follow a Clear after preflight.
         legacy = scrDecorationManager.tileShader;
-        modern = scrDecorationManager.visualDecoShader;
         RefreshWrap();
         CompileSlots(store);
         CreateCells(store);
@@ -265,11 +253,11 @@ internal static partial class DecoBatch
     internal static void RefreshWrap()
     {
         repeats.Clear();
-        if (owner == null || !ADOBase.controller.disableV15Features) return;
+        if (owner == null) return;
         for (int id = 0; id < rows.Length; id++)
         {
             ref var s = ref owner.At(id);
-            if (rows[id].Owned && s.Legacy && rows[id].Image != null) Include(rows[id].Image.Texture, s.Tile.x, s.Tile.y);
+            if (rows[id].Owned && rows[id].Image != null) Include(rows[id].Image.Texture, s.Tile.x, s.Tile.y);
         }
         if (repeats.Count == 0) return;
         for (int id = 0; id < rows.Length; id++)
@@ -294,11 +282,7 @@ internal static partial class DecoBatch
         Finish();
         ref var row = ref rows[id];
         ref var s = ref owner.At(id);
-        if ((dirty & DecoDirty.Image) != 0)
-        {
-            row.Image = Image(s.Sprite);
-            if (!s.Legacy && row.Image != null) row.Image.Texture.wrapMode = TextureWrapMode.Clamp;
-        }
+        if ((dirty & DecoDirty.Image) != 0) row.Image = Image(s.Sprite);
         if ((dirty & DecoDirty.Order) != 0) row.LayerValue = SortingLayer.GetLayerValueFromID(s.SortingLayer);
         bool next = row.Image != null && Visible(s), previous = Effective(id);
         if (!next && !previous) return;
@@ -409,7 +393,7 @@ internal static partial class DecoBatch
         offsets = null;
         lastSlot = null;
         lastOffset = null;
-        legacy = modern = null;
+        legacy = null;
         owner = null;
         parent = null;
         effective = null;

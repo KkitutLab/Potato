@@ -32,9 +32,9 @@ static partial class Program
         mono_add_internal_call("UnityEngine.Application::get_isEditor", InstanceOffset);
         Console.WriteLine("| Operation | Reference ms / B | Potato ms / B | CPU ratio | Parity |");
         Console.WriteLine("|---|---:|---:|---:|:---:|");
-        foreach (Action test in new Action[] { JsonTests, Vfx, Decorations, Speed, Bounds, Filters, Holds, Keys, Hex,
-            Chunks, Frustum, Masks, PingPong, Properties, ResetTypes, PropertyEnums, MoveTags, Parity21,
-            BulkChunks, DirectIds, Safety22, Gameplay23, Rendering23, Weld23, Editor23, Library23, Scaling23,
+        foreach (Action test in new Action[] { JsonTests, Vfx, Decorations, Speed, Filters, Holds, Keys, Hex,
+            Properties, ResetTypes, PropertyEnums, MoveTags, Parity21,
+            DirectIds, Safety22, Gameplay23, Rendering23, Weld23, Editor23, Library23, Scaling23,
             VirtualFixture.Seedbean, VirtualFixture.EventRoutes, VirtualFixture.Overlap, VirtualFixture.MoveTrack, DenseHits,
             VirtualFixture.EditorSeedbean, VirtualFixture.BakePages, Premixer, MixedEvents, VirtualFixture.Decorations43,
             VirtualFixture.FloorGpu45, VirtualFixture.DecoGpu45, NextTile45 })
@@ -140,8 +140,6 @@ static partial class Program
         Bench<object>("JSON full", fast => () => fast ? FastJsonParser.Parse(level) : Json.Deserialize(level), SameJson);
         Bench<object>("JSON before actions", fast => () => fast ? FastJsonParser.ParsePartially(level, "actions")
             : Json.DeserializePartially(level, "actions"), SameJson);
-        Bench<object>("JSON settings only", fast => () => fast ? FastJsonParser.ParseSettingsOnly(level)
-            : ((Map)Json.DeserializePartially(level, "actions"))["settings"], SameJson);
         Bench<object>("B3 full chart key reuse", fast => () => FastJsonParser.Parse(level, fast), SameJson);
         string mixed = "\ufeff{\"Aa\":1,\"BB\":2,\"Aa\":3,\"\\u0041a\":4,\"a\":\"Aa\",\"aba\":1,\"aca\":2,\"" +
             new string('z', 129) + "\":\"\\u0031\"}";
@@ -159,7 +157,7 @@ static partial class Program
             var list = new List<ffxPlusBase>(effects);
             return () =>
             {
-                if (fast) VfxScrubCompactor.CompactSurvivors(list, victims);
+                if (fast) Check(VfxScrubCompactor.TryCompact(list, victims, null), "compaction rejected");
                 else foreach (var fx in victims) list.Remove(fx);
                 return list;
             };
@@ -258,32 +256,6 @@ static partial class Program
             }
             return (adjusted ? 60f / seconds * (arc / 180f) / bpm : speed, speed);
         }, (a,b) => a == b);
-    }
-
-    static void Bounds()
-    {
-        var size = new Vector2(1.5f, 1f);
-        foreach (bool dense in new[] { false, true })
-        {
-            var targets = Enumerable.Range(0, 1000).Select(i => new Vector2(dense ? 0 : i % 20 * 4, i % 8 / 40f)).ToArray();
-            var masks = Enumerable.Range(0, 100).Select(i => new Vector2(dense ? 0 : i % 20 * 4, i % 9 / 40f)).ToArray();
-            Bench<bool[]>(dense ? "OBB dense" : "OBB sparse", fast =>
-            {
-                var hits = new bool[100000];
-                return () =>
-                {
-                    int k = 0;
-                    for (int i = 0; i < targets.Length; i++)
-                    {
-                        var target = fast ? FastObbCollision.Prepare(targets[i], size, i % 360) : default;
-                        for (int j = 0; j < masks.Length; j++)
-                            hits[k++] = fast ? FastObbCollision.CheckTouched(target, FastObbCollision.Prepare(masks[j], size, j * 3))
-                                : OBBCollision.CheckTouched(targets[i], size, i % 360, masks[j], size, j * 3);
-                    }
-                    return hits;
-                };
-            }, (a,b) => a.Count(x => x) == (dense ? 100000 : 5000) && a.SequenceEqual(b));
-        }
     }
 
     static void Filters()

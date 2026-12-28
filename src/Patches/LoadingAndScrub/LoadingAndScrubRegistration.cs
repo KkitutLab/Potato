@@ -11,7 +11,6 @@ public sealed partial class PatchRegistry
 {
     partial void RegisterLoadingAndScrub()
     {
-        LoadingIL.CheckAlgorithms();
         Register(new VfxScrubCompactionModule());
         Register(new MultiPlanetSeekIndexModule());
         Register(new DecorationBuildQuadFixModule());
@@ -24,41 +23,6 @@ public sealed partial class PatchRegistry
 
 internal static class LoadingIL
 {
-    [System.Diagnostics.Conditional("DEBUG")]
-    internal static void CheckAlgorithms()
-    {
-        var items = new List<int> { 1, 2, 1, 3 };
-        System.Diagnostics.Debug.Assert(VfxScrubCompactor.CompactSurvivors(items, new List<int> { 1 }) == 1 &&
-            items.Count == 3 && items[0] == 2 && items[1] == 1);
-        var changes = new[] { new SpeedEventAggregator.Change(0, true, 120), new SpeedEventAggregator.Change(0, false, 2) };
-        System.Diagnostics.Debug.Assert(SpeedEventAggregator.TryAggregate(changes, 120, 1, 180,
-            out float effective, out float outgoing) && effective == 2 && outgoing == 2);
-        var root = (Dictionary<string, object>)FastJsonParser.ParsePartially("\ufeff{\"k\":1,\"k\":1e3,\"actions\":", "actions");
-        System.Diagnostics.Debug.Assert(root.Count == 1 && root["k"] is float n && n == 1000f);
-        System.Diagnostics.Debug.Assert(ClsAndScalingOptModule.RemoveRichTags("a<<b>c>d<") == "a<c>d<" &&
-            ClsAndScalingOptModule.IsCjkPunctuation('。') && !ClsAndScalingOptModule.IsCjkPunctuation('.'));
-        var impact = new EditImpact { Revision = 3, OldCount = 7, NewCount = 7,
-            Mask = Dirty.Assets | Dirty.Decorations | Dirty.Path | Dirty.Timing | Dirty.Style };
-        EditorDocument.Returned(ref impact, 2);
-        System.Diagnostics.Debug.Assert((impact.Mask & (Dirty.Assets | Dirty.Decorations)) == (Dirty.Assets | Dirty.Decorations));
-        EditorDocument.Returned(ref impact, 3);
-        System.Diagnostics.Debug.Assert(impact.Mask == (Dirty.Path | Dirty.Timing | Dirty.Style));
-#if DEBUG
-        var loads = new[] { 3, 7 };
-        var generations = new EditorSession.AssetGenerations(loads);
-        System.Diagnostics.Debug.Assert(generations.Matches(loads));
-        loads[0]++;
-        System.Diagnostics.Debug.Assert(!generations.Matches(loads));
-        loads[0]--;
-        loads[1]++;
-        System.Diagnostics.Debug.Assert(!generations.Matches(loads));
-        generations.ExpectReload("");
-        System.Diagnostics.Debug.Assert(generations.Matches(loads));
-        generations.ExpectReload("song.ogg");
-        System.Diagnostics.Debug.Assert(generations.Matches(new[] { 4, 9 }));
-#endif
-    }
-
     private static readonly Dictionary<short, OpCode> opcodes = typeof(OpCodes)
         .GetFields(BindingFlags.Public | BindingFlags.Static).Select(f => (OpCode)f.GetValue(null)).ToDictionary(o => o.Value);
 

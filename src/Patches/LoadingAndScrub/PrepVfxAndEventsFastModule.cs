@@ -90,8 +90,6 @@ public static class SpeedEventAggregator
 public sealed class PrepVfxAndEventsFastModule : IPotatoModule
 {
     public string Id => nameof(PotatoSettings.PrepVfxAndEventsFast);
-    public string DisplayName => "VFX and event preparation";
-    public string Category => "Loading & Scrub";
     public bool IsEnabled(PotatoSettings settings) => settings.PrepVfxAndEventsFast;
     [ThreadStatic] private static int prepDepth;
     [ThreadStatic] private static bool canIndex;

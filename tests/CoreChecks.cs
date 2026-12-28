@@ -15,11 +15,9 @@ static class CoreChecks
     {
         using var list = ScratchList<int>.Rent();
         using var set = ScratchHashSet<int>.Rent();
-        using var bits = BitArrayPool.Rent(32);
-        Check(list.Value.Count == 0 && set.Value.Count == 0 && !bits.Value[31]);
+        Check(list.Value.Count == 0 && set.Value.Count == 0);
         list.Value.Add(1);
         set.Value.Add(1);
-        bits.Value[31] = true;
         PotatoStats.Sample(0.016f);
     }
 
@@ -30,15 +28,13 @@ static class CoreChecks
         first.Dispose();
         using (var list = ScratchList<int>.Rent())
         using (var set = ScratchHashSet<int>.Rent())
-        using (var bits = BitArrayPool.Rent(32))
         {
             Check(ReferenceEquals(stale.Value, list.Value));
             stale.Dispose();
             list.Value.Add(2);
             set.Value.Add(2);
-            bits.Value[31] = true;
             Sample();
-            Check(list.Value.Count == 1 && list.Value[0] == 2 && set.Value.SetEquals(list.Value) && bits.Value[31]);
+            Check(list.Value.Count == 1 && list.Value[0] == 2 && set.Value.SetEquals(list.Value));
         }
 
         for (int i = 0; i < 100; i++) Sample();
