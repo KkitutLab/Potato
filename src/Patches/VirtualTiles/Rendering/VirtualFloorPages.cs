@@ -1,6 +1,4 @@
 using System;
-using System.Collections.Generic;
-using ADOFAI;
 using UnityEngine;
 using Stage = Potato.FloorGpuStats.Stage;
 using State = Potato.VirtualDrawBuffers.State;

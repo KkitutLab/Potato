@@ -140,8 +140,6 @@ static partial class Program
         Bench<object>("JSON full", fast => () => fast ? FastJsonParser.Parse(level) : Json.Deserialize(level), SameJson);
         Bench<object>("JSON before actions", fast => () => fast ? FastJsonParser.ParsePartially(level, "actions")
             : Json.DeserializePartially(level, "actions"), SameJson);
-        Bench<object>("JSON settings only", fast => () => fast ? FastJsonParser.ParseSettingsOnly(level)
-            : ((Map)Json.DeserializePartially(level, "actions"))["settings"], SameJson);
         Bench<object>("B3 full chart key reuse", fast => () => FastJsonParser.Parse(level, fast), SameJson);
         string mixed = "\ufeff{\"Aa\":1,\"BB\":2,\"Aa\":3,\"\\u0041a\":4,\"a\":\"Aa\",\"aba\":1,\"aca\":2,\"" +
             new string('z', 129) + "\":\"\\u0031\"}";

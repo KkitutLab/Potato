@@ -14,7 +14,6 @@ internal sealed partial class VirtualFloorStore
     private readonly Dictionary<(int, VirtualPhase), List<int>> buckets = new();
     private readonly Dictionary<int, List<long>> inputs = new();
     private readonly HashSet<int> hitboxCommands = new();
-    private readonly Dictionary<string, List<long>> hitboxes = new(StringComparer.Ordinal);
     private readonly HashSet<string> hitboxTags = new(StringComparer.Ordinal);
     private int next;
     private bool cameraLow, paused, hasManager = true;
@@ -22,8 +21,6 @@ internal sealed partial class VirtualFloorStore
     internal IReadOnlyList<VirtualEvent> Commands => commands;
     internal IReadOnlyList<long> InputTargets(long key) =>
         inputs.TryGetValue(checked((int)key), out var list) ? list : Array.Empty<long>();
-    internal IReadOnlyList<long> HitboxTargets(string tag) =>
-        hitboxes.TryGetValue(tag, out var list) ? list : Array.Empty<long>();
 
     internal void SetHitboxTags(IEnumerable<string> tags)
     {
@@ -34,7 +31,7 @@ internal sealed partial class VirtualFloorStore
 
     private void ClearEvents()
     {
-        commands.Clear(); prep.Clear(); timed.Clear(); buckets.Clear(); inputs.Clear(); hitboxes.Clear(); hitboxCommands.Clear();
+        commands.Clear(); prep.Clear(); timed.Clear(); buckets.Clear(); inputs.Clear(); hitboxCommands.Clear();
         next = 0;
     }
 
@@ -137,8 +134,6 @@ internal sealed partial class VirtualFloorStore
                             if (hasManager && !hitboxTags.Contains(token)) continue;
                             item.Manual = true;
                             hitboxCommands.Add((int)item.Key);
-                            if (!hitboxes.TryGetValue(token, out var list)) hitboxes[token] = list = new List<long>();
-                            list.Add(item.Key);
                         }
                     }
                     if (type is E.MoveTrack or E.RecolorTrack) AddRange(in item, e);

@@ -86,10 +86,8 @@ public sealed class VfxScrubCompactionModule : IPotatoModule
         return code;
     }
 
-    private static bool TryRemove(scrVfxPlus vfx, List<ffxPlusBase> initial, List<ffxPlusBase> victims)
-    {
-        return initial == vfx.effects && VfxScrubCompactor.TryCompact(initial, victims, static fx => fx != null);
-    }
+    private static bool TryRemove(scrVfxPlus vfx, List<ffxPlusBase> initial, List<ffxPlusBase> victims) =>
+        initial == vfx.effects && VfxScrubCompactor.TryCompact(initial, victims, static fx => fx != null);
 
     private static bool StockGetter(ffxPlusBase fx) => fx.GetType().Assembly == typeof(ffxPlusBase).Assembly;
 

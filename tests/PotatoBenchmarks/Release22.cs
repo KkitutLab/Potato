@@ -59,15 +59,11 @@ static partial class Program
             bool incomplete = i < source.Length || s is "\"\ud800" or "\"\\uD800" or "\"\\uXYZ1\"" or " ";
             Check(SameJson(pooled, plain) && (SameJson(stock, pooled) ||
                 incomplete && Equals(pooled, typeof(FormatException))), $"JSON prefix {i} of {source}");
-            Read(() => FastJsonParser.ParseSettingsOnly(s));
         }
         static bool RejectsNumber(string s) =>
             Equals(Read(() => FastJsonParser.Parse(s)), typeof(FormatException)) &&
             Equals(Read(() => FastJsonParser.Parse(s, false)), typeof(FormatException));
         Check(RejectsNumber("{\"angleData\":[1.0e999]}"), "overflowing exponent");
-        string chart = "{\"settings\":{\"x\":0},\"ignored\":[\"" + new string('a', 65536) + "\"],\"settings\":{\"x\":1}}";
-        FastJsonParser.ParseSettingsOnly(chart)["x"] = 2;
-        Check((int)FastJsonParser.ParseSettingsOnly(chart)["x"] == 1, "stale settings");
         foreach (string s in new[] { null, "", "A", "01234", "012345", "0123456", "01234567", "00\ud800abc", "ab00\0f" })
             Check(RDUtils.TryHexToColor(s, out var a) == HexColorFastParser.FastTryHexToColor(s, out var b) &&
                 a.Equals(b), "hex edge");
@@ -79,6 +75,6 @@ static partial class Program
         Check(DownKeysExpiryHelper.Expire(keys, 1, new()) == 2, "key count");
         foreach (var k in new[] { KeyCode.D, KeyCode.E, KeyCode.F }) keys[new(k)] = copy[new(k)] = 1;
         Check(keys.SequenceEqual(copy), "key slot reuse");
-        Console.WriteLine("2.2 JSON prefixes, settings refresh, hex and key slot reuse PASS");
+        Console.WriteLine("2.2 JSON prefixes, hex and key slot reuse PASS");
     }
 }

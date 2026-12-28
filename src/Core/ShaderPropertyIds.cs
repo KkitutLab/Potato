@@ -21,7 +21,6 @@ public static class ShaderPropertyIds
     public static readonly int IconAngle = Shader.PropertyToID("_IconAngle");
     public static readonly int IconScale = Shader.PropertyToID("_IconScale");
     public static readonly int CommentColor = Shader.PropertyToID("_CommentColor");
-    public static readonly int Opacity = Shader.PropertyToID("_Opacity");
     public static readonly int TileTex = Shader.PropertyToID("_TileTex");
     public static readonly int TileScale = Shader.PropertyToID("_TileScale");
     public static readonly int TextureRatio = Shader.PropertyToID("_TextureRatio");

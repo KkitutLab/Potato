@@ -96,41 +96,6 @@ internal static partial class DecoBatch
         return i + ((x & 1) == 0 ? 1 : 0);
     }
 
-    // Both accepted shaders are transparent, queue 3000. The store excludes
-    // sorting groups, masks and unsupported native ties before handing off IDs.
-    private static bool After(int a, int b)
-    {
-        if (rows[a].LayerValue != rows[b].LayerValue) return rows[a].LayerValue > rows[b].LayerValue;
-        int x = owner.At(a).Order, y = owner.At(b).Order;
-        return x == y ? owner.TopKey(a) < owner.TopKey(b) : x > y;
-    }
-
-    private static void Sort(int[] ids, int length)
-    {
-        // Array.Sort with a comparison allocates on the player's Mono.
-        for (int i = length / 2 - 1; i >= 0; i--) Down(ids, i, length);
-        while (length > 1)
-        {
-            length--;
-            (ids[0], ids[length]) = (ids[length], ids[0]);
-            Down(ids, 0, length);
-        }
-    }
-
-    private static void Down(int[] ids, int i, int length)
-    {
-        int root = ids[i];
-        while (i * 2 + 1 < length)
-        {
-            int child = i * 2 + 1;
-            if (child + 1 < length && After(ids[child + 1], ids[child])) child++;
-            if (!After(ids[child], root)) break;
-            ids[i] = ids[child];
-            i = child;
-        }
-        ids[i] = root;
-    }
-
     internal struct Run
     {
         internal Texture2D Texture;

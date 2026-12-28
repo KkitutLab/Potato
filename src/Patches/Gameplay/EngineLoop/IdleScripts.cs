@@ -2,11 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Reflection;
 using ADOFAI;
-using ADOFAI.Editor;
 using ADOFAI.LevelEditor.Controls;
 using HarmonyLib;
 using UnityEngine;
-using static Potato.GameplayIL;
 
 namespace Potato;
 

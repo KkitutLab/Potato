@@ -1,9 +1,7 @@
 using System;
 using System.Collections;
-using System.Collections.Generic;
 using System.Reflection;
 using System.Threading.Tasks;
-using ADOFAI;
 using UnityEngine;
 using State = Potato.VirtualDrawBuffers.State;
 using Template = Potato.FloorTemplateCache.Template;
