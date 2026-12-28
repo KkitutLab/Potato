@@ -27,7 +27,8 @@ internal static class IdleUi
 
     private static UnityModManager.UI manager;
     private static scnEditor editor;
-    private static bool managerLayout, editorLayout;
+    private static AsyncInputManager input;
+    private static bool managerLayout, editorLayout, inputLayout;
     private static readonly System.Reflection.FieldInfo Popups = AccessTools.Field(typeof(UnityModManager.UI), "mPopupList");
     private static readonly System.Reflection.FieldInfo Windows =
         AccessTools.Field(AccessTools.TypeByName("UnityModManagerNet.UnityModManager+UI+Window_GUI") ??
@@ -53,7 +54,8 @@ internal static class IdleUi
             Collect<RectMask2D>(nameof(RectMask2D.PerformClipping));
             Collect<ScrollRect>("LateUpdate");
         }
-        // Its only OnGUI body is a debug label at a fixed position.
+        // The only OnGUI body of these two is a debug label at a fixed position.
+        input = RenderGuard.Exclusive(Method<AsyncInputManager>("OnGUI")) ? UnityEngine.Object.FindAnyObjectByType<AsyncInputManager>(FindObjectsInactive.Include) : null;
         editor = ADOBase.isLevelEditor && RenderGuard.Exclusive(Method<scnEditor>("OnGUI")) ? ADOBase.editor : null;
         manager = UnityModManager.UI.Instance;
         popups = manager && Popups != null ? Popups.GetValue(Popups.IsStatic ? null : manager) as IList : null;
@@ -80,6 +82,7 @@ internal static class IdleUi
     internal static void BeforeGui()
     {
         if (editor && editor.useGUILayout && !editorLayout) { editorLayout = true; editor.useGUILayout = false; }
+        if (input && input.useGUILayout && !inputLayout) { inputLayout = true; input.useGUILayout = false; }
         if (!manager) return;
         bool needed = manager.Opened || popups.Count != 0 || windows.Count != 0;
         if (!needed)
@@ -93,7 +96,8 @@ internal static class IdleUi
     {
         if (editorLayout && editor) editor.useGUILayout = true;
         if (managerLayout && manager) manager.useGUILayout = true;
-        editorLayout = managerLayout = false;
+        if (inputLayout && input) input.useGUILayout = true;
+        editorLayout = managerLayout = inputLayout = false;
         skippedFrame = -1;
         busy = true;
     }
