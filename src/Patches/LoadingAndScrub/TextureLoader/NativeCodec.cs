@@ -8,16 +8,16 @@ namespace Potato;
 // The results are the same. Without the file, on other systems and for any file that it refuses, the decoders in here work.
 internal static unsafe class NativeCodec
 {
-    private const int Version = 2;
+    private const int Version = 4;
     // The folder of the mod.
     internal static string Folder;
     // Off in tests that check the managed decoders.
     internal static volatile bool Enabled = true;
     internal static bool Available => Enabled && Calls.Ready;
 
-    private delegate int VersionCall();
+    private delegate int NumberCall();
     private delegate int PngCall(byte* file, int length, int width, int height, int kind, int step, byte* pixels, int wide, int high);
-    private delegate int JpegCall(byte* file, int length, int width, int height, byte* pixels);
+    private delegate int JpegCall(byte* file, int length, int width, int height, int step, byte* pixels, int wide, int high);
     private delegate int BlockCall(byte* pixels, int width, int step, byte* blocks, int first, int last);
 
     [DllImport("kernel32", CharSet = CharSet.Unicode, ExactSpelling = true)] private static extern IntPtr LoadLibraryExW(string path, IntPtr file, uint flags);
@@ -32,6 +32,8 @@ internal static unsafe class NativeCodec
         internal static readonly PngCall Png;
         internal static readonly JpegCall Jpeg;
         internal static readonly BlockCall Blocks;
+        internal static readonly NumberCall Taken;
+        internal static readonly IntPtr Uploaded;
 
         static Calls()
         {
@@ -43,11 +45,13 @@ internal static unsafe class NativeCodec
                 if (!File.Exists(path) || IsProcessorFeaturePresent(38) == 0 || GetProcAddress(GetModuleHandleW("ntdll.dll"), "wine_get_version") != IntPtr.Zero) return;
                 // Its imports come from the system folder only.
                 var library = LoadLibraryExW(path, IntPtr.Zero, 0x800);
-                if (library == IntPtr.Zero || Call<VersionCall>(library, "potato_version") is not { } version || version() != Version) return;
+                if (library == IntPtr.Zero || Call<NumberCall>(library, "potato_version") is not { } version || version() != Version) return;
                 Png = Call<PngCall>(library, "potato_png");
                 Jpeg = Call<JpegCall>(library, "potato_jpeg");
                 Blocks = Call<BlockCall>(library, "potato_bc3");
-                Ready = Png != null && Jpeg != null && Blocks != null;
+                Taken = Call<NumberCall>(library, "potato_taken");
+                Uploaded = GetProcAddress(library, "potato_uploaded");
+                Ready = Png != null && Jpeg != null && Blocks != null && Taken != null && Uploaded != IntPtr.Zero;
             }
             catch (Exception) { }
         }
@@ -59,13 +63,23 @@ internal static unsafe class NativeCodec
         }
     }
 
-    // A checked file with up to 8 bits per channel. kind: color type, bits per channel << 8, interlaced << 16. step: 3 or 4 bytes per pixel, or 0 for BC3 of the image with its last column and row
-    // repeated up to wide x high.
+    // A checked file with up to 8 bits per channel. kind: color type, bits per channel << 8, interlaced << 16. step: 3 or 4 bytes per pixel, or BC3 of wide x high: 0 repeats the
+    // last column and row, 1 those that meet at the edges of a repeating texture, 2 resizes.
     internal static bool Png(byte* file, int length, int width, int height, int kind, int step, IntPtr pixels, int wide, int high) =>
         Available && Calls.Png(file, length, width, height, kind, step, (byte*)pixels, wide, high) == 1;
 
-    internal static bool Jpeg(byte* file, int length, int width, int height, IntPtr pixels) =>
-        Available && Calls.Jpeg(file, length, width, height, (byte*)pixels) == 1;
+    internal static bool Jpeg(byte* file, int length, int width, int height, int step, IntPtr pixels, int wide, int high) =>
+        Available && Calls.Jpeg(file, length, width, height, step, (byte*)pixels, wide, high) == 1;
+
+    // Numbers the uploads so far. Taken is the number of the last one that the render thread has finished.
+    private static int uploads;
+    internal static int Taken => Available ? Calls.Taken() : 0;
+    internal static int Mark()
+    {
+        uploads++;
+        if (Available) UnityEngine.GL.IssuePluginEvent(Calls.Uploaded, uploads);
+        return uploads;
+    }
 
     // As BlockCodec.Encode.
     internal static void Encode(IntPtr pixels, int width, int step, IntPtr blocks, int first, int last)

@@ -20,8 +20,8 @@ internal static unsafe class Png
     {
         int color = kind & 255, depth = kind >> 8 & 255;
         if (width is <= 0 or > 16384 || height is <= 0 or > 16384 || kind >> 17 != 0 ||
-            !(depth == 8 && color is 0 or 2 or 3 or 4 or 6 || depth is 1 or 2 or 4 && color is 0 or 3) || step is not (0 or 3 or 4) || color >= 4 && step == 3 ||
-            step == 0 && ((wide | high) % 4 != 0 || wide < width || high < height || wide - width > 8 || high - height > 8)) return false;
+            !(depth == 8 && color is 0 or 2 or 3 or 4 or 6 || depth is 1 or 2 or 4 && color is 0 or 3) || step is < 0 or > 4 || color >= 4 && step == 3 ||
+            step < 3 && !Packer.Fits(width, height, wide, high, step)) return false;
         var rows = new Rows { Color = color, Depth = depth, Bits = depth * (color switch { 2 => 3, 4 => 2, 6 => 4, _ => 1 }) };
         uint* palette = stackalloc uint[256];
         rows.Palette = palette;
@@ -32,10 +32,11 @@ internal static unsafe class Png
             rows.Colors = 1 << depth;
             for (int i = 0; i < rows.Colors; i++) palette[i] = (uint)(i * 255 / (rows.Colors - 1)) * 0x010101 | 0xff000000;
         }
+        using var packer = step < 3 ? new Packer(width, height, wide, high, step, pixels) : null;
         var stream = new Inflater(file, length);
         try
         {
-            return (kind >> 16 == 0 ? Plain(ref stream, rows, width, height, step, pixels, wide, high) : Interlaced(ref stream, rows, width, height, step, pixels, wide, high)) &&
+            return (kind >> 16 == 0 ? Plain(ref stream, rows, width, height, step, pixels, packer) : Interlaced(ref stream, rows, width, height, step, pixels, packer)) &&
                 stream.Finished();
         }
         finally { stream.End(); }
@@ -51,14 +52,14 @@ internal static unsafe class Png
         internal readonly int Apart => Math.Max(1, Bits / 8);
     }
 
-    private static bool Plain(ref Inflater stream, Rows form, int width, int height, int step, byte* pixels, int wide, int high)
+    private static bool Plain(ref Inflater stream, Rows form, int width, int height, int step, byte* pixels, Packer packer)
     {
         int stride = form.Stride(width), size = stride + 1, many = Math.Clamp(Batch / size, 1, height);
         // The vector loops may touch 16 bytes behind a row.
-        byte* memory = (byte*)NativeMemory.Alloc((nuint)(size * (many + 1) + 64 + width + 64 + wide * 16 + 64));
+        byte* memory = (byte*)NativeMemory.Alloc((nuint)(size * (many + 1) + 64 + width + 64));
         try
         {
-            byte* rows = memory + size, above = memory, spare = rows + many * size + 64, band = spare + width + 64;
+            byte* rows = memory + size, above = memory, spare = rows + many * size + 64;
             new Span<byte>(above, size).Clear();
             for (int y = height - 1; y >= 0;)
             {
@@ -67,9 +68,9 @@ internal static unsafe class Png
                 for (byte* row = rows; count > 0; count--, y--, above = row, row += size)
                 {
                     if (!Unfilter(row[0], row + 1, above + 1, stride, form.Apart)) return false;
-                    byte* to = step != 0 ? pixels + (long)y * width * step : band + (y & 3) * wide * 4;
+                    byte* to = packer == null ? pixels + (long)y * width * step : packer.Place(y);
                     if (!Store(form, row + 1, to, width, step == 3 ? 3 : 4, spare)) return false;
-                    if (step == 0) Pack(to, band, y, width, height, wide, high, pixels);
+                    packer?.Done(y);
                 }
                 Unsafe.CopyBlockUnaligned(memory, above, (uint)size);
                 above = memory;
@@ -80,15 +81,15 @@ internal static unsafe class Png
     }
 
     // Seven small images, each with every eighth to every second pixel.
-    private static bool Interlaced(ref Inflater stream, Rows form, int width, int height, int step, byte* pixels, int wide, int high)
+    private static bool Interlaced(ref Inflater stream, Rows form, int width, int height, int step, byte* pixels, Packer packer)
     {
         ReadOnlySpan<byte> lefts = [0, 4, 0, 2, 0, 1, 0], tops = [0, 0, 4, 0, 2, 0, 1], acrosses = [8, 8, 4, 4, 2, 2, 1], downs = [8, 8, 8, 4, 4, 2, 2];
         int size = form.Stride(width) + 1;
-        byte* memory = (byte*)NativeMemory.Alloc((nuint)(size * 2 + 64 + (width + 64) + (wide + width) * 16 + 128));
+        byte* memory = (byte*)NativeMemory.Alloc((nuint)(size * 2 + 64 + (width + 64) + width * 4 + 64));
         uint* whole = step == 4 ? (uint*)pixels : (uint*)NativeMemory.Alloc((nuint)width * (nuint)height * 4);
         try
         {
-            byte* row = memory, above = memory + size, spare = memory + size * 2 + 64, line = spare + width + 64, band = line + width * 4 + 64;
+            byte* row = memory, above = memory + size, spare = memory + size * 2 + 64, line = spare + width + 64;
             for (int pass = 0; pass < 7; pass++)
             {
                 int left = lefts[pass], across = acrosses[pass], count = (width - left + across - 1) / across, stride = form.Stride(count);
@@ -107,11 +108,10 @@ internal static unsafe class Png
             for (int y = height - 1; y >= 0 && step != 4; y--)
             {
                 uint* from = whole + (long)y * width;
-                if (step == 0)
+                if (packer != null)
                 {
-                    byte* to = band + (y & 3) * wide * 4;
-                    Unsafe.CopyBlockUnaligned(to, from, (uint)width * 4);
-                    Pack(to, band, y, width, height, wide, high, pixels);
+                    Unsafe.CopyBlockUnaligned(packer.Place(y), from, (uint)width * 4);
+                    packer.Done(y);
                     continue;
                 }
                 byte* rgb = pixels + (long)y * width * 3;
@@ -128,21 +128,6 @@ internal static unsafe class Png
             if (step != 4) NativeMemory.Free(whole);
             NativeMemory.Free(memory);
         }
-    }
-
-    // Row y of RGBA is in its place of the four in the band, and those above it were there before. The last column and the
-    // first row of the image repeat. Whole rows of blocks may consist of that row.
-    private static void Pack(byte* row, byte* band, int y, int width, int height, int wide, int high, byte* pixels)
-    {
-        new Span<uint>((uint*)row + width, wide - width).Fill(((uint*)row)[width - 1]);
-        for (int more = y == height - 1 ? high - 1 : y; more > y; more--)
-        {
-            // All four, because the row itself may be the last to be copied.
-            for (int i = 0; i < 4; i++)
-                if (band + i * wide * 4 != row) Unsafe.CopyBlockUnaligned(band + i * wide * 4, row, (uint)wide * 4);
-            if ((more & 3) == 0) Blocks.Row(band, wide * 4, wide, pixels + (long)(more >> 2) * wide * 4);
-        }
-        if ((y & 3) == 0) Blocks.Row(band, wide * 4, wide, pixels + (long)(y >> 2) * wide * 4);
     }
 
     // The length up to the end chunk, or 0 if a chunk is damaged. The caller has checked which chunks there are.

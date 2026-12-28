@@ -14,7 +14,6 @@ internal sealed partial class VirtualFixture
 {
     private static void NativeCodecCheck(string dir)
     {
-        NativeCodec.Folder = AppDomain.CurrentDomain.BaseDirectory;
         if (!NativeCodec.Available)
         {
             Console.WriteLine("Native image decoder NOT RUN: no PotatoNative.dll");
@@ -90,17 +89,19 @@ internal sealed partial class VirtualFixture
         }
     }
 
-    // The pixels of an image file as the workers make them, or null.
-    private static byte[] Read(string path, TextureFormat format, bool native)
+    // The pixels of an image file as the workers make them, or null. sides: how those of BC3 become multiples of 4, with
+    // the last column and row, as a repeating texture, or by resizing.
+    private static byte[] Read(string path, TextureFormat format, bool native, int sides = 0)
     {
         NativeCodec.Enabled = native;
         byte[] buffer = null;
         try
         {
-            var image = new Image { Path = path, Use = TexturePrefetch.Use.Own };
+            var image = new Image { Path = path, Use = sides == 1 ? TexturePrefetch.Use.Swap : TexturePrefetch.Use.Own };
             if (!image.Probe() || format == TextureFormat.RGB24 && image.Alpha) return null;
             image.Format = format;
-            if (format == TextureFormat.DXT5) (image.Packed, image.Padded, image.Source) = (true, !image.Whole, TextureFormat.RGBA32);
+            if (format == TextureFormat.DXT5) (image.Packed, image.Padded, image.Source) = (true, sides != 2 && !image.Whole, image.Alpha || path.EndsWith(".png") ? TextureFormat.RGBA32 : TextureFormat.RGB24);
+            if (sides == 2) (image.SourceWidth, image.SourceHeight, image.Width, image.Height) = (image.Width, image.Height, BlockCodec.Align4(image.Width), BlockCodec.Align4(image.Height));
             var result = new byte[image.Size];
             var pin = GCHandle.Alloc(result, GCHandleType.Pinned);
             image.Pixels = pin.AddrOfPinnedObject();
@@ -171,10 +172,11 @@ internal sealed partial class VirtualFixture
         File.WriteAllBytes(path, longer.Take(33).Concat(Head(9, false)).Concat(longer.Skip(33 + 60)).ToArray());
         Check(Read(path, TextureFormat.RGBA32, true) == null, "a color outside the palette");
         // Whole and halved chroma, and gray, as libjpeg-turbo decodes them.
+        var jfif = new byte[] { 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0 };
         path = Path.Combine(dir, "kind.jpg");
         foreach (var (sampling, sum) in new[] { (0x22, "UUAKVfvV8cYx"), (0x11, "Q+fIWAAx0vKa"), (0x21, "U+rprN260OEF"), (0x12, "Ih51531fHKuT"), (0, "wBsxAEVowA7X") })
         {
-            File.WriteAllBytes(path, Miniature.Jpeg(new byte[0], sampling));
+            File.WriteAllBytes(path, Miniature.Jpeg(jfif, sampling));
             foreach (bool native in new[] { false, true })
             {
                 var pixels = Read(path, TextureFormat.RGB24, native);
@@ -182,7 +184,20 @@ internal sealed partial class VirtualFixture
                 Check(found == sum, $"JPEG with sampling {sampling:x}, native {native}: {found}");
             }
         }
-        Console.WriteLine($"Native decoder, further kinds PASS, {good} images");
+        // Every way to make the sides multiples of 4, against the whole image packed at once.
+        int packed = 0;
+        foreach (var (w, h) in new[] { (5, 2), (6, 6), (7, 9), (17, 16), (18, 35), (64, 33), (131, 70), (255, 513), (301, 259), (512, 600) })
+        for (int sides = 0; sides < 3; sides++)
+        for (int kind = 0; kind < 8; kind++)
+        {
+            path = Path.Combine(dir, kind < 3 ? "sides.png" : "sides.jpg");
+            int sampling = kind < 3 ? 0 : new[] { 0x22, 0x11, 0x21, 0x12, 0 }[kind - 3];
+            File.WriteAllBytes(path, kind < 3 ? Miniature.Png(8, new[] { 2, 3, 6 }[kind], false, kind == 1 ? Head(200, true) : new byte[0], w, h) : Miniature.Jpeg(jfif, sampling, w, h));
+            byte[] slow = Read(path, TextureFormat.DXT5, false, sides), fast = Read(path, TextureFormat.DXT5, true, sides);
+            Check(slow != null && slow.SequenceEqual(fast), $"native BC3 of {Path.GetExtension(path)} {kind}, {w}x{h}, sides {sides}");
+            packed++;
+        }
+        Console.WriteLine($"Native decoder, further kinds PASS, {good} images, {packed} packed");
 
         byte[] Head(int count, bool clear)
         {

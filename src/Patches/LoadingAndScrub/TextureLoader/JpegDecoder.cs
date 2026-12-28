@@ -37,8 +37,12 @@ internal sealed unsafe class JpegDecoder : IDisposable
         internal readonly byte[] Symbols = new byte[256];
     }
 
-    private readonly byte* data, pixels;
+    private readonly byte* data;
     private readonly int size, width, height;
+    // The whole image, or a window over it that moves down with every batch, whose rows go to the taker from the top.
+    private byte* pixels, window;
+    private readonly Taker taker;
+    internal delegate void Taker(byte* row, int y);
     // Units and their number, 8 to 16 pixels a side: luma has hs x vs blocks in each, chroma one.
     private int hs, vs, components, across, down;
     private readonly int[][] quant = new int[4][];
@@ -53,8 +57,9 @@ internal sealed unsafe class JpegDecoder : IDisposable
     private ulong bits;
     private int count, padding;
 
-    private JpegDecoder(byte* data, int size, byte* pixels, int width, int height)
+    private JpegDecoder(byte* data, int size, byte* pixels, int width, int height, Taker taker)
     {
+        this.taker = taker;
         this.data = data;
         this.size = size;
         this.pixels = pixels;
@@ -62,12 +67,12 @@ internal sealed unsafe class JpegDecoder : IDisposable
         this.height = height;
     }
 
-    // Writes RGB24, bottom row first.
-    internal static bool Decode(byte* data, int size, IntPtr pixels, int width, int height)
+    // Writes RGB24, bottom row first, or hands every row to the taker.
+    internal static bool Decode(byte* data, int size, IntPtr pixels, int width, int height, Taker taker = null)
     {
         // Narrower images use another upsampler.
         if (width < 5 || height < 1) return false;
-        using var decoder = new JpegDecoder(data, size, (byte*)pixels, width, height);
+        using var decoder = new JpegDecoder(data, size, (byte*)pixels, width, height, taker);
         return decoder.Run();
     }
 
@@ -78,6 +83,7 @@ internal sealed unsafe class JpegDecoder : IDisposable
             Marshal.FreeHGlobal((IntPtr)coefficients[i]);
             Marshal.FreeHGlobal((IntPtr)planes[i]);
         }
+        Marshal.FreeHGlobal((IntPtr)window);
     }
 
     private int Word(int p) => data[p] << 8 | data[p + 1];
@@ -195,6 +201,7 @@ internal sealed unsafe class JpegDecoder : IDisposable
         if (components == 3 && (ids[0] == ids[1] || ids[0] == ids[2] || ids[1] == ids[2] || ids[0] == 'R' && ids[1] == 'G' && ids[2] == 'B')) return false;
         progressive = several;
         framed = true;
+        if (taker != null) window = (byte*)Marshal.AllocHGlobal((IntPtr)((long)Math.Min(height, Batch * vs * 8 + 1) * width * 3 + 16));
         int rows = progressive ? down : Math.Min(down, Batch);
         for (int i = 0; i < components; i++)
         {
@@ -526,11 +533,13 @@ internal sealed unsafe class JpegDecoder : IDisposable
         });
         // The last line of a batch needs the chroma below it, so it waits for the next batch.
         int first = Math.Max(0, start * vs * 8 - 1), end = start + rows == down ? height : (start + rows) * vs * 8 - 1;
+        if (taker != null) pixels = window - (height - end) * (long)width * 3;
         Each((end - first + 15) / 16, part =>
         {
             short* sums = stackalloc short[Stride(1) * 2 + 2];
             for (int y = first + part * 16, stop = Math.Min(end, y + 16); y < stop; y++) Line(y, start, sums);
         });
+        for (int y = first; taker != null && y < end; y++) taker(pixels + (height - 1 - y) * (long)width * 3, height - 1 - y);
         for (int c = 0; c < components; c++)
         {
             int stride = Stride(c);

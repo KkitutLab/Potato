@@ -52,7 +52,7 @@ internal sealed class TexturePrefetch
     // The least memory that lets another image start.
     private long smallest;
     // Uploads the render thread may not have taken yet. Their memory is still in use.
-    private readonly Queue<(int Frame, int Size)> uploading = new();
+    private readonly Queue<(int Number, int Frame, int Size)> uploading = new();
     private Texture2D uploaded;
     private int maxSide;
     // Files named so far, and the most this system reads ahead.
@@ -457,10 +457,11 @@ internal sealed class TexturePrefetch
         // The player queues at most one frame ahead. No frame passes while the main thread waits for an image, but asking
         // for the native texture waits until the render thread has taken everything before it.
         bool idle = false;
-        if (waiting && reserved > budget / 2) lock (work) idle = active == 0 && work.Count == 0 && finished.Count == 0;
-        // Waiting for the render thread only pays when nothing can be decoded until its memory is free.
+        if (waiting && reserved > budget / 2 && !NativeCodec.Available) lock (work) idle = active < workers && work.Count == 0 && finished.Count == 0 && sized.Count != 0;
+        // Waiting for the render thread only pays when a worker has nothing to decode until its memory is free.
         bool taken = idle && uploaded && uploaded.GetNativeTexturePtr() != IntPtr.Zero;
-        while (uploading.Count != 0 && (taken || waiting && !uploaded || Time.frameCount - uploading.Peek().Frame >= 2)) reserved -= uploading.Dequeue().Size;
+        int passed = uploading.Count == 0 ? 0 : NativeCodec.Taken;
+        while (uploading.Count != 0 && (taken || uploading.Peek().Number <= passed || waiting && !uploaded || Time.frameCount - uploading.Peek().Frame >= 2)) reserved -= uploading.Dequeue().Size;
         var done = Array.Empty<Image>();
         lock (work)
             if (finished.Count != 0)
@@ -514,7 +515,10 @@ internal sealed class TexturePrefetch
         return progress;
     }
 
-    private bool Fits(long size) => (reserved == 0 || reserved + size <= budget) &&
+    // An image larger than half the budget must not keep all others waiting.
+    private long Share(long size) => Math.Min(size, budget / 2);
+
+    private bool Fits(long size) => (reserved == 0 || reserved + Share(size) <= budget) &&
         (reserved + held == 0 || reserved + held + size <= limit);
 
     // Once for each set of probed files: asks the player about every new kind, then picks the order of the work.
@@ -574,7 +578,7 @@ internal sealed class TexturePrefetch
             lock (work) Fail(image);
             return;
         }
-        reserved += image.Room;
+        reserved += Share(image.Room);
         lock (work)
         {
             image.Step = Step.Decode;
@@ -587,27 +591,28 @@ internal sealed class TexturePrefetch
     {
         if (image.Failed)
         {
-            reserved -= image.Room;
+            reserved -= Share(image.Room);
             image.Release();
             lock (work) Fail(image);
             return;
         }
-        reserved -= image.Room - image.Size;
-        uploading.Enqueue((Time.frameCount, image.Size));
-        Upload(image);
+        int left = (int)Share(image.Size);
+        reserved -= Share(image.Room) - left;
+        uploading.Enqueue((Upload(image), Time.frameCount, left));
         uploaded = image.Texture;
         if (image.Cached == null) CacheWriter.Add(image);
         image.Step = Step.Ready;
         held += image.Held = image.Size;
     }
 
-    // What the end of LoadTexture does.
-    private static void Upload(Image image)
+    // What the end of LoadTexture does. Gives the number of the upload.
+    private static int Upload(Image image)
     {
         image.Pixels = IntPtr.Zero;
         image.Texture.name = Path.GetFileName(image.Path);
         image.Texture.Apply(false, true);
         image.Texture.wrapMode = TextureWrapMode.Repeat;
+        return NativeCodec.Mark();
     }
 
     // RGBA holds the same bytes as the player's ARGB in another order. Drivers take it without converting.
@@ -893,9 +898,13 @@ internal sealed class TexturePrefetch
         internal int Wide => Padded ? PaddedImages.Side(Width, Repeats) : Width;
         internal int High => Padded ? PaddedImages.Side(Height, Repeats) : Height;
         internal int Size => Wide * High * PixelSize(Format);
+        // From the file to blocks a few rows at a time.
+        private bool Straight => NativeCodec.Available && !Deep && !(Alpha && Source == TextureFormat.RGB24);
         // Packing holds the decoded pixels as well (plus the aligned buffer when resizing).
-        internal long Room => Packed ? (long)Size + (long)Wide * High * PixelSize(Source) +
+        internal long Room => Packed && !Straight ? (long)Size + (long)Wide * High * PixelSize(Source) +
             (Resized ? (long)SourceWidth * SourceHeight * PixelSize(Source) : 0) : Size;
+        // How the native library makes the sides multiples of 4.
+        private int Sides => Resized ? 2 : Padded && Repeats ? 1 : 0;
         // How the disk cache names this form of the image.
         internal string Form => !Packed ? "" : !Padded ? TextureCache.Packed : Repeats ? TextureCache.Repeated : TextureCache.Clamped;
         internal static int PixelSize(TextureFormat format) => format switch { TextureFormat.DXT5 => 1, TextureFormat.RGB24 => 3, _ => 4 };
@@ -1039,12 +1048,13 @@ internal sealed class TexturePrefetch
         // Of the first component, in the order of the profile.
         private static readonly int[] samplings = { 0x22, 0x11, 0x21, 0x12, 0 };
 
-        private unsafe bool Jpeg(byte* data)
+        private unsafe bool Jpeg(byte* data, Image packed)
         {
+            if (packed != null) return NativeCodec.Jpeg(data, Count, Width, Height, packed.Sides, packed.Pixels, packed.Wide, packed.High);
             if (Libraries && turbo && Profile >> 10 == 0)
                 try { return Turbo(data); }
                 catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException) { turbo = false; }
-            return NativeCodec.Jpeg(data, Count, Width, Height, Pixels) || JpegDecoder.Decode(data, Count, Pixels, Width, Height);
+            return NativeCodec.Jpeg(data, Count, Width, Height, 3, Pixels, 0, 0) || JpegDecoder.Decode(data, Count, Pixels, Width, Height);
         }
 
         private unsafe bool Turbo(byte* data)
@@ -1098,9 +1108,7 @@ internal sealed class TexturePrefetch
             if (!Packed) return Decode(ref buffer);
             int sw = DecodeWidth, sh = DecodeHeight, step = PixelSize(Source);
             var plain = new Image { Path = Path, Length = Length, Width = sw, Height = sh, Profile = Profile, Format = Source };
-            // Straight from the file to blocks, unless the image is resized or its opposite edges meet.
-            if (NativeCodec.Available && !Photo && !Deep && !Resized && !(Padded && Repeats) && !(Alpha && step == 3) &&
-                plain.Decode(ref buffer, this)) return true;
+            if (Straight && plain.Decode(ref buffer, this)) return true;
             // Extra texels are added in place.
             plain.Pixels = Marshal.AllocHGlobal((IntPtr)((long)Math.Max(sw, Wide) * Math.Max(sh, High) * step));
             try
@@ -1137,12 +1145,12 @@ internal sealed class TexturePrefetch
         private unsafe bool Decode(Image packed)
         {
             if (Photo)
-                fixed (byte* data = Bytes) return Jpeg(data);
+                fixed (byte* data = Bytes) return Jpeg(data, packed);
             if (!Standard()) return false;
             if (!Deep)
                 fixed (byte* data = Bytes)
                 {
-                    var (target, step, wide, high) = packed == null ? (Pixels, PixelSize(Format), 0, 0) : (packed.Pixels, 0, packed.Wide, packed.High);
+                    var (target, step, wide, high) = packed == null ? (Pixels, PixelSize(Format), 0, 0) : (packed.Pixels, packed.Sides, packed.Wide, packed.High);
                     if (NativeCodec.Png(data, Count, Width, Height, Color | Depth << 8 | data[28] << 16, step, target, wide, high)) return true;
                 }
             if (packed != null || Rare) return false;

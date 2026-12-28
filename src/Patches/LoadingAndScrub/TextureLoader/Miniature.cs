@@ -87,14 +87,14 @@ internal static class Miniature
 
     // head: the application segments and comments. sampling: of the first component, or 0 for gray. The blocks hold a few
     // chosen frequencies, written with codes of equal length.
-    internal static byte[] Jpeg(byte[] head, int sampling)
+    internal static byte[] Jpeg(byte[] head, int sampling, int width = Width, int height = Height)
     {
         int parts = sampling == 0 ? 1 : 3, across = Math.Max(1, sampling >> 4), down = Math.Max(1, sampling & 15);
         var file = new List<byte> { 0xff, 0xd8 };
         file.AddRange(head);
         file.AddRange(new byte[] { 0xff, 0xdb, 0, 67, 0 });
         for (int i = 0; i < 64; i++) file.Add((byte)(8 + i / 8));
-        file.AddRange(new byte[] { 0xff, 0xc0, 0, (byte)(8 + parts * 3), 8, 0, Height, 0, Width, (byte)parts });
+        file.AddRange(new byte[] { 0xff, 0xc0, 0, (byte)(8 + parts * 3), 8, (byte)(height >> 8), (byte)height, (byte)(width >> 8), (byte)width, (byte)parts });
         for (int c = 0; c < parts; c++) file.AddRange(new byte[] { (byte)(c + 1), (byte)(c == 0 ? across << 4 | down : 0x11), 0 });
         // Sizes 0 to 7 in 4 bits. Runs of 0 to 3 with sizes 1 to 4, and the end of a block, in 5 bits.
         file.AddRange(new byte[] { 0xff, 0xc4, 0, 19 + 8, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7 });
@@ -105,7 +105,7 @@ internal static class Miniature
         file.AddRange(new byte[] { 0, 63, 0 });
         var last = new int[3];
         int waiting = 0, held = 0, noise = 1;
-        for (int unit = (Width + across * 8 - 1) / (across * 8) * ((Height + down * 8 - 1) / (down * 8)); unit > 0; unit--)
+        for (int unit = (width + across * 8 - 1) / (across * 8) * ((height + down * 8 - 1) / (down * 8)); unit > 0; unit--)
             for (int c = 0; c < parts; c++)
                 for (int block = c == 0 ? across * down : 1; block > 0; block--)
                 {

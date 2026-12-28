@@ -37,7 +37,12 @@ internal static class TextureBounds
         return false;
     }
 
-    private static bool Upload() => false;
+    // The render thread never tells how far it is.
+    private static bool Upload(ref int __result)
+    {
+        __result = int.MaxValue;
+        return false;
+    }
 
     private static bool Stock(string __0)
     {
@@ -86,7 +91,8 @@ internal static class TextureBounds
         Memory(batch, 0, 120);
         // Requests go past a full limit, and only they do.
         Take(batch, images, 7, 7);
-        Memory(batch, 400, 120);
+        // One image takes no more than half the budget from the others.
+        Memory(batch, 40, 120);
         Take(batch, images, 5, 5);
         frame += 2;
         // Every image taken makes room for the next one in chart order.
@@ -107,18 +113,18 @@ internal static class TextureBounds
     // Everything fits: the largest go first, and smaller ones fill the rest of the budget.
     private static void Roomy()
     {
-        var (batch, images) = Batch(80, Unlimited, 20, 40, 60, 28);
-        Pump(batch, images, 2, 0);
-        Decode(batch, images[2]);
+        var (batch, images) = Batch(100, Unlimited, 12, 32, 48, 28, 40);
+        Pump(batch, images, 2, 4, 0);
+        Decode(batch, images[2], images[4]);
         images[0].Failed = true;
         Decode(batch, images[0]);
         // A failed image returns its memory and goes to the game.
         Pump(batch, images);
-        Memory(batch, 60, 60);
+        Memory(batch, 88, 88);
         Require(images[0].Step == Step.Stock && batch.Take(images[0].Path) == null, "failed image kept");
         frame += 2;
         Pump(batch, images, 1, 3);
-        Memory(batch, 68, 60);
+        Memory(batch, 60, 88);
     }
 
     // The limit starts with the first image that charts were not read ahead for before, also where no more are taken.

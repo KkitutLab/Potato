@@ -31,6 +31,7 @@ internal sealed partial class VirtualFixture
         Spreads();
         Uses();
         OldUses();
+        NativeCodec.Folder = AppDomain.CurrentDomain.BaseDirectory;
         Choice();
         string dir = Path.Combine(Path.GetTempPath(), "potato-padded-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
@@ -159,9 +160,12 @@ internal sealed partial class VirtualFixture
         Expect(thin, false, 9, 9001);
         Expect(unknown, false, 511, 510);
         swap.Format = TextureFormat.DXT5;
-        Check(swap.Size == 516 * 512 && swap.Room == 516 * 512 * 5, "memory of a padded image");
         tiled.Format = TextureFormat.DXT5;
+        Check(!NativeCodec.Available || swap.Room == swap.Size && tiled.Room == tiled.Size, "memory of images that are packed while they are read");
+        NativeCodec.Enabled = false;
+        Check(swap.Size == 516 * 512 && swap.Room == 516 * 512 * 5, "memory of a padded image");
         Check(tiled.Room == 512 * 512 * 5 + 511 * 510 * 4, "memory of a resized image");
+        NativeCodec.Enabled = true;
         typeof(TexturePrefetch).GetMethod("Fail", Hidden).Invoke(batch, new object[] { own });
         Check(own.Wide == 511 && !own.Padded, "an image left to the game stays padded");
     }
