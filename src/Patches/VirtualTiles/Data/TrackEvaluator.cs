@@ -921,6 +921,8 @@ internal sealed partial class VirtualFloorStore
         internal Ease Ease;
         internal int Order;
         internal Channel(float value) : this() { From = To = value; }
+        // The same for a channel that is all zero.
+        internal void Rest(float value) { From = value; To = value; }
         internal float At(double clock)
         {
             if (Duration <= 0 || clock >= Start + Duration) return To;
@@ -1305,15 +1307,13 @@ internal sealed partial class VirtualFloorStore
         }
     Rebuild:
         order = 0;
-        s = new State
-        {
-            X = new Channel(origin.x), Y = new Channel(origin.y), VectorX = new Channel(origin.x), VectorY = new Channel(origin.y),
-            SX = new Channel(a.Scale), SY = new Channel(a.Scale), VectorSX = new Channel(a.Scale), VectorSY = new Channel(a.Scale),
-            Rotation = new Channel(a.Rotation), Alpha = new Channel(parity < 0 ? a.Opacity : 1),
-            ColorMix = new Channel(1), Paint = paints[a.Paint], Order = (100 + Count - id) * 5
-        };
+        s = default;
+        s.X.Rest(origin.x); s.Y.Rest(origin.y); s.VectorX.Rest(origin.x); s.VectorY.Rest(origin.y);
+        s.SX.Rest(a.Scale); s.SY.Rest(a.Scale); s.VectorSX.Rest(a.Scale); s.VectorSY.Rest(a.Scale);
+        s.Rotation.Rest(a.Rotation); s.Alpha.Rest(parity < 0 ? a.Opacity : 1); s.ColorMix.Rest(1);
+        s.Paint = paints[a.Paint]; s.Order = (100 + Count - id) * 5;
         s.Paint.Duration /= songPitch;
-        s.Glow = new Channel(s.Paint.Glow);
+        s.Glow.Rest(s.Paint.Glow);
         s.Extend = -1;
         if (brief && !tried)
         {
@@ -1385,20 +1385,17 @@ internal sealed partial class VirtualFloorStore
         bool ccw = (bits & Ccw) != 0;
         float arc = swirl ? (float)M((float)entryAngle[id], (float)exitAngle[id], ccw ? -1 : 1) : 0;
         float alpha = s.Alpha.At(clock);
-        pose = new TilePose
-        {
-            Position = new Vector3(Combined(s.X, s.VectorX, clock), Combined(s.Y, s.VectorY, clock)),
-            Scale = new Vector3(Combined(s.SX, s.VectorSX, clock), Combined(s.SY, s.VectorSY, clock), 1),
-            Euler = new Vector3(0, 0, s.Rotation.At(clock)), Order = s.Order, Opacity = alpha, HoldOpacity = alpha,
-            Extend = s.Extend, Glow = s.Glow.At(clock), Color = color, Shadow = s.Paint.Shadow, IconColor = Color.white,
-            TopGlow = color, BottomGlow = color, TextureId = Skin(s.Paint), TextureScale = s.Paint.TextureScale,
-            Style = s.Paint.Style, Outline = s.Paint.Outline, Body = true, Top = true, Bottom = true,
-            Icon = icon, IconScale = (bits & HideIcon) != 0 ? 0 : 1, CustomIcon = (bits & Custom) != 0,
-            FlipIcon = swirl && ccw, RedSwirl = swirl && (arc > 1e-6f || (bits & Mid) != 0) && arc < 3.1415918f,
-            GraySpeed = id <= currentId, IconId = -1, SpriteId = -1, OutlineId = -1,
-            Flash = 0, FlashColor = 0, UV2Offset = default, IconAngle = 0, SortingLayerId = 0,
-            Layer = 0, DontChangeSprite = true, DisableGlow = false
-        };
+        // An object initializer would fill a copy first and clear that copy on every call.
+        pose = default;
+        pose.Position.x = Combined(s.X, s.VectorX, clock); pose.Position.y = Combined(s.Y, s.VectorY, clock);
+        pose.Scale.x = Combined(s.SX, s.VectorSX, clock); pose.Scale.y = Combined(s.SY, s.VectorSY, clock); pose.Scale.z = 1;
+        pose.Euler.z = s.Rotation.At(clock); pose.Order = s.Order; pose.Opacity = pose.HoldOpacity = alpha;
+        pose.Extend = s.Extend; pose.Glow = s.Glow.At(clock); pose.Color = color; pose.Shadow = s.Paint.Shadow; pose.IconColor = Color.white;
+        pose.TopGlow = color; pose.BottomGlow = color; pose.TextureId = Skin(s.Paint); pose.TextureScale = s.Paint.TextureScale;
+        pose.Style = s.Paint.Style; pose.Outline = s.Paint.Outline; pose.Body = pose.Top = pose.Bottom = true;
+        pose.Icon = icon; pose.IconScale = (bits & HideIcon) != 0 ? 0 : 1; pose.CustomIcon = (bits & Custom) != 0;
+        pose.FlipIcon = swirl && ccw; pose.RedSwirl = swirl && (arc > 1e-6f || (bits & Mid) != 0) && arc < 3.1415918f;
+        pose.GraySpeed = id <= currentId; pose.IconId = pose.SpriteId = pose.OutlineId = -1; pose.DontChangeSprite = true;
     }
 
     private bool Reached(int id, float time) => !capped || time < frontier || time == frontier && id < frontierId;
