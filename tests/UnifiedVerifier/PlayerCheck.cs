@@ -141,6 +141,18 @@ public static partial class PlayerCheck
 
     static IEnumerator BlankEditor(scnEditor editor)
     {
+        var canvas = new GameObject("Tick probe", typeof(Canvas));
+        canvas.GetComponent<Canvas>().renderMode = RenderMode.ScreenSpaceOverlay;
+        var image = new GameObject("Tick", typeof(UnityEngine.UI.Image)).GetComponent<UnityEngine.UI.Image>();
+        image.transform.SetParent(canvas.transform, false);
+        Canvas.ForceUpdateCanvases();
+        TickColors.Set(image, new Color(1, 1, 1, .5f));
+        var cr = image.canvasRenderer;
+        Check(cr.GetColor().a == .5f, "tick renderer tint");
+        image.SetVerticesDirty();
+        Canvas.ForceUpdateCanvases();
+        Check(Math.Abs(cr.GetMesh().colors32[0].a * cr.GetColor().a - 128) <= 1, "tick alpha after rebuild");
+        UnityEngine.Object.Destroy(canvas);
         while (EditorSession.Current == null && VirtualEditor.Busy) yield return null;
         var session = EditorSession.Current;
         Check(string.IsNullOrEmpty(editor.customLevel.levelPath) && !Dirty(editor), "untitled editor");

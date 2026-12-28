@@ -16,6 +16,14 @@ internal static class TickColors
         internal Rect Rect;
         internal Color32 Packed;
         internal bool Plain, Applied;
+        internal CanvasRenderer Renderer;
+
+        internal void ReleaseTint()
+        {
+            if (!Applied) return;
+            Renderer.SetColor(Color.white);
+            Applied = false;
+        }
     }
 
     private static readonly Dictionary<Image, Mark> marks = new(RefComparer<Image>.Instance);
@@ -34,16 +42,18 @@ internal static class TickColors
         if (!rebind && current.r == color.r && current.g == color.g && current.b == color.b && current.a == color.a) return;
         var rect = image.rectTransform.rect;
         if (!marks.TryGetValue(image, out var mark))
-            marks.Add(image, mark = new Mark { Plain = image.GetType() == typeof(Image) && image.GetComponent<IMeshModifier>() == null });
-        var cr = image.canvasRenderer;
+        {
+            mark = new Mark { Plain = image.GetType() == typeof(Image) && image.GetComponent<IMeshModifier>() == null,
+                Renderer = image.canvasRenderer };
+            marks.Add(image, mark);
+            // Unity bakes Image.color into the replacement mesh.
+            if (mark.Plain) image.RegisterDirtyVerticesCallback(mark.ReleaseTint);
+        }
+        var cr = mark.Renderer;
         if (!mark.Plain || stale(image) || !image.isActiveAndEnabled || rect.width <= 0 || rect.height <= 0 ||
             !mark.Applied && cr.GetColor() != Color.white)
         {
-            if (mark.Applied)
-            {
-                cr.SetColor(Color.white);
-                mark.Applied = false;
-            }
+            mark.ReleaseTint();
             image.color = color;
             return;
         }
@@ -83,7 +93,8 @@ internal static class TickColors
         {
             if (pair.Key)
             {
-                if (pair.Value.Applied) pair.Key.canvasRenderer.SetColor(Color.white);
+                if (pair.Value.Plain) pair.Key.UnregisterDirtyVerticesCallback(pair.Value.ReleaseTint);
+                pair.Value.ReleaseTint();
                 pair.Key.SetVerticesDirty();
             }
             if (pair.Value.Mesh) UnityEngine.Object.Destroy(pair.Value.Mesh);
