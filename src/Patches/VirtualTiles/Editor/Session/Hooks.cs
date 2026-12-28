@@ -187,7 +187,7 @@ internal sealed partial class EditorSession
         if (!VirtualEditor.Owns(__instance)) return true;
         var session = Current;
         if (__instance.changingState != 0) return false;
-        // The backup timer can start a save on any frame. The key press must survive it.
+        // The key press must survive a save that still runs.
         if (session.Stage == EditorStage.Saving) __instance.StartCoroutine(session.UndoAfterSave(__0));
         else session.StepHistory(__0);
         return false;
@@ -259,7 +259,7 @@ internal sealed partial class EditorSession
     {
         if (!VirtualEditor.Owns(__instance)) return opening == null;
         if (Current.Stage == EditorStage.Editing && dirty(__instance) && !string.IsNullOrEmpty(Current.game.levelPath))
-            Current.Save(SaveKind.Backup, null, null);
+            Current.StartBackup();
         return false;
     }
 

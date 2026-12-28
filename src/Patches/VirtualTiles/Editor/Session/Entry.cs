@@ -252,6 +252,7 @@ internal sealed partial class EditorSession
         bool migrate = LevelData.shouldTryMigrate;
         try
         {
+            while (old != null && old.BackingUp) yield return null;
             bool untitled = create && path == null;
             if (!untitled && Archive(path))
             {

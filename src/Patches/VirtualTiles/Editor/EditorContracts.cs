@@ -12,7 +12,7 @@ internal enum EditorStage : byte {
     StartingPlay, Playing, PausedPlay, Returning, Recovery, Closing
 }
 internal enum OpenRoute : byte { Stock, Virtual, Reject }
-internal enum SaveKind : byte { Save, SaveAs, Backup, New }
+internal enum SaveKind : byte { Save, SaveAs, New }
 [Flags] internal enum Dirty : ushort {
     None=0, Path=1, Position=2, Timing=4, Style=8, Icons=16,
     Program=32, Assets=64, Decorations=128, Bounds=256
@@ -100,6 +100,7 @@ internal interface IEditorDocument : IDisposable {
     IEnumerator Project(bool play, EditorClock clock, CancellationToken token,
                         Action<EditImpact> publish, Action<Exception> fail);
     void WriteTemp(string temp, long revision, CancellationToken token);
+    Action<string, CancellationToken> Snapshot();
     void MarkSaved(long stateId);
 }
 internal interface IEditorLoader {

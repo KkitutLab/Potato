@@ -37,6 +37,7 @@ internal sealed partial class VirtualFixture
             LayeredImages(Path.Combine(dir, "layers.adofai"));
             SlotRanks(Path.Combine(dir, "ranks.adofai"));
             FileTimes(dir);
+            EditorFixes(dir);
             SharedPlay(Path.Combine(dir, "shared.adofai"));
             string path = Path.Combine(dir, "small.adofai");
             var ids = Enumerable.Range(1, 600);

@@ -98,6 +98,7 @@ internal sealed partial class EditorSession : IEditorSession, IDisposable
         try
         {
             FinishWrite();
+            FinishBackup();
             if (extracting != null && !extracting.IsCompleted)
                 try { extracting.GetAwaiter().GetResult(); } catch (Exception ex) { Main.Warn(ex.Message); }
             if (extracted != null) DeleteTemp(extracted);
