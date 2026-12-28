@@ -373,6 +373,14 @@ internal sealed partial class EditorDocument : IEditorDocument
     }
 
     public LevelEvent EditCopy(long key) => current.Find(key, out int floor, out _, out _).Copy(floor);
+    // In list order.
+    internal IEnumerable<EditorRow> DecorationRows(HashSet<long> keys)
+    {
+        var rows = current.Decorations;
+        for (int i = 0; i < rows.Count; i++)
+            if (keys.Contains(rows[i].Key)) yield return rows[i].Row(rows[i].Floor, i, true);
+    }
+
     public Item DecorationSource(long key)
     {
         var row = current.Find(key, out _, out bool decoration, out _);

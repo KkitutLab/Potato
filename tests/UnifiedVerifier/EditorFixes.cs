@@ -150,6 +150,7 @@ internal sealed partial class VirtualFixture
         Check(!Edit(e => Put(e, 3, E.MoveDecorations, false, "duration", 2f)).Files, "event without a new file");
         var events = d.Facade.levelEvents;
         Check(!Edit(e => Put(e, 2, E.AddDecoration, true, "depth", 9)).Files, "decoration without a new file");
+        Check(ReferenceEquals(events, d.Facade.levelEvents), "a decoration edit copies no events");
         Check(Edit(e => Put(e, 3, E.MoveDecorations, false, "decorationImage", "d.png")).Files && Commit(d, d.History(false)).Files, "new image of an event");
         Check(Edit(e => Put(e, 4, E.PlaySound, false, "hitsound", "e.ogg")).Files, "new sound");
         Check(Edit(e => Put(e, 2, E.AddDecoration, true, "decorationImage", "f.png")).Files, "new image of a decoration");

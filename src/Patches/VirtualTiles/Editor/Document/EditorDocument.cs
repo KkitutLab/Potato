@@ -54,7 +54,7 @@ internal sealed partial class EditorDocument
     }
 
     private static bool SameFiles(State a, State b) =>
-        a.Settings == b.Settings && (a.Pages.Count == b.Pages.Count && a.Decorations == b.Decorations && SamePages(a, b) || Files(a, b).SetEquals(Files(b, a)));
+        a.Settings == b.Settings && Files(a, b).SetEquals(Files(b, a));
 
     private static bool SamePages(State a, State b)
     {
@@ -297,7 +297,7 @@ internal sealed partial class EditorDocument
                 running.GetAwaiter().GetResult();
                 token.ThrowIfCancellationRequested();
                 if ((cmd.Mask & Dirty.Assets) != 0)
-                    PublishFacade(cmd.Work, true, (cmd.Mask & Dirty.Decorations) != 0, false);
+                    PublishFacade(cmd.Work, !SamePages(cmd.Work, current), (cmd.Mask & Dirty.Decorations) != 0, false);
                 if (cmd.History != null)
                 {
                     var source = cmd.Redo ? redo : undo;
