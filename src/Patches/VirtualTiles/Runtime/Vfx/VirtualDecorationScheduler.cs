@@ -211,6 +211,8 @@ internal sealed class VirtualDecorationScheduler
         moves = new Move[capacity];
         int next = 0, previous = -1;
         var read = new bool[capacity];
+        // The tag of each move that Read took, found by the same workers.
+        var names = new string[capacity];
         if (EventData.Works && RenderGuard.Exclusive(HarmonyLib.AccessTools.DeclaredMethod(typeof(ffxMoveDecorationsPlus), "Decode")))
         {
             var rows = new List<LevelEvent>(capacity);
@@ -222,7 +224,7 @@ internal sealed class VirtualDecorationScheduler
             System.Threading.Tasks.Parallel.For(0, (rows.Count + 1023) / 1024, part =>
             {
                 for (int i = part * 1024, end = Math.Min(rows.Count, i + 1024); i < end; i++)
-                    read[i] = Read(rows[i], tileSize, ref moves[i]);
+                    if (read[i] = Read(rows[i], tileSize, ref moves[i])) names[i] = TagField.Get<string>(rows[i]);
             });
         }
         decoder.decManager = scnGame.suitableDecManager;
@@ -232,9 +234,9 @@ internal sealed class VirtualDecorationScheduler
             if (item.Type != LevelEventType.MoveDecorations) continue;
             if (previous == item.SourceId) { index[item.Key] = next - 1; continue; }
             previous = item.SourceId;
-            var e = store.Materialize(previous);
             bool ready = read[next];
-            string tag = ready ? TagField.Get<string>(e) : e["tag"].ToString();
+            var e = ready && logical != null ? null : store.Materialize(previous);
+            string tag = ready ? names[next] : e["tag"].ToString();
             if (!ready || logical == null && !groups.ContainsKey(tag))
             {
                 decoder.targetTags.Clear();

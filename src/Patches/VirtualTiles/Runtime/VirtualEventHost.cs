@@ -49,6 +49,10 @@ internal sealed class VirtualDataEffect : ffxPlusBase
 internal sealed class VirtualEventHost : IVirtualSink, IDisposable
 {
     private readonly GameObject root = new("VirtualEffects");
+    // Awake looks for a floor among all components of its object, so thousands of effects on one object take quadratic time.
+    private const int PerObject = 32;
+    private GameObject shelf;
+    private int shelved;
     private readonly Dictionary<long, ffxPlusBase> native = new();
     private readonly HashSet<int> tagged = new();
     private readonly List<int> hosts = new();
@@ -228,8 +232,8 @@ internal sealed class VirtualEventHost : IVirtualSink, IDisposable
                             if (Game.decManager.hitboxEventTagDecorations.TryGetValue(tag, out var decos))
                                 foreach (var deco in decos) deco.hitboxEvents.Add(fx);
                 }
-                else if (logicalCamera) fx = root.AddComponent<ffxCameraPlus>();
-                else fx = Create(pinned ? f.gameObject : root, e.Type);
+                else if (logicalCamera) fx = Shelf().AddComponent<ffxCameraPlus>();
+                else fx = Create(pinned ? f.gameObject : Shelf(), e.Type);
                 Store.Read(id, out var sample);
                 fx.floorID = id;
                 fx.floors = Pool.Slots;
@@ -253,6 +257,16 @@ internal sealed class VirtualEventHost : IVirtualSink, IDisposable
             native.Add(e.Key, fx);
         }
         hosts.Sort();
+    }
+
+    private GameObject Shelf()
+    {
+        if (shelved++ % PerObject == 0)
+        {
+            shelf = new GameObject("Effects");
+            shelf.transform.SetParent(root.transform, false);
+        }
+        return shelf;
     }
 
     private static ffxPlusBase Create(GameObject g, E type) => type switch
