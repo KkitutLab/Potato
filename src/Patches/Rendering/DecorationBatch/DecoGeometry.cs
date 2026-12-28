@@ -47,6 +47,19 @@ internal static partial class DecoBatch
 
         internal static Pose Read() => Read(parent);
 
+        internal static Pose ReadPlacement(Transform parent)
+        {
+            var rig = ADOBase.controller.camy;
+            var t = rig.transform;
+            var c = rig.camobj;
+            return new Pose
+            {
+                Camera = c, Pixels = c.pixelRect, Eye = t.position, Angle = t.rotation.eulerAngles.z,
+                Ortho = c.orthographicSize, Zoom = c.orthographicSize * .2f / (ADOBase.customLevel.levelData.camZoom / 100f),
+                Aspect = (float)Screen.height / Screen.width, Parent = parent.localToWorldMatrix
+            };
+        }
+
         internal static Pose Read(Transform parent)
         {
             var rig = ADOBase.controller.camy;
@@ -103,15 +116,30 @@ internal static partial class DecoBatch
     {
         // Position already includes the initial Tile/Global placement. UpdatePosition
         // resets both startPosition and posCamAtStart to this same setter value.
-        Vector2 multiplier = s.Multiplier * s.TextureScale;
-        Vector2 zoom = (s.LockScale ? p.Zoom : 1f) * multiplier;
-        world = ScreenSpace(s) ? (Vector2)p.Camera.ScreenToWorldPoint(ScreenPoint(s, p.Aspect, p.Pixels))
-            : (p.Eye - s.World) * s.Parallax + s.World;
-        world += s.Offset * zoom / s.TextureScale;
-        scale = s.Scale * zoom;
+        float textureX = s.TextureScale.x, textureY = s.TextureScale.y;
+        float multX = (float)(s.Multiplier.x * textureX), multY = (float)(s.Multiplier.y * textureY);
+        float unit = s.LockScale ? p.Zoom : 1f;
+        float zoomX = (float)(unit * multX), zoomY = (float)(unit * multY);
+        float wx, wy;
+        if (ScreenSpace(s))
+        {
+            var pt = p.Camera.ScreenToWorldPoint(ScreenPoint(s, p.Aspect, p.Pixels));
+            wx = pt.x; wy = pt.y;
+        }
+        else
+        {
+            var pos = s.World;
+            wx = (float)((float)((float)(p.Eye.x - pos.x) * s.Parallax.x) + pos.x);
+            wy = (float)((float)((float)(p.Eye.y - pos.y) * s.Parallax.y) + pos.y);
+        }
+        world.x = (float)(wx + (float)((float)(s.Offset.x * zoomX) / textureX));
+        world.y = (float)(wy + (float)((float)(s.Offset.y * zoomY) / textureY));
+        scale.x = (float)(s.Scale.x * zoomX);
+        scale.y = (float)(s.Scale.y * zoomY);
         angle = s.StartRotation + s.Rotation;
         if (s.LockRotation) angle += p.Angle;
-        shift = (s.Pivot + s.Crop) / multiplier;
+        shift.x = (float)((float)(s.Pivot.x + s.Crop.x) / multX);
+        shift.y = (float)((float)(s.Pivot.y + s.Crop.y) / multY);
     }
 
     internal static Quad Corners(in DecoState s, Shape image, in Pose p)

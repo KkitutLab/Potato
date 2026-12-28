@@ -917,6 +917,37 @@ internal sealed partial class VirtualFixture
             }
             Check(frustum.Outside(in min, in max) == expOut, $"frustum outside {i}");
         }
+
+        // 6. Scalar.PackColor32 bit-exact parity vs UnityEngine.Color32.op_Implicit(Color).
+        float[] edgeFloats = { float.NaN, float.NegativeInfinity, -1f, -0.0001f, -0f, 0f, 1f / 510f, 1f / 255f, 0.5f, 254.5f / 255f, 1f, 1.001f, float.PositiveInfinity };
+        foreach (float f0 in edgeFloats)
+        {
+            var c = new Color(f0, 1f - f0, f0 * 0.5f, f0);
+            Color32 want = c, got = Scalar.PackColor32(in c);
+            Check(want.r == got.r && want.g == got.g && want.b == got.b && want.a == got.a, $"PackColor32 edge {f0}");
+        }
+        for (int i = 0; i <= 510; i++)
+        {
+            float v = i / 510f;
+            var c = new Color(v, v + 1e-6f, v - 1e-6f, Next45(r, -0.2f, 1.2f));
+            Color32 want = c, got = Scalar.PackColor32(in c);
+            Check(want.r == got.r && want.g == got.g && want.b == got.b && want.a == got.a, $"PackColor32 ramp {i}");
+        }
+
+        // 7. InputAndPlayerZeroAllocModule.Special replaces culture-sensitive string.StartsWith(string).
+        var specialMethod = AccessTools.DeclaredMethod(typeof(InputAndPlayerZeroAllocModule), "Special");
+        var cultureStarts = AccessTools.DeclaredMethod(typeof(string), nameof(string.StartsWith), new[] { typeof(string) });
+        foreach (var target in new[]
+        {
+            AccessTools.DeclaredMethod(typeof(RDInputType_Keyboard), "CountSpecialInput"),
+            AccessTools.DeclaredMethod(typeof(RDInputType_AsyncKeyboard), "GetSpecialInput", new[] { typeof(List<AsyncKeyCode>) })
+        })
+        {
+            var il = PatchProcessor.GetOriginalInstructions(target);
+            var gen = new System.Reflection.Emit.DynamicMethod("check", typeof(void), Type.EmptyTypes).GetILGenerator();
+            var patched = ((IEnumerable<CodeInstruction>)specialMethod.Invoke(null, new object[] { il, target, gen })).ToList();
+            Check(!patched.Any(op => op.Calls(cultureStarts)), $"Special left culture StartsWith on {target.Name}");
+        }
     }
 
     // A registry holding the given modules, without Unity or Harmony setup.

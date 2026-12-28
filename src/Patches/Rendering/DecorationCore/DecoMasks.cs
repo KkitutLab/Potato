@@ -55,7 +55,7 @@ internal sealed partial class DecoStore
     private bool[] listed;
     private readonly List<int> followers = new();
     // Images that stayed native, and particles, while they test masks.
-    private static readonly HashSet<scrDecoration> testers = new();
+    private static readonly HashSet<scrDecoration> testers = new(RefComparer<scrDecoration>.Instance);
     private static readonly List<MaskBox> tests = new();
 
     private static bool IsMask(in DecoState s) => s.Mask == MaskingType.Mask;
@@ -123,12 +123,13 @@ internal sealed partial class DecoStore
         testers.RemoveWhere(d => !d);
     }
 
-    private void PlaceMasks()
+    private void PlaceMasks(ref DecoBatch.Pose pose, ref bool read)
     {
-        DecoBatch.Pose pose = default;
-        bool read = false, plain = false;
-        foreach (var row in masks)
+        if (masks.Count == 0) return;
+        bool plain = false, plainKnown = false;
+        for (int i = 0; i < masks.Count; i++)
         {
+            var row = masks[i];
             ref var s = ref states[row.Id];
             // A native lookup can replace the row at any time.
             bool visible = s.Native is null && s.Visible && !s.ForceHide && s.Sprite is not null;
@@ -138,10 +139,14 @@ internal sealed partial class DecoStore
             if (changed) row.Mask.sprite = row.Sprite = s.Sprite;
             if (!read)
             {
-                pose = DecoBatch.Pose.Read(manager.transform);
+                pose = DecoBatch.Pose.ReadPlacement(manager.transform);
+                read = true;
+            }
+            if (!plainKnown)
+            {
                 ref var m = ref pose.Parent;
                 plain = m.m00 == 1 && m.m11 == 1 && m.m01 == 0 && m.m10 == 0;
-                read = true;
+                plainKnown = true;
             }
             DecoBatch.Place(s, pose, out var world, out var scale, out float angle, out var shift);
             if (!changed && row.Angle == angle && row.World.Equals(world) && row.Scale.Equals(scale) && row.Shift.Equals(shift) &&

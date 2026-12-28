@@ -396,10 +396,14 @@ internal sealed class VirtualFloorProxyPool
     }
 
     // Holds, grid cells and planet lines read these otherwise invisible renderers.
-    internal bool NeedsVisuals(scrFloor f) => VirtualModCompat.NeedsRenderers || f.seqID == 0 || anchors.Contains(f.seqID) ||
+    internal bool NeedsVisuals(scrFloor f) => VirtualModCompat.NeedsRenderers || f.seqID == 0 ||
+        anchors.Count != 0 && anchors.Contains(f.seqID) ||
         f.holdLength >= 0 || f.freeroam || f.checkIsPortal || f.tapsNeeded > 1 || f.dummyPlanets.Count != 0;
 
-    private void Pose(scrFloor f, in TilePose p, bool refresh = false)
+    private static bool NeedsVisuals(scrFloor f, bool anchored) => VirtualModCompat.NeedsRenderers || anchored || f.seqID == 0 ||
+        f.holdLength >= 0 || f.freeroam || f.checkIsPortal || f.tapsNeeded > 1 || f.dummyPlanets.Count != 0;
+
+    private void Pose(scrFloor f, in TilePose p, bool refresh = false, bool? anchored = null)
     {
         var t = f.thisTransform;
         if (!t.position.Equals(p.Position)) t.position = p.Position;
@@ -407,7 +411,8 @@ internal sealed class VirtualFloorProxyPool
         if (!t.localScale.Equals(p.Scale)) t.localScale = p.Scale;
         f.styleNum = (int)p.Style;
         f.dontChangeMySprite = p.DontChangeSprite;
-        f.customTexture = Texture(p.TextureId) as Texture2D;
+        var tex = p.TextureId < 0 ? null : Texture(p.TextureId) as Texture2D;
+        if (!ReferenceEquals(f.customTexture, tex)) f.customTexture = tex;
         f.customTextureScale = p.TextureScale;
         f.redSwirl = p.RedSwirl;
         f.graySetSpeedIcon = p.GraySpeed;
@@ -432,7 +437,7 @@ internal sealed class VirtualFloorProxyPool
         bool alphaChanged = refresh || f.opacity != p.Opacity;
         f.opacity = p.Opacity;
         f.glowMultiplier = p.Glow;
-        if (!NeedsVisuals(f)) return;
+        if (!(anchored.HasValue ? NeedsVisuals(f, anchored.Value) : NeedsVisuals(f))) return;
         if (refresh || f.floorRenderer.sortingOrder != p.Order) f.SetSortingOrder(p.Order);
         if (alphaChanged)
             f.floorRenderer.material.SetFloat(scrFloor.ShaderProperty_Alpha, p.Opacity);
@@ -458,26 +463,35 @@ internal sealed class VirtualFloorProxyPool
         // Refresh gives a new resident its whole pose, so only tiles that moved since the last call need another one.
         var store = Store;
         bool known = ReferenceEquals(posedStore, store);
-        int block = -1;
-        uint moved = 0;
+        Span<int> cacheBlocks = stackalloc int[16];
+        Span<uint> cacheMasks = stackalloc uint[16];
+        cacheBlocks.Fill(-1);
         Span<uint> bits = stackalloc uint[1];
-        int current = ADOBase.controller.currentSeqID, turn = Residents.Count == 0 ? 0 : audit++ % Residents.Count;
-        foreach (var f in Residents)
+        int current = ADOBase.controller.currentSeqID, residentCount = Residents.Count;
+        int turn = residentCount == 0 ? 0 : audit++ % residentCount;
+        int anchorEnd = regroup ? -1 : anchors.Count;
+        for (int i = 0; i < residentCount; i++)
         {
-            if (staticTrack && !NeedsVisuals(f)) continue;
+            var f = Residents[i];
+            bool anchored = anchorEnd >= 0 ? i < anchorEnd : anchors.Count != 0 && anchors.Contains(f.seqID);
+            if (staticTrack && !NeedsVisuals(f, anchored)) continue;
             // Hits recolor the tiles around the planets. Any other foreign write lasts until that tile's turn.
             if (known && turn-- != 0 && Math.Abs(f.seqID - current) > 8)
             {
-                if (block != f.seqID >> 5)
+                int b = f.seqID >> 5, slot = b & 15;
+                uint moved;
+                if (cacheBlocks[slot] == b) moved = cacheMasks[slot];
+                else
                 {
-                    block = f.seqID >> 5;
-                    int first = block << 5;
+                    int first = b << 5;
                     moved = store.TryPoseChanges(in posed, time, first, Math.Min(first + 32, store.Count), bits) ? bits[0] : ~0u;
+                    cacheBlocks[slot] = b;
+                    cacheMasks[slot] = moved;
                 }
                 if ((moved & (1u << (f.seqID & 31))) == 0) continue;
             }
             Sample(f.seqID, time, out _, out var p);
-            Pose(f, in p);
+            Pose(f, in p, false, anchored);
         }
         posed = store.StampPose(time);
         posedStore = store;
