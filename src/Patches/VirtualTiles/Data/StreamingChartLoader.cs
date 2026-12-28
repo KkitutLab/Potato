@@ -351,10 +351,16 @@ internal static partial class StreamingChartLoader
 
         private bool ReadGeneral(bool decoration, bool append, int ordinal, out int id)
         {
-            var data = (Dictionary<string, object>)Record(2, '{');
-            id = data.TryGetValue("floor", out var f) ? (int)f : -1;
-            if (!data.TryGetValue("eventType", out var t) || !(t is string name)) throw Error("Missing event type");
-            if (!decoration && data.Count == 2 && f is int && name == "Twirl") return true;
+            if (Peek() != '{') throw Error();
+            CaptureValue(2);
+            if (!Fields(out id, out string name) || !decoration && name == "Twirl")
+            {
+                var data = (Dictionary<string, object>)ChartDraft.Parse(Utf8.GetString(scratch, 0, used)) ?? throw Error();
+                id = data.TryGetValue("floor", out var f) ? (int)f : -1;
+                if (!data.TryGetValue("eventType", out var t) || !(t is string text)) throw Error("Missing event type");
+                name = text;
+                if (!decoration && data.Count == 2 && f is int && name == "Twirl") return true;
+            }
             if (append)
             {
                 // Resolve extension names against the game's registered metadata on the main thread.
@@ -372,6 +378,70 @@ internal static partial class StreamingChartLoader
                     new ActionRef { Length = used, Floor = id, Ordinal = ordinal, TypeId = type }, scratch);
             }
             return false;
+        }
+
+        // Finds the two fields in the captured row, which Skip has checked. False leaves an unusual row to the parser.
+        private bool Fields(out int floor, out string name)
+        {
+            floor = -1;
+            name = null;
+            int depth = 0, want = 0;
+            bool key = true;
+            for (int i = 1; i < used - 1;)
+            {
+                byte c = scratch[i];
+                if (c == '"')
+                {
+                    int first = ++i;
+                    bool escaped = false;
+                    for (; scratch[i] != '"'; i++)
+                        if (scratch[i] == '\\') { escaped = true; i++; }
+                    int n = i++ - first;
+                    if (depth != 0) continue;
+                    if (key)
+                    {
+                        if (escaped) return false;
+                        key = false;
+                        want = Spells(first, n, "floor") ? 1 : Spells(first, n, "eventType") ? 2 : 0;
+                    }
+                    else if (want != 0)
+                    {
+                        if (escaped || want == 1) return false;
+                        name = Utf8.GetString(scratch, first, n);
+                        want = 0;
+                    }
+                    continue;
+                }
+                if (depth == 0)
+                {
+                    if (c == ',')
+                    {
+                        if (want != 0) return false;
+                        key = true;
+                    }
+                    else if (want == 1 && (c == '-' || (uint)(c - '0') <= 9))
+                    {
+                        int first = c == '-' ? ++i : i, value = 0;
+                        for (; (uint)(scratch[i] - '0') <= 9 && i - first < 9; i++) value = value * 10 + scratch[i] - '0';
+                        if (i == first || !WordEnd(scratch[i])) return false;
+                        floor = c == '-' ? -value : value;
+                        want = 0;
+                        continue;
+                    }
+                    else if (want != 0 && (c is (byte)'{' or (byte)'[')) return false;
+                }
+                if (c is (byte)'{' or (byte)'[') depth++;
+                else if (c is (byte)'}' or (byte)']') depth--;
+                i++;
+            }
+            return want == 0 && name != null;
+        }
+
+        private bool Spells(int first, int n, string word)
+        {
+            if (n != word.Length) return false;
+            for (int i = 0; i < n; i++) if (scratch[first + i] != word[i]) return false;
+            return true;
         }
 
         private int prev = -1, firstTwirl = -1;
@@ -419,7 +489,7 @@ internal static partial class StreamingChartLoader
             Expect('[');
             if (!More(']', true)) return;
             int ordinal = 0;
-            if (!decoration && mixed == null && LargeArray() && ParallelRows(ref ordinal)) return;
+            if (mixed == null && LargeArray() && ParallelRows(decoration, ref ordinal)) return;
             do
             {
                 int id = -1;

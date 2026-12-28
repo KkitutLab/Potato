@@ -23,8 +23,8 @@ internal static partial class StreamingChartLoader
         private bool LargeArray() => Environment.ProcessorCount > 1 && file.Length - file.Position + end - pos >= Smallest * 2;
 
         // A guessed boundary inside a string or nested object cannot match the preceding
-        // reader's validated top-level comma. Resume serially at the last proven offset.
-        private IEnumerable<Reader> Chunks(bool actions)
+        // reader's validated top-level comma. Resume at the last proven offset, serially if nothing was read from it.
+        private IEnumerable<Reader> Chunks(bool actions, bool decorations = false)
         {
             long next = file.Position - end + pos, length = file.Length;
             int workers = Math.Min(12, Environment.ProcessorCount);
@@ -51,16 +51,19 @@ internal static partial class StreamingChartLoader
                             stream.Position = offset;
                             part.end = stream.Read(part.buffer, 0, part.buffer.Length);
                         }
-                        if (part.Chunk(offset, i == 0, actions)) parts[i] = part;
+                        if (part.Chunk(offset, i == 0, actions, decorations)) parts[i] = part;
                     }
                     catch (Exception ex) when (ex is FormatException or OverflowException or InvalidCastException
                         or ArgumentException or IOException or UnauthorizedAccessException) { }
                 });
-                foreach (var part in parts)
+                for (int i = 0; i < n; i++)
                 {
+                    var part = parts[i];
                     cancel.ThrowIfCancellationRequested();
                     if (part == null || next != part.begin)
                     {
+                        // The parts before this one moved the proven offset. Split again from there.
+                        if (i != 0) break;
                         file.Position = next;
                         pos = end = 0;
                         yield break;
@@ -106,11 +109,23 @@ internal static partial class StreamingChartLoader
             return result;
         }
 
-        private bool ParallelRows(ref int ordinal)
+        private bool ParallelRows(bool decoration, ref int ordinal)
         {
-            foreach (var part in Chunks(true))
+            foreach (var part in Chunks(true, decoration))
             {
                 int row = 0;
+                if (decoration)
+                {
+                    foreach (var record in part.draft.Decorations)
+                    {
+                        var item = record;
+                        item.Ordinal = ordinal;
+                        draft.Append(draft.Decorations, item, part.draft.Record(record, out int offset), offset);
+                        ordinal = checked(ordinal + 1);
+                    }
+                    if (part.closed) return true;
+                    continue;
+                }
                 var general = part.draft.Actions;
                 for (int i = 0; i < part.count; i++)
                 {
@@ -128,7 +143,7 @@ internal static partial class StreamingChartLoader
                     {
                         var item = general[row++];
                         item.Ordinal = ordinal;
-                        draft.Append(draft.Actions, item, part.draft.Source(item));
+                        draft.Append(draft.Actions, item, part.draft.Record(item, out int offset), offset);
                     }
                     TrackRow(id, simple, ordinal);
                     ordinal = checked(ordinal + 1);
@@ -138,7 +153,7 @@ internal static partial class StreamingChartLoader
             return !More(']', true);
         }
 
-        private unsafe bool Chunk(long offset, bool first, bool actions)
+        private unsafe bool Chunk(long offset, bool first, bool actions, bool decorations)
         {
             if (!first)
             {
@@ -171,11 +186,13 @@ internal static partial class StreamingChartLoader
                             Array.Resize(ref ids, count * 2);
                             Array.Resize(ref simpleRows, ids.Length / 64);
                         }
-                        bool simple = Twirl(ref p, limit, out int id);
+                        int id = -1;
+                        bool simple = !decorations && Twirl(ref p, limit, out id);
                         if (!simple)
                         {
                             pos = (int)(p - data);
-                            simple = ReadGeneral(false, true, count, out id);
+                            simple = ReadGeneral(decorations, true, count, out id);
+                            if (decorations && id < -1) return false;
                             p = data + pos;
                         }
                         if (simple) simpleRows[count >> 6] |= 1UL << count;

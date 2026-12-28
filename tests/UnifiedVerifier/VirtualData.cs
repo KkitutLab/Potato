@@ -139,6 +139,35 @@ internal sealed partial class VirtualFixture
                     Check(BitConverter.SingleToInt32Bits(d.Angles[i]) == BitConverter.SingleToInt32Bits(expected), "angle " + words[i]);
                 }
             }
+            // Rows too, also where a boundary looks right inside a string or a nested object.
+            var rows = new string[24000];
+            string filler = new string('x', 150);
+            for (int i = 0; i < rows.Length; i++)
+                rows[i] = (i % 6) switch
+                {
+                    0 => "{\"floor\":" + i + ",\"eventType\":\"Flash\",\"text\":\"}, {\\\"floor\\\":7}, \\\\\"}",
+                    1 => "{ \"eventType\" : \"MoveTrack\", \"list\": [{\"floor\":3,\"eventType\":\"Bloom\"}, {\"floor\":4,\"eventType\":\"Bloom\"}], \"floor\" : " + i + " }",
+                    2 => "{\"floor\":1,\"\\u0066loor\":" + i + ",\"eventType\":\"Bloom\",\"eventType\":\"Flash\"}",
+                    3 => "{\"floor\":" + i + ",\"text\":\"" + filler + "\",\"eventType\":\"\\u0046lash\"}",
+                    4 => "{\"text\":\"floor\",\"eventType\":\"MoveCamera\"" + (i % 4 == 0 ? "" : ",\"floor\":0" + i) + "}",
+                    _ => "{\"floor\":" + i + ",\"eventType\":\"NoSuchEvent\",\"n\":{\"floor\":-5}}"
+                };
+            string list = "[" + string.Join(",\n", rows) + "]";
+            File.WriteAllText(path, "{\"settings\":{\"version\":19},\"angleData\":[" + "0" + new string('0', rows.Length - 1).Replace("0", ",0") + "],\"actions\":" +
+                list + ",\"decorations\":" + list + "}");
+            using (var d = StreamingChartLoader.Scan(path, default))
+            {
+                Check(!d.UseStock && d.Actions.Count == rows.Length && d.Decorations.Count == rows.Length, d.Reason ?? "split rows");
+                for (int i = 0; i < rows.Length; i++)
+                {
+                    var stock = (Dictionary<string, object>)GDMiniJSON.Json.Deserialize(rows[i]);
+                    int floor = stock.TryGetValue("floor", out var f) ? (int)f : -1;
+                    int type = Enum.TryParse((string)stock["eventType"], out E e) ? (int)e : -1;
+                    foreach (var row in new[] { d.Actions[i], d.Decorations[i] })
+                        Check(row.Floor == floor && row.TypeId == type && row.Ordinal == i &&
+                            (i % 50 != 0 || GDMiniJSON.Json.Serialize(d.Decode(row)) == GDMiniJSON.Json.Serialize(stock)), "row " + rows[i]);
+                }
+            }
             try { StreamingChartLoader.Scan(path, new CancellationToken(true)); throw new Exception("not cancelled"); }
             catch (OperationCanceledException) { }
         }
