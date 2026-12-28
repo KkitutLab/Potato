@@ -56,24 +56,35 @@ internal sealed partial class VirtualFloorStore
 
     private void CompileEvents()
     {
+        int srcCount = sources.Count;
+        if (commands.Capacity < srcCount + 1) commands.Capacity = srcCount + 1;
         commands.Add(new VirtualEvent { Type = E.MoveCamera, SourceId = -1, DisableIfMin = !cameraLow });
+        bool checkHitbox = !hasManager || hitboxTags.Count != 0;
+        bool hasInputEvents = false;
         for (int pass = 0; pass < 2; pass++)
         {
             bool image = pass == 1;
             var repeat = new Dictionary<(int, string), LevelEvent>();
             var condition = new Dictionary<int, LevelEvent>();
-            foreach (var e in sources)
+            for (int id = 0; id < srcCount; id++)
             {
+                var e = sources[id];
                 if (!image && !e.active) continue;
-                if (e.eventType == E.SetConditionalEvents)
+                var type = e.eventType;
+                if (type == E.SetConditionalEvents)
                 {
                     if (image) condition[e.floor] = e;
                     else condition.Add(e.floor, e);
                 }
-                if (e.eventType == E.RepeatEvents)
-                    foreach (string token in (e.GetString("tag") ?? "").Split(' ')) repeat[(e.floor, token)] = e;
+                else if (type == E.RepeatEvents)
+                {
+                    string rtag = e.GetString("tag") ?? "";
+                    if (rtag.IndexOf(' ') < 0) repeat[(e.floor, rtag)] = e;
+                    else foreach (string token in rtag.Split(' ')) repeat[(e.floor, token)] = e;
+                }
             }
-            for (int id = 0; id < sources.Count; id++)
+            bool hasRepeat = repeat.Count != 0, hasCondition = condition.Count != 0;
+            for (int id = 0; id < srcCount; id++)
             {
                 LevelEvent e = sources[id];
                 var type = e.eventType;
@@ -85,22 +96,52 @@ internal sealed partial class VirtualFloorStore
                 }
                 else if (!e.active || (!sound && EventRouteTable.Route(type) is not
                     (VirtualEventRoute.Host or VirtualEventRoute.Pinned or VirtualEventRoute.Range))) continue;
+                if (type == E.SetInputEvent) hasInputEvents = true;
                 int floor = e.floor;
                 string tag = EventTag.Get<string>(e);
                 LevelEvent rule = null;
-                if ((tag != null || image) && repeat.Count != 0)
-                    foreach (var token in (tag ?? "").Split(' '))
-                        if (repeat.TryGetValue((floor, token), out rule)) break;
-                condition.TryGetValue(floor, out var declaration);
+                if (hasRepeat && (tag != null || image))
+                {
+                    string rkey = tag ?? "";
+                    if (rkey.IndexOf(' ') < 0) repeat.TryGetValue((floor, rkey), out rule);
+                    else
+                        foreach (var token in rkey.Split(' '))
+                            if (repeat.TryGetValue((floor, token), out rule)) break;
+                }
+                LevelEvent declaration = null;
+                if (hasCondition) condition.TryGetValue(floor, out declaration);
                 bool solo = !image && (sound || type is E.Checkpoint or E.KillPlayer);
-                ushort mask = solo ? (ushort)0 : Mask(declaration, tag, image);
-                bool beat = image || rule == null || rule.Get<RepeatType>("repeatType") == RepeatType.Beat;
-                int count = rule?.GetInt(beat ? "repetitions" : "floorCount") ?? 0;
-                float interval = beat ? rule?.GetFloat("interval") ?? 0 : -1;
-                int gap = rule?.GetInt("gapLength") ?? 1;
-                bool relocate = !image && rule != null && rule.GetBool("executeOnCurrentFloor");
+                ushort mask = solo || declaration == null ? (ushort)0 : Mask(declaration, tag, image);
+                int count = 0, gap = 1;
+                float interval = 0;
+                bool relocate = false;
+                if (rule != null)
+                {
+                    bool beat = image || rule.Get<RepeatType>("repeatType") == RepeatType.Beat;
+                    count = rule.GetInt(beat ? "repetitions" : "floorCount");
+                    interval = beat ? rule.GetFloat("interval") : -1;
+                    gap = rule.GetInt("gapLength");
+                    relocate = !image && rule.GetBool("executeOnCurrentFloor");
+                }
                 if (gap < 0 || count < 0) throw new FormatException("Invalid repetition");
                 if (solo || mask != 0 || image && declaration != null) count = 0;
+                float baseAngle = AngleOffset.Get<float>(e);
+                float baseDur = image ? 0 : DurationField.Get<float>(e);
+                bool max = type == E.MoveTrack && e.GetBool("maxVfxOnly");
+                bool min = MinimumOnly.Get<bool>(e);
+                bool disableIfMin = max || (!min && type is E.MoveCamera or E.SetFilter && !e.GetBool("dontDisable"));
+                bool hifi = max || type is E.SetFilter or E.SetFilterAdvanced or E.SetObject or E.CustomBackground or E.MoveDecorations;
+                bool runOnHit = type == E.Checkpoint || sound;
+                double startEffectOffset = type == E.PlaySound ? 1 : 0;
+                bool tagHitbox = !image && checkHitbox && !string.IsNullOrEmpty(tag);
+                bool tagManual = false;
+                if (tagHitbox)
+                {
+                    if (tag.IndexOf(' ') < 0) tagManual = !hasManager || hitboxTags.Contains(tag);
+                    else
+                        foreach (string token in tag.Split(' '))
+                            if (!hasManager || hitboxTags.Contains(token)) { tagManual = true; break; }
+                }
                 for (int k = 0; k <= count; k++)
                 {
                     bool same = image || interval > 0;
@@ -110,82 +151,108 @@ internal sealed partial class VirtualFloorStore
                     int host = relocate ? (int)target : floor;
                     float offset = same ? interval * k * 180f : relocate ? 0 :
                         (float)((entryBeat[target] - entryBeat[floor]) * 180.0);
-                    float degrees = AngleOffset.Get<float>(e) + offset;
+                    float degrees = baseAngle + offset;
                     float beatSeconds = 60f / (bpm * effectPitch * speed[host]);
-                    bool max = type == E.MoveTrack && e.GetBool("maxVfxOnly");
-                    bool min = MinimumOnly.Get<bool>(e);
                     var item = new VirtualEvent
                     {
                         Key = commands.Count, SourceId = id, FloorId = host, Repeat = k, Type = type,
                         BackgroundImage = image, DegreeOffset = degrees, ConditionalMask = mask,
                         StartTime = entryTime[host] + degrees * ((float)P / 180f) / (float)P * (60f / (bpm * speed[host])),
-                        StartEffectOffset = type == E.PlaySound ? 1 : 0,
-                        Duration = image ? 0 : DurationField.Get<float>(e) * beatSeconds,
-                        RunOnHit = type == E.Checkpoint || sound,
-                        Hifi = max || type is E.SetFilter or E.SetFilterAdvanced or E.SetObject or E.CustomBackground or E.MoveDecorations,
+                        StartEffectOffset = startEffectOffset,
+                        Duration = image ? 0 : baseDur * beatSeconds,
+                        RunOnHit = runOnHit,
+                        Hifi = hifi,
                         DisableIfMax = min,
-                        DisableIfMin = max || (!min && type is E.MoveCamera or E.SetFilter && !e.GetBool("dontDisable"))
+                        DisableIfMin = disableIfMin
                     };
                     if (!double.IsFinite(item.StartTime) || !float.IsFinite(item.Duration)) throw new FormatException("Invalid effect time");
                     if (mask != 0) flags[host] |= Conditional;
-                    if (!image && !string.IsNullOrEmpty(tag))
+                    if (tagManual)
                     {
-                        foreach (string token in tag.Split(' '))
-                        {
-                            if (hasManager && !hitboxTags.Contains(token)) continue;
-                            item.Manual = true;
-                            hitboxCommands.Add((int)item.Key);
-                        }
+                        item.Manual = true;
+                        hitboxCommands.Add((int)item.Key);
                     }
                     if (type is E.MoveTrack or E.RecolorTrack) AddRange(in item, e);
                     commands.Add(item);
                 }
             }
         }
-        for (int i = 0; i < commands.Count; i++) prep.Add(i);
+        int cmdCount = commands.Count;
+        if (prep.Capacity < cmdCount) prep.Capacity = cmdCount;
+        for (int i = 0; i < cmdCount; i++) prep.Add(i);
         // The rows already come in floor order unless a repetition or background image follows them.
-        for (int i = 1; i < prep.Count; i++)
+        for (int i = 1; i < cmdCount; i++)
             if (commands[prep[i - 1]].FloorId > commands[prep[i]].FloorId) { prep.Sort(PrepOrder); break; }
-        var tagged = new Dictionary<(int, string), List<long>>();
-        var inputCommands = new HashSet<int>();
-        foreach (int i in prep)
+        HashSet<int> inputCommands = null;
+        if (hasInputEvents)
         {
-            var item = commands[i];
-            if (item.SourceId < 0 || item.BackgroundImage) continue;
-            string tag = EventTag.Get<string>(sources[item.SourceId]);
-            if (string.IsNullOrEmpty(tag)) continue;
-            foreach (string token in tag.Split(' '))
+            var tagged = new Dictionary<(int, string), List<long>>();
+            inputCommands = new HashSet<int>();
+            for (int p = 0; p < cmdCount; p++)
             {
-                var key = (item.FloorId, token);
-                if (!tagged.TryGetValue(key, out var list)) tagged[key] = list = new List<long>();
-                if (list.Count == 0 || list[list.Count - 1] != i) list.Add(i);
+                int i = prep[p];
+                var item = commands[i];
+                if (item.SourceId < 0 || item.BackgroundImage) continue;
+                string tag = EventTag.Get<string>(sources[item.SourceId]);
+                if (string.IsNullOrEmpty(tag)) continue;
+                if (tag.IndexOf(' ') < 0)
+                {
+                    var key = (item.FloorId, tag);
+                    if (!tagged.TryGetValue(key, out var list)) tagged[key] = list = new List<long>();
+                    if (list.Count == 0 || list[list.Count - 1] != i) list.Add(i);
+                }
+                else
+                {
+                    foreach (string token in tag.Split(' '))
+                    {
+                        var key = (item.FloorId, token);
+                        if (!tagged.TryGetValue(key, out var list)) tagged[key] = list = new List<long>();
+                        if (list.Count == 0 || list[list.Count - 1] != i) list.Add(i);
+                    }
+                }
+            }
+            for (int p = 0; p < cmdCount; p++)
+            {
+                int i = prep[p];
+                var item = commands[i];
+                if (item.Type != E.SetInputEvent ||
+                    !tagged.TryGetValue((item.FloorId, sources[item.SourceId].GetString("targetEventTag")), out var targets)) continue;
+                inputs.Add(i, targets);
+                foreach (int key in targets)
+                {
+                    var match = commands[key];
+                    match.Manual = true;
+                    commands[key] = match;
+                    inputCommands.Add(key);
+                }
             }
         }
-        foreach (int i in prep)
+        if (timed.Capacity < cmdCount) timed.Capacity = cmdCount;
+        bool hasHitbox = hitboxCommands.Count != 0;
+        bool hasInput = inputCommands is { Count: > 0 };
+        int lastPrepFloor = int.MinValue;
+        List<int> lastPrepList = null;
+        for (int p = 0; p < cmdCount; p++)
         {
+            int i = prep[p];
             var item = commands[i];
-            if (item.Type != E.SetInputEvent ||
-                !tagged.TryGetValue((item.FloorId, sources[item.SourceId].GetString("targetEventTag")), out var targets)) continue;
-            inputs.Add(i, targets);
-            foreach (int key in targets)
+            int fl = item.FloorId;
+            if (fl != lastPrepFloor || lastPrepList == null)
             {
-                var match = commands[key];
-                match.Manual = true;
-                commands[key] = match;
-                inputCommands.Add(key);
+                var key = (fl, VirtualPhase.Prepare);
+                if (!buckets.TryGetValue(key, out lastPrepList)) buckets[key] = lastPrepList = new List<int>();
+                lastPrepFloor = fl;
             }
-        }
-        foreach (int i in prep)
-        {
-            var item = commands[i];
-            Bucket(item.FloorId, VirtualPhase.Prepare, i);
+            lastPrepList.Add(i);
             if (item.RunOnHit)
-                Bucket(item.FloorId, item.Type == E.Checkpoint ? VirtualPhase.Hit : VirtualPhase.Audio, i);
-            if (hitboxCommands.Contains(i)) Bucket(item.FloorId, VirtualPhase.Hitbox, i);
-            if (inputCommands.Contains(i)) Bucket(item.FloorId, VirtualPhase.Input, i);
-            for (int b = 0; b < 9; b++)
-                if ((item.ConditionalMask & (1 << b)) != 0) Bucket(item.FloorId, (VirtualPhase)((int)VirtualPhase.Perfect + b), i);
-            if (!item.Manual && !item.RunOnHit && item.ConditionalMask == 0) timed.Add(i);
+                Bucket(fl, item.Type == E.Checkpoint ? VirtualPhase.Hit : VirtualPhase.Audio, i);
+            if (hasHitbox && hitboxCommands.Contains(i)) Bucket(fl, VirtualPhase.Hitbox, i);
+            if (hasInput && inputCommands.Contains(i)) Bucket(fl, VirtualPhase.Input, i);
+            ushort cm = item.ConditionalMask;
+            if (cm != 0)
+                for (int b = 0; b < 9; b++)
+                    if ((cm & (1 << b)) != 0) Bucket(fl, (VirtualPhase)((int)VirtualPhase.Perfect + b), i);
+            if (!item.Manual && !item.RunOnHit && cm == 0) timed.Add(i);
         }
         SortTimed();
         IndexRanges();
