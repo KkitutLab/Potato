@@ -15,7 +15,7 @@ internal sealed partial class DecoStore
         private enum Row : byte { External = 1, CanSwap = 2, Position = 4, Rotation = 8, Scale = 16 }
 
         // Everything besides the events and the program that Classify reads.
-        private readonly struct Inputs : IEquatable<Inputs>
+        internal readonly struct Inputs : IEquatable<Inputs>
         {
             private readonly (scrDecorationManager, bool, bool, bool, bool, bool) scene;
             private readonly (bool, int, float) level;

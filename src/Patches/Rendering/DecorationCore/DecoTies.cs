@@ -409,8 +409,12 @@ internal sealed partial class DecoStore
             Publications++;
             (changed ??= new HashSet<string>()).UnionWith(native.tags);
         }
-        if (changed == null) return;
-        // Repeated middle inserts would be quadratic.
+        if (changed != null) SortNatives(changed);
+    }
+
+    // Repeated middle inserts would be quadratic.
+    private void SortNatives(HashSet<string> changed)
+    {
         var all = manager.allDecorations;
         all.Clear();
         for (int id = 0; id < Count; id++)

@@ -54,16 +54,28 @@ internal sealed class FloorObjectKit
     // Reuse one mesh per row if a chart tweens many angles.
     internal Mesh Shape(in FloorLook look)
     {
-        VirtualFloorRenderer.Dimensions(ADOBase.controller.baseFloorDimensions, new FloorSample { LengthMult = 1, WidthMult = 1 },
-            look.Style, out float width, out float length);
+        Size(look, out float width, out float length);
         var key = (look.Angle, width, length, look.Midspin, look.Style == TrackStyle.Gems);
         if (meshes.TryGetValue(key, out var mesh)) return mesh;
-        var source = templates.Get(-180, 180 - look.Angle, width, length, look.Midspin ? 3 : 40, look.Style == TrackStyle.Gems, hex, inset);
+        var source = Template(look, width, length);
         mesh = new Mesh { hideFlags = HideFlags.HideAndDontSave, vertices = source.Vertices, colors = source.Colors, uv = source.UV0, uv2 = source.UV1 };
         mesh.SetIndices(source.Indices, MeshTopology.Triangles, 0);
         mesh.UploadMeshData(true);
         return meshes[key] = mesh;
     }
+
+    internal Vector2[] Outline(in FloorLook look)
+    {
+        Size(look, out float width, out float length);
+        return Template(look, width, length).Polygon;
+    }
+
+    private FloorTemplateCache.Template Template(in FloorLook look, float width, float length) =>
+        templates.Get(-180, 180 - look.Angle, width, length, look.Midspin ? 3 : 40, look.Style == TrackStyle.Gems, hex, inset);
+
+    private static void Size(in FloorLook look, out float width, out float length) =>
+        VirtualFloorRenderer.Dimensions(ADOBase.controller.baseFloorDimensions, new FloorSample { LengthMult = 1, WidthMult = 1 },
+            look.Style, out width, out length);
 
     internal void Dispose()
     {
@@ -89,7 +101,7 @@ internal sealed class FloorObject
     private readonly Transform transform;
     private readonly MeshFilter filter;
     private readonly Material material;
-    private readonly float sink;
+    private float sink;
     internal readonly MeshRenderer Renderer;
     internal readonly Vector4 Texture = new(UnityEngine.Random.value, UnityEngine.Random.value, UnityEngine.Random.value, UnityEngine.Random.value);
     internal Color Color;
@@ -119,6 +131,30 @@ internal sealed class FloorObject
         material = new Material(kit.Material) { hideFlags = HideFlags.HideAndDontSave };
         material.SetVector(Offset, Texture);
         Renderer.sharedMaterial = material;
+    }
+
+    internal float Sink
+    {
+        set
+        {
+            if (sink == value) return;
+            sink = value;
+            // Paint sets the box together with the mesh.
+            filter.sharedMesh = null;
+        }
+    }
+
+    // The polygon that stock gives the editor's collider.
+    internal bool Contains(Vector2 point)
+    {
+        if (!Renderer.enabled || scale.x == 0 || scale.y == 0) return false;
+        Vector2 p = transform.InverseTransformPoint(new Vector3(point.x, point.y, transform.position.z));
+        var ring = kit.Outline(Look);
+        bool inside = false;
+        for (int i = 0, j = ring.Length - 1; i < ring.Length; j = i++)
+            if (ring[i].y > p.y != ring[j].y > p.y &&
+                p.x < (ring[j].x - ring[i].x) * (p.y - ring[i].y) / (ring[j].y - ring[i].y) + ring[i].x) inside = !inside;
+        return inside;
     }
 
     internal void SetQueue(int queue) => material.renderQueue = queue;

@@ -420,7 +420,7 @@ internal sealed partial class EditorSession
         if (error != null) throw error;
         CheckSupport();
         Runtime.PrepareAttempt(start);
-        DecoStore.PreparePlay(game, Document.Revision, clock, filter);
+        DecoStore.PreparePlay(game, Document.StateId, clock, filter);
         // Capture the final native rows. A retry keeps the first snapshot.
         if (!retry) CaptureAssets();
         int conditional = VirtualAttachmentsBridge.Conditional(start);

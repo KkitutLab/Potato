@@ -307,7 +307,7 @@ internal sealed partial class DecoStore
         var independentScale = new bool[Count];
         var drawable = new HashSet<long>(Count);
         var manifest = Restrictions(floors, edit);
-        if (!edit && manager is not null) kit ??= FloorObjectKit.Create(manager);
+        if (manager is not null) kit ??= FloorObjectKit.Create(manager);
         bool stockText = StockText(manager);
         layered = interleave ? new bool[Count] : null;
         int lastSlot = int.MinValue;
