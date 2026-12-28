@@ -139,6 +139,12 @@ internal sealed partial class EditorSession
         return NameSurrogate(data.Tag);
     }
 
+    // On Linux, names that differ only in case are two files.
+    private static readonly bool CaseMatters = RuntimeInformation.IsOSPlatform(OSPlatform.Linux);
+
+    internal static bool SameFile(string a, string b, bool caseMatters) =>
+        string.Equals(a, b, caseMatters ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase);
+
     internal static bool NameSurrogate(uint tag) => (tag & 0x20000000) != 0;
 
     // Each save keeps the chart it replaced. Leave every file that does not carry our own generated name.
@@ -275,7 +281,7 @@ internal sealed partial class EditorSession
             if (path != null)
             {
                 if (recoverySave && !string.IsNullOrEmpty(original) &&
-                    string.Equals(Path.GetFullPath(original), path, StringComparison.OrdinalIgnoreCase))
+                    SameFile(Path.GetFullPath(original), path, CaseMatters))
                     throw new IOException("Choose a different filename for recovery.");
                 if (kind is SaveKind.New or SaveKind.SaveAs)
                 {
@@ -306,7 +312,7 @@ internal sealed partial class EditorSession
             throw new IOException("Choose an .adofai file");
         var expected = Stamp(path);
         if (kind != SaveKind.New && !string.IsNullOrEmpty(game.levelPath) &&
-            string.Equals(path, Path.GetFullPath(game.levelPath), StringComparison.OrdinalIgnoreCase) && expected != source)
+            SameFile(path, Path.GetFullPath(game.levelPath), CaseMatters) && expected != source)
             throw new IOException("Chart changed outside the editor. Use Save As with a different filename.");
         string temp = pendingFile = Temporary(path);
         long revision = Document.Revision, state = Document.StateId;

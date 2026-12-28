@@ -323,6 +323,8 @@ internal sealed partial class VirtualFixture
         // Cloud placeholders carry a reparse point as well, but only a link leads to another file.
         Check(EditorSession.NameSurrogate(0xA000000C) && EditorSession.NameSurrogate(0xA0000003) && !EditorSession.NameSurrogate(0x9000001A) &&
             !EditorSession.NameSurrogate(0x9000601A) && !EditorSession.NameSurrogate(0x80000017), "link tags");
+        Check(EditorSession.SameFile("/a/Level.adofai", "/a/level.adofai", false) && !EditorSession.SameFile("/a/Level.adofai", "/a/level.adofai", true) &&
+            EditorSession.SameFile("/a/level.adofai", "/a/level.adofai", true), "case of file names");
         string backups = Path.Combine(Path.GetDirectoryName(path), "backups"), saved = Path.Combine(backups, "level.adofai");
         Directory.CreateDirectory(backups);
         var kept = new List<string>();
