@@ -15,6 +15,7 @@ internal sealed partial class VirtualFixture
         BackupBesideEdits(dir);
         Archives(dir);
         ImpliedFields(dir);
+        SavedCaches(dir);
         CarriedClipboard(dir);
         DisabledRows(dir);
         LargeHistory(dir);
@@ -94,6 +95,32 @@ internal sealed partial class VirtualFixture
         Check(reopened.Count == 7 && reopened.CountRows(5, E.Twirl, false) == 1 && File.ReadAllText(saved).Contains("\"extra\":7") &&
             Equals(reopened.EditCopy(reopened.RowAt(6, E.MoveDecorations, false, 0).Key)["depth"], 5), "paste into another chart");
         Console.WriteLine("Carried clipboard PASS");
+    }
+
+    static void SavedCaches(string dir)
+    {
+        string path = Path.Combine(dir, "cached.adofai"), temp = Path.Combine(dir, ".potato-0.tmp");
+        File.WriteAllText(path, ChartText("\"version\":19,\"bpm\":120", new string[0], new string[0], 12000));
+        File.Copy(path, temp);
+        using (var file = File.OpenRead(temp))
+            Check(ChartBinaryCache.Open(file, File.GetLastWriteTimeUtc(temp), false, default) == null, "cache of a temporary save");
+        string bin;
+        using (var file = File.OpenRead(path))
+            bin = (string)AccessTools.Field(typeof(ChartBinaryCache), "path").GetValue(ChartBinaryCache.Open(file, File.GetLastWriteTimeUtc(path), true, default));
+        Directory.CreateDirectory(Path.GetDirectoryName(bin));
+        string old = bin + "." + Guid.NewGuid().ToString("N"), fresh = bin + "." + Guid.NewGuid().ToString("N");
+        File.WriteAllText(old, "");
+        File.WriteAllText(fresh, "");
+        File.SetLastWriteTimeUtc(old, DateTime.UtcNow.AddDays(-2));
+        try
+        {
+            using (Open(path)) { }
+            Check(System.Threading.SpinWait.SpinUntil(() => File.Exists(bin) && !File.Exists(old), 5000) && File.Exists(fresh), "cut off cache files");
+        }
+        finally { File.Delete(old); File.Delete(fresh); }
+        WaitForCache(path);
+        File.Delete(bin);
+        Console.WriteLine("Caches of saves PASS");
     }
 
     // Older rows have no parallax. The game derives it from the depth.
