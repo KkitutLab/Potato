@@ -133,12 +133,38 @@ internal sealed partial class EditorSession
     {
         if (opening == null && download == null)
         {
-            if (Current == null || Current.Stage == EditorStage.Recovery) return true;
-            if (Current.Stage == EditorStage.Editing && Current.View.FlushInputs()) return true;
+            if (Current == null || Current.Stage == EditorStage.Recovery ||
+                Current.Stage is EditorStage.Playing or EditorStage.PausedPlay && !dirty(__instance)) return true;
+            if (Current.Stage == EditorStage.Editing)
+            {
+                bool ready = false, immediate = true;
+                Current.Flush(() =>
+                {
+                    if (immediate) ready = true;
+                    else Application.Quit();
+                });
+                immediate = false;
+                if (ready) return true;
+            }
+            else if (VirtualEditor.Owns(__instance))
+            {
+                Current.ReturnToEdit(null);
+                if (!Current.quitting) __instance.StartCoroutine(Current.QuitLater());
+            }
         }
-        if (VirtualEditor.Owns(__instance)) Current.ReturnToEdit(null);
         __result = false;
         return false;
+    }
+
+    private bool quitting;
+
+    // Asks again once the chart is editable, so that closing the window takes one click.
+    private IEnumerator QuitLater()
+    {
+        quitting = true;
+        while (Stage is not (EditorStage.Editing or EditorStage.Recovery or EditorStage.Closing)) yield return null;
+        quitting = false;
+        if (Stage != EditorStage.Closing) Application.Quit();
     }
 
     private static bool QuitMenu() => opening == null && download == null && (Current == null ||
