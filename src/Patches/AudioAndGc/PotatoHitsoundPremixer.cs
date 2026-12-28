@@ -13,7 +13,38 @@ internal sealed class HitsoundClipBank
     private int remaining = 16 * 1024 * 1024; // 64 MiB of retained PCM per level.
     internal readonly int Rate;
 
+    // The beat sounds of the game outlive a level. Reading and transforming them again took about 40 ms on every play.
+    private static readonly Dictionary<AudioClip, HitsoundPcm> kept = new();
+    private static int keptRate, keptRoom;
+
     internal HitsoundClipBank(int rate) => Rate = rate;
+
+    internal static void Forget()
+    {
+        kept.Clear();
+        (keptRate, keptRoom) = (0, 0);
+    }
+
+    internal HitsoundPcm Read(string name, AudioClip clip) =>
+        name != null && name.StartsWith("snd", StringComparison.Ordinal) ? ReadBeat(clip) : Read(clip);
+
+    private HitsoundPcm ReadBeat(AudioClip clip)
+    {
+        if (!clip) return null;
+        if (keptRate != Rate)
+        {
+            kept.Clear();
+            (keptRate, keptRoom) = (Rate, 4 * 1024 * 1024); // 16 MiB of PCM.
+        }
+        if (kept.TryGetValue(clip, out var pcm)) return pcm;
+        pcm = Read(clip);
+        if (pcm != null && pcm.Samples.Length <= keptRoom)
+        {
+            kept.Add(clip, pcm);
+            keptRoom -= pcm.Samples.Length;
+        }
+        return pcm;
+    }
 
     internal HitsoundPcm Read(AudioClip clip)
     {
@@ -77,7 +108,11 @@ internal sealed class PotatoHitsoundPremixer : MonoBehaviour
             if (enabledByUser == value) return;
             enabledByUser = value;
             VirtualAudioBridge.PremixerChanged();
-            if (!value) RebuildHits(owner);
+            if (!value)
+            {
+                RebuildHits(owner);
+                HitsoundClipBank.Forget();
+            }
             else if (Enabled && stock) RebuildHits(stock);
         }
     }
@@ -112,6 +147,7 @@ internal sealed class PotatoHitsoundPremixer : MonoBehaviour
         {
             AudioSettings.OnAudioConfigurationChanged -= ConfigurationChanged;
             installed = false;
+            HitsoundClipBank.Forget();
         }
         if (unpatch || audioGeneration != LevelLifecycle.AudioGeneration)
             DisposeAll(unpatch);
@@ -286,16 +322,16 @@ internal sealed class PotatoHitsoundPremixer : MonoBehaviour
         bank = new HitsoundClipBank(rate);
     }
 
-    internal static void Warm(AudioClip clip)
+    internal static void Warm(AudioClip clip, string name = null)
     {
         if (!Enabled || !clip || owner) return;
         PrepareBank();
-        bank.Read(clip);
+        bank.Read(name, clip);
     }
 
-    internal static void WarmEffect(AudioMixerGroup group, AudioClip clip)
+    internal static void WarmEffect(AudioMixerGroup group, string name, AudioClip clip)
     {
-        Warm(clip);
+        Warm(clip, name);
         effectGroup = group;
     }
 
@@ -328,7 +364,8 @@ internal sealed class PotatoHitsoundPremixer : MonoBehaviour
         // PlayWithEndTime uses MakeSource's original routing, unlike AudioManager.Play.
         if (end <= 0 && name != lastName)
         {
-            lastPcm = bank.Read(AudioManager.Instance.FindOrLoadAudioClip(name));
+            var clip = AudioManager.Instance.FindOrLoadAudioClip(name);
+            lastPcm = bank.Read(name, clip);
             lastName = name;
         }
         if (end > 0 || lastPcm == null)
@@ -410,18 +447,19 @@ internal sealed class PotatoHitsoundPremixer : MonoBehaviour
         if (effects && (effects.transform.parent != fx.cond.transform ||
             effects.source.outputAudioMixerGroup != (group ? group : AudioManager.Instance.fallbackMixerGroup))) return true;
         AudioClip clip;
+        string name = null;
         double lead = 0;
         if (builtIn)
         {
             ADOBase.gc.hitSoundOffsets.TryGetValue(fx.hitSound, out lead);
-            clip = AudioManager.Instance.FindOrLoadAudioClip(AudioAndHitsoundOptModule.HitName(fx.hitSound));
+            clip = AudioManager.Instance.FindOrLoadAudioClip(name = AudioAndHitsoundOptModule.HitName(fx.hitSound));
         }
         else if (!AudioManager.Instance.audioLib.TryGetValue(fx.soundKey, out clip)) return true;
         double at = fx.cond.dspTimeSongPosZero + fx.startTime / fx.cond.song.pitch - fx.offset;
         // A late trigger needs Unity's immediate start, otherwise a short clip can expire in the queue.
         if (at - lead <= AudioSettings.dspTime) return true;
         PrepareBank();
-        var pcm = bank.Read(clip);
+        var pcm = bank.Read(name, clip);
         if (pcm == null) return true;
         PrepareEffects(fx.cond, group);
         long end = fx.playDuration > 0 ? HitsoundTimeline.ScheduledFrame(at + fx.playDuration / fx.cond.song.pitch, Rate) : long.MaxValue;
