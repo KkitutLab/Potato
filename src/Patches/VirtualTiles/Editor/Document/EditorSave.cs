@@ -131,8 +131,12 @@ internal sealed partial class EditorDocument
             {
                 string previous = old.GetData().TryGetValue(pair.Key, out var original) && original is float number
                     ? Number(number) : Json(before);
-                if (next == previous) continue;
-                if (fields.TryGetValue(pair.Key, out string raw)) next = MergeNested(raw, previous, next);
+                // A field that the row leaves out can get its default from another one, which this edit may change.
+                if (fields.TryGetValue(pair.Key, out string raw))
+                {
+                    if (next == previous) continue;
+                    next = MergeNested(raw, previous, next);
+                }
             }
             fields[pair.Key] = next;
         }

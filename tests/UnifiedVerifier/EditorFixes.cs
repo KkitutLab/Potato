@@ -14,6 +14,34 @@ internal sealed partial class VirtualFixture
         dir = Directory.CreateDirectory(Path.Combine(dir, "fixes")).FullName;
         BackupBesideEdits(dir);
         Archives(dir);
+        ImpliedFields(dir);
+    }
+
+    // Older rows have no parallax. The game derives it from the depth.
+    static void ImpliedFields(string dir)
+    {
+        string path = Path.Combine(dir, "implied.adofai"), saved = path + ".saved";
+        string text = Row("t", 20).Replace("AddDecoration", "AddText").Replace("\"decorationImage\":\"a.png\"", "\"decText\":\"x\"");
+        File.WriteAllText(path, ChartText("\"version\":13,\"bpm\":120", new string[0], new[] { Row("a", 20), text }));
+        using var d = Open(path);
+        Project(d);
+        var before = d.Facade.decorations.Select(e => e["parallax"]).ToArray();
+        foreach (var type in new[] { E.AddDecoration, E.AddText })
+        {
+            long key = d.RowAt(1, type, true, 0).Key;
+            var value = d.EditCopy(key);
+            value["depth"] = 70;
+            var edit = d.Begin(d.Revision, LogicalSelection.Range(1, 1), true);
+            edit.Put(key, -1, value, true);
+            Commit(d, edit);
+        }
+        Check(d.Facade.decorations.Select(e => e["parallax"]).OrderBy(p => p.ToString()).SequenceEqual(before.OrderBy(p => p.ToString())), "depth edit keeps the parallax");
+        d.WriteTemp(saved, d.Revision, default);
+        using var reopened = Open(saved);
+        Check(reopened.Facade.decorations.All(e => e.GetInt("depth") == 70) && !before.Contains(new UnityEngine.Vector2(70, 70)) &&
+            reopened.Facade.decorations.Select(e => e["parallax"]).OrderBy(p => p.ToString()).SequenceEqual(before.OrderBy(p => p.ToString())),
+            "reopened parallax " + string.Join(" ", reopened.Facade.decorations.Select(e => e["parallax"])) + " was " + string.Join(" ", before));
+        Console.WriteLine("Implied fields PASS");
     }
 
     static void Archives(string dir)
