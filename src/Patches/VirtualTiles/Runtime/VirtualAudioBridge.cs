@@ -141,6 +141,7 @@ internal static class VirtualAudioBridge
         }
         else
         {
+            if (Main.Settings.PreloadBuiltInSounds) LoadClips(c);
             holds = Begin(Stock(Holds(c)));
             hits = Begin(Stock(Hits(c)));
         }
@@ -165,6 +166,39 @@ internal static class VirtualAudioBridge
         }
         if (premixed) PotatoHitsoundPremixer.Commit();
         return false;
+    }
+
+    // The game reads a sound from disk when it first schedules it, in the middle of the song.
+    private static void LoadClips(scrConductor c)
+    {
+        var manager = AudioManager.Instance;
+        if (!manager || manager.audioLib == null) return;
+        void Load(string name)
+        {
+            if (!manager.audioLib.ContainsKey(name)) manager.FindOrLoadAudioClip(name);
+        }
+        void Hit(HitSound sound) { if (sound != HitSound.None) Load(AudioAndHitsoundOptModule.HitName(sound)); }
+        void Hold(HoldStartSound start, HoldLoopSound loop, HoldMidSound mid, HoldEndSound end)
+        {
+            if (start != HoldStartSound.None) Load("sndHeldbeatStart" + start);
+            if (loop != HoldLoopSound.None) Load("sndHeldbeatLoop" + loop);
+            if (mid != HoldMidSound.None) Load("sndHeldbeatMid" + mid);
+            if (end != HoldEndSound.None) Load("sndHeldbeatEnd" + end);
+        }
+        Hit(c.hitSound);
+        foreach (var change in Store.Sounds)
+            if (change.Id <= last) Hit(change.HitSound);
+        foreach (var region in Store.Regions)
+        {
+            Store.Read(region.Id, out var f);
+            if (!f.FreeRoam) continue;
+            Hit(f.FreeOnBeat);
+            Hit(f.FreeOffBeat);
+        }
+        if (Store.Holds.Count == 0) return;
+        Hold(c.holdStartSound, c.holdLoopSound, c.holdMidSound, c.holdEndSound);
+        foreach (var change in Store.HoldSounds)
+            if (change.Id < last) Hold(change.Start, change.Loop, change.Mid, change.End);
     }
 
     private static void Queue(Sound s) => PotatoHitsoundPremixer.Queue(s.Name, s.At, s.Volume, s.End);
