@@ -39,6 +39,8 @@ public sealed class PotatoSettings : UnityModManager.ModSettings
     public bool BeatAndFloorFastPath = true;
     public bool SkipIdleBeatListeners = true;
     public bool InputAndPlayerZeroAlloc = true;
+    // Needs DOTweenBatchAndHudHandles. Draws the planets at an even clock. Judgement keeps the stock one.
+    public bool SmoothPlanets = false;
     // Needs InputAndPlayerZeroAlloc. Off still skips Rewired while no gamepad is connected.
     public bool DisableRewired = false;
 

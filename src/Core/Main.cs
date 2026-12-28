@@ -206,6 +206,8 @@ public static class Main
         GUI.enabled = enabled;
         GUILayout.EndHorizontal();
 
+        GUI.enabled = enabled && s.DOTweenBatchAndHudHandles;
+        s.SmoothPlanets = GUILayout.Toggle(s.SmoothPlanets, "    Smooth planet movement — Evens out the small jumps of the song clock on screen. Judgement does not change. Not on holds.");
         GUI.enabled = enabled && s.AudioAndHitsoundOpt && s.UseHitsoundPremixer;
         s.PlayEveryHitsound = GUILayout.Toggle(s.PlayEveryHitsound, "    Play Every Hitsound — Convolve every scheduled hit without polyphony drops.");
         PotatoHitsoundPremixer.PlayEveryEnabled = s.PlayEveryHitsound;
