@@ -187,6 +187,9 @@ internal sealed partial class VirtualFixture
         Check(VirtualFloorRenderer.Reached(3, true, 0, true) && VirtualFloorRenderer.Reached(3, true, 0, false), "a reached checkpoint");
         Check(!VirtualFloorRenderer.Reached(3, true, 3, true) && !VirtualFloorRenderer.Reached(3, true, 5, true), "tiles up to the editor's start");
         Check(VirtualFloorRenderer.Reached(3, true, 3, false) && VirtualFloorRenderer.Reached(3, true, 5, false), "a start from a checkpoint in the game");
+        // Stock never repaints icons for a pause, so a frame that asks for it shows icons the game doesn't.
+        Check(!HarmonyLib.PatchProcessor.GetOriginalInstructions(HarmonyLib.AccessTools.Method(typeof(VirtualFloorRenderer), "Draw"))
+            .Any(c => c.operand is System.Reflection.MethodInfo { Name: "get_paused" }), "a pause during play repaints icons");
         Console.WriteLine("Icons of sprite tiles and reached checkpoints PASS");
     }
 }
