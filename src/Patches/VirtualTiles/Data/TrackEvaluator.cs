@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using ADOFAI;
 using DG.Tweening;
 using DG.Tweening.Core.Easing;
@@ -58,7 +59,7 @@ internal sealed partial class VirtualFloorStore
         internal Ease Ease;
         internal float Duration;
         internal int Writes, Lo, Hi;
-        internal readonly List<Activation> Log = new(1);
+        internal readonly RefList<Activation> Log = new() { Capacity = 1 };
     }
 
     private sealed class Node
@@ -72,7 +73,10 @@ internal sealed partial class VirtualFloorStore
     {
         internal Range Range;
         internal int Index;
-        internal Activation Current => Range.Log[Index];
+        internal ref Activation Current
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)] get => ref Range.Log[Index];
+        }
     }
 
     private static readonly string[] PaintKeys = { "trackColor", "secondaryTrackColor", "trackColorType",
@@ -83,7 +87,7 @@ internal sealed partial class VirtualFloorStore
     private Animation baseAnimation = new() { Reference = 1, Previous = 1, Enabled = true };
     private readonly List<Paint> paints = new();
     private readonly List<Animation> animations = new();
-    private readonly List<Frame> frames = new();
+    private readonly RefList<Frame> frames = new();
     private readonly List<VirtualRangeDescriptor> descriptors = new();
     private readonly Dictionary<long, Range> ranges = new();
     private Node root;
@@ -361,7 +365,7 @@ internal sealed partial class VirtualFloorStore
         {
             foreach (var r in id < n.Center ? n.Low : n.High)
             {
-                var d = r.Descriptor;
+                ref readonly var d = ref r.Descriptor;
                 if (id < d.Lo || id > d.Hi) break;
                 if (r.Log.Count == 0 || (id - d.Lo) % d.Stride != 0 && d.Type != E.RecolorTrack) continue;
                 int index = 0;
@@ -1008,9 +1012,9 @@ internal sealed partial class VirtualFloorStore
     private void ApplyRange(ref State s, in Cursor cursor, int id, int parity, Vector3 origin, int order, int mask = -1)
     {
         var r = cursor.Range;
-        var d = r.Descriptor;
-        d.Mask &= mask;
-        var activation = cursor.Current;
+        ref readonly var d = ref r.Descriptor;
+        mask &= d.Mask;
+        ref readonly var activation = ref cursor.Current;
         double start = activation.Clock, at = activation.Scrub ? scrubTime / songPitch : start;
         if ((id - d.Lo) % d.Stride != 0)
         {
@@ -1020,20 +1024,20 @@ internal sealed partial class VirtualFloorStore
         float duration = activation.Complete ? 0 : r.Duration;
         if (d.Type == E.MoveTrack)
         {
-            if ((d.Mask & 1) != 0)
+            if ((mask & 1) != 0)
             {
                 Axis(ref s.X, s.VectorX, origin.x + d.Offset.x, start, at, duration, r.Ease, order);
                 Axis(ref s.Y, s.VectorY, origin.y + d.Offset.y, start, at, duration, r.Ease, order);
             }
-            if ((d.Mask & 2) != 0) s.Rotation.Write(d.Rotation, start, duration, r.Ease, order, true);
-            if ((d.Mask & 4) != 0)
+            if ((mask & 2) != 0) s.Rotation.Write(d.Rotation, start, duration, r.Ease, order, true);
+            if ((mask & 4) != 0)
             {
                 float capturedX = Combined(s.SX, s.VectorSX, at);
                 Axis(ref s.SX, s.VectorSX, d.Scale.x, start, at, duration, r.Ease, order);
                 Axis(ref s.SY, s.VectorSY, d.Scale.y, start, at, duration, r.Ease, order,
                     !Approximately(capturedX, Combined(s.SX, s.VectorSX, at)));
             }
-            if ((d.Mask & 8) != 0) s.Alpha.Write(d.Opacity, start, duration, r.Ease, order);
+            if ((mask & 8) != 0) s.Alpha.Write(d.Opacity, start, duration, r.Ease, order);
             if (activation.Scrub && parity < 0)
             {
                 s.X.Scrub(activation); s.Y.Scrub(activation); s.Rotation.Scrub(activation);
@@ -1049,7 +1053,7 @@ internal sealed partial class VirtualFloorStore
             s.OldUnity = activation.Unity;
             s.OldVolume = activation.Volume;
             s.Glow.Duration = 0;
-            PatchPaint(ref s.Paint, in r.Paint, d.Mask, true);
+            PatchPaint(ref s.Paint, in r.Paint, mask, true);
             // Rainbow keeps the renderer's existing alpha.
             if (s.Paint.Mode == TrackColorType.Rainbow)
                 s.Paint.Alpha = Pixel(in s.OldPaint, id, parity, s.OldUnity, s.OldVolume).a;
@@ -1060,7 +1064,7 @@ internal sealed partial class VirtualFloorStore
                 s.ColorMix = new Channel(0);
                 s.ColorMix.Write(1, start, duration, r.Ease, order);
             }
-            if ((d.Mask & 512) != 0 && parity < 0) s.Glow.Write(s.Paint.Glow, start, duration, r.Ease, order);
+            if ((mask & 512) != 0 && parity < 0) s.Glow.Write(s.Paint.Glow, start, duration, r.Ease, order);
         }
     }
 
@@ -1290,7 +1294,7 @@ internal sealed partial class VirtualFloorStore
             for (int i = last.Serial; indexed ? heapCount != 0 : i < serial; i++)
             {
                 var cursor = indexed ? Pop() : journal[i];
-                var d = cursor.Range.Descriptor;
+                ref readonly var d = ref cursor.Range.Descriptor;
                 if (id < d.Lo || id > d.Hi || (id - d.Lo) % d.Stride != 0 && d.Type != E.RecolorTrack) continue;
                 double at = cursor.Current.Song;
                 if (at > song || arrive && at <= times.Appear || depart && at <= times.Disappear) goto Rebuild;
@@ -1364,7 +1368,7 @@ internal sealed partial class VirtualFloorStore
     // A seek from tile 0 scrubs in floor order. Every other pass runs by time, then floor.
     private bool Precedes(in Cursor cursor, int id, double time)
     {
-        var a = cursor.Current;
+        ref readonly var a = ref cursor.Current;
         int floor = commands[(int)cursor.Range.Descriptor.Key].FloorId;
         return floorOrder && a.Scrub && time <= scrubTime ? floor <= id : a.Song < time || a.Song == time && floor <= id;
     }
