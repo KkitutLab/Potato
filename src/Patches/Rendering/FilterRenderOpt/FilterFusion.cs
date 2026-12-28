@@ -366,6 +366,13 @@ internal static class FilterFusion
         return Local(slot) ? FilterPlan.Kind.Local : Starts(slot, source) ? FilterPlan.Kind.Head : FilterPlan.Kind.Plain;
     }
 
+    // Reading the filters of a camera takes milliseconds. The level start does it, so the first filter of the song does not.
+    internal static bool Prepare(GameObject host)
+    {
+        types.Clear();
+        return Refresh(host);
+    }
+
     private static bool Refresh(GameObject host)
     {
         owner = host;
@@ -432,8 +439,7 @@ internal static class FilterFusion
         if (host != rig.camobj.gameObject) return -1;
         if (!ReferenceEquals(host, owner) || host.GetComponentCount() != components)
         {
-            types.Clear();
-            if (!Refresh(host)) return -1;
+            if (!Prepare(host)) return -1;
         }
         int index = -1;
         for (int i = 0; i < slotCount; i++)
