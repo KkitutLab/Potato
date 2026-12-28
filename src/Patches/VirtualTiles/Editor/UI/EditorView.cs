@@ -348,7 +348,7 @@ internal sealed partial class EditorView : IEditorView
                   { "floorCount", Count } }) + (lod ? " · LOD" : "");
     }
 
-    internal void Jump(int id)
+    public void Jump(int id, float duration = .4f, Ease ease = Ease.OutCubic)
     {
         pendingJump = -1;
         if ((uint)id >= Document.Count) return;
@@ -362,12 +362,12 @@ internal sealed partial class EditorView : IEditorView
             return;
         }
         if (cameraMove != null && cameraMove.active && ReferenceEquals(cameraMove.target, t))
-            cameraMove.ChangeValues(from, to).Play();
+            cameraMove.ChangeValues(from, to, duration).SetEase(ease).Play();
         else
         {
             t.DOKill();
-            cameraMove = t.DOMove(to, .4f).SetAutoKill(false).SetRecyclable(false)
-                .SetUpdate(true).SetEase(Ease.OutCubic);
+            cameraMove = t.DOMove(to, duration).SetAutoKill(false).SetRecyclable(false)
+                .SetUpdate(true).SetEase(ease);
         }
     }
 
