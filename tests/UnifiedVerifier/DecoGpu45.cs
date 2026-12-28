@@ -1088,6 +1088,109 @@ internal sealed partial class VirtualFixture
             Check(efNum.Get<float>(eA) == eA.Get<float>("duration") && efNum.Get<float>(eB) == 3.5f, $"EventField cast {rep}");
         }
         Check(efTag.Get<string>(eCustom) == "custom" && efTag.Used(eCustom), "EventField custom comparer");
+
+        // 13. FrustumCull ortho/planar/aligned fast paths vs full general reference (Outside, Contains, Near, Project, Visible).
+        var fc = new FrustumCull();
+        float ox = 1f / 8.888f, oy = 1f / 5f, oz = -2f / 999.7f, ozt = -1000.3f / 999.7f;
+        float cs = Mathf.Cos(37f * Mathf.Deg2Rad), sn = Mathf.Sin(37f * Mathf.Deg2Rad);
+        var fcVps = new[]
+        {
+            new Matrix4x4 { m00 = ox, m03 = -1.5f * ox, m11 = oy, m13 = 0.7f * oy, m22 = oz, m23 = ozt - 10f * oz, m33 = 1f },
+            new Matrix4x4 { m00 = ox * cs, m01 = ox * sn, m03 = -0.15f, m10 = -oy * sn, m11 = oy * cs, m13 = 0.12f, m22 = oz, m23 = ozt - 10f * oz, m33 = 1f },
+            new Matrix4x4 { m00 = ox, m02 = 0.04f, m03 = 0.2f, m11 = oy, m12 = -0.03f, m13 = -0.1f, m20 = 0.01f, m22 = oz, m23 = ozt, m33 = 1f },
+            vp
+        };
+        float[] nx = new float[64], ny = new float[64];
+        for (int i = 0; i < 64; i++) { nx[i] = Next45(r, -25, 25); ny[i] = Next45(r, -20, 20); }
+        Span<int> nearGot = stackalloc int[64];
+        for (int vi = 0; vi < fcVps.Length; vi++)
+        {
+            var m = fcVps[vi];
+            fc.Set(in m);
+            var pls = new Vector4[6];
+            for (int k = 0; k < 3; k++) { pls[2 * k] = m.GetRow(3) + m.GetRow(k); pls[2 * k + 1] = m.GetRow(3) - m.GetRow(k); }
+            float ma00 = Mathf.Abs(m.m00), ma01 = Mathf.Abs(m.m01), ma02 = Mathf.Abs(m.m02);
+            float ma10 = Mathf.Abs(m.m10), ma11 = Mathf.Abs(m.m11), ma12 = Mathf.Abs(m.m12);
+            float ma30 = Mathf.Abs(m.m30), ma31 = Mathf.Abs(m.m31), ma32 = Mathf.Abs(m.m32);
+            float mAbsT = Mathf.Abs(m.m03) + Mathf.Abs(m.m13);
+
+            bool RefOut(in Vector3 lo, in Vector3 hi)
+            {
+                for (int p = 0; p < 6; p++)
+                {
+                    var pl = pls[p];
+                    double d = (double)pl.x * (pl.x < 0 ? lo.x : hi.x) + (double)pl.y * (pl.y < 0 ? lo.y : hi.y) +
+                        (double)pl.z * (pl.z < 0 ? lo.z : hi.z) + pl.w;
+                    if (d < -1e-5 * (1 + Math.Abs(pl.w))) return true;
+                }
+                return false;
+            }
+            bool RefIn(in Vector3 c)
+            {
+                for (int p = 0; p < 6; p++)
+                {
+                    var pl = pls[p];
+                    if (!((double)pl.x * c.x + (double)pl.y * c.y + (double)pl.z * c.z + pl.w > 1e-5 * (1 + Math.Abs(pl.w)))) return false;
+                }
+                return true;
+            }
+            bool RefProj(in Vector3 c, in Vector3 e, out Rect rr, bool tested)
+            {
+                rr = default;
+                if (!tested && RefOut(c - e, c + e)) return false;
+                float w = m.m30 * c.x + m.m31 * c.y + m.m32 * c.z + m.m33;
+                float dw = ma30 * e.x + ma31 * e.y + ma32 * e.z;
+                if (!(w > dw)) { rr = new Rect(0, 0, 1, 1); return true; }
+                float near = .5f / (w - dw), far = .5f / (w + dw);
+                float cx = m.m00 * c.x + m.m01 * c.y + m.m02 * c.z + m.m03;
+                float cy = m.m10 * c.x + m.m11 * c.y + m.m12 * c.z + m.m13;
+                float dx = ma00 * e.x + ma01 * e.y + ma02 * e.z;
+                float dy = ma10 * e.x + ma11 * e.y + ma12 * e.z;
+                float pad = 1.2e-7f + 4.8e-7f * near * mAbsT;
+                float left = Math.Max(0, .5f + (cx - dx) * (cx < dx ? near : far) - pad);
+                float right = Math.Min(1, .5f + (cx + dx) * (cx > -dx ? near : far) + pad);
+                float bottom = Math.Max(0, .5f + (cy - dy) * (cy < dy ? near : far) - pad);
+                float top = Math.Min(1, .5f + (cy + dy) * (cy > -dy ? near : far) + pad);
+                if (!(right > left && top > bottom)) return false;
+                rr = Rect.MinMaxRect(left, bottom, right, top);
+                return true;
+            }
+
+            for (int i = 0; i < 160; i++)
+            {
+                Vector3 c, e;
+                if (i == 0) { c = new Vector3(float.NaN, 0, 0); e = Vector3.one; }
+                else if (i == 1) { c = new Vector3(0, 0, float.PositiveInfinity); e = Vector3.one; }
+                else if (i == 2) { c = new Vector3(-2e38f, 0, 0); e = new Vector3(2e38f, 1, 1); }
+                else
+                {
+                    c = new Vector3(Next45(r, -20, 20), Next45(r, -15, 15), Next45(r, -20, 150));
+                    e = new Vector3(Next45(r, 0, 3), Next45(r, 0, 3), Next45(r, 0, 3));
+                }
+                var lo = c - e; var hi = c + e;
+                Check(fc.Outside(in lo, in hi) == RefOut(in lo, in hi), $"fc Outside {vi}/{i}");
+                Check(fc.Contains(in c) == RefIn(in c), $"fc Contains {vi}/{i}");
+                bool rFalse = RefProj(in c, in e, out var rr0, false), gFalse = fc.Project(in c, in e, out var gr0, false);
+                Check(rFalse == gFalse && (!rFalse || rr0.Equals(gr0)), $"fc Project(false) {vi}/{i}");
+                bool rTrue = RefProj(in c, in e, out var rr1, true), gTrue = fc.Project(in c, in e, out var gr1, true);
+                Check(rTrue == gTrue && (!rTrue || rr1.Equals(gr1)), $"fc Project(true) {vi}/{i}");
+                Check(fc.Visible(in c, in e) == rFalse, $"fc Visible {vi}/{i}");
+            }
+            int gotN = fc.Near(nx, ny, 0, 64, 1.5f, nearGot);
+            int refN = 0;
+            for (int i = 0; i < 64; i++)
+            {
+                bool ok = true;
+                for (int p = 0; p < 6; p++)
+                {
+                    var pl = pls[p];
+                    double l1 = (double)Mathf.Abs(pl.x) + Mathf.Abs(pl.y) + Mathf.Abs(pl.z);
+                    if ((double)pl.x * nx[i] + (double)pl.y * ny[i] + pl.w + l1 * 1.5f + 1e-5 * (1 + Math.Abs(pl.w)) < 0) { ok = false; break; }
+                }
+                if (ok) Check(refN < gotN && nearGot[refN++] == i, $"fc Near {vi}/{i}");
+            }
+            Check(refN == gotN, $"fc Near count {vi}: {gotN} != {refN}");
+        }
     }
 
     // A registry holding the given modules, without Unity or Harmony setup.

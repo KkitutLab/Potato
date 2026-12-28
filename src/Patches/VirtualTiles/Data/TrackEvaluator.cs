@@ -1286,7 +1286,7 @@ internal sealed partial class VirtualFloorStore
     {
         var a = StyleAt(id);
         var anim = parity < 0 && applied ? animations[a.Animation] : default;
-        var times = applied && parity < 0 ? Times(id, in anim) : default;
+        var times = applied && parity < 0 && (anim.In != Arrival.None || anim.Out != Departure.None) ? Times(id, in anim) : default;
         bool arrive = anim.In != Arrival.None && times.Appear <= song && Reached(id, times.Appear);
         bool depart = anim.Out != Departure.None && times.Disappear <= song && Reached(id, times.Disappear);
         bool cache = primary && serial != 0 && !capped && anim.In != Arrival.Extend && anim.Out != Departure.Retract &&
@@ -1401,17 +1401,22 @@ internal sealed partial class VirtualFloorStore
         bool ccw = (bits & Ccw) != 0;
         float arc = swirl ? (float)M((float)entryAngle[id], (float)exitAngle[id], ccw ? -1 : 1) : 0;
         float alpha = s.Alpha.At(clock);
-        // An object initializer would fill a copy first and clear that copy on every call.
-        pose = default;
-        pose.Position.x = Combined(s.X, s.VectorX, clock); pose.Position.y = Combined(s.Y, s.VectorY, clock);
+        // Assign every field directly to avoid a 212-byte memset on every Compose call.
+        pose.Position.x = Combined(s.X, s.VectorX, clock); pose.Position.y = Combined(s.Y, s.VectorY, clock); pose.Position.z = 0;
+        pose.Euler.x = 0; pose.Euler.y = 0; pose.Euler.z = s.Rotation.At(clock);
         pose.Scale.x = Combined(s.SX, s.VectorSX, clock); pose.Scale.y = Combined(s.SY, s.VectorSY, clock); pose.Scale.z = 1;
-        pose.Euler.z = s.Rotation.At(clock); pose.Order = s.Order; pose.Opacity = alpha;
-        pose.Extend = s.Extend; pose.Glow = s.Glow.At(clock); pose.Color = color; pose.Shadow = s.Paint.Shadow; pose.IconColor = Color.white;
-        pose.TopGlow = color; pose.BottomGlow = color; pose.TextureId = Skin(s.Paint); pose.TextureScale = s.Paint.TextureScale;
-        pose.Style = s.Paint.Style; pose.Outline = s.Paint.Outline; pose.Body = pose.Top = pose.Bottom = true;
-        pose.Icon = icon; pose.IconScale = (bits & HideIcon) != 0 ? 0 : 1; pose.CustomIcon = (bits & Custom) != 0;
-        pose.FlipIcon = swirl && ccw; pose.RedSwirl = swirl && (arc > 1e-6f || (bits & Mid) != 0) && arc < 3.1415918f;
-        pose.GraySpeed = id <= currentId; pose.IconId = pose.SpriteId = pose.OutlineId = -1; pose.DontChangeSprite = true;
+        pose.Opacity = alpha; pose.Glow = s.Glow.At(clock); pose.Extend = s.Extend;
+        pose.TextureScale = s.Paint.TextureScale; pose.IconAngle = 0; pose.IconScale = (bits & HideIcon) != 0 ? 0 : 1;
+        pose.Flash = 0; pose.FlashColor = 0;
+        pose.Color = color; pose.Shadow = s.Paint.Shadow; pose.IconColor = Color.white; pose.TopGlow = color; pose.BottomGlow = color;
+        pose.UV2Offset = default;
+        pose.Style = s.Paint.Style; pose.Icon = icon;
+        pose.TextureId = Skin(s.Paint); pose.SpriteId = pose.IconId = pose.OutlineId = -1;
+        pose.Order = s.Order; pose.SortingLayerId = 0; pose.Layer = 0;
+        pose.Body = pose.Top = pose.Bottom = true; pose.Outline = s.Paint.Outline;
+        pose.FlipIcon = swirl && ccw; pose.CustomIcon = (bits & Custom) != 0;
+        pose.RedSwirl = swirl && (arc > 1e-6f || (bits & Mid) != 0) && arc < 3.1415918f;
+        pose.GraySpeed = id <= currentId; pose.DontChangeSprite = true; pose.DisableGlow = false;
     }
 
     private bool Reached(int id, float time) => !capped || time < frontier || time == frontier && id < frontierId;

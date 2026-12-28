@@ -151,10 +151,11 @@ internal sealed class OverdrawBudgetGrid
 
 internal sealed class FrustumCull
 {
-    private struct PlaneData { internal double X, Y, Z, W, Eps, L1; }
+    private struct PlaneData { internal double X, Y, Z, W, Eps, NegEps, L1; }
     private PlaneData p0, p1, p2, p3, p4, p5;
     private Matrix4x4 vp;
-    private float a00, a01, a02, a10, a11, a12, a30, a31, a32, absT;
+    private float a00, a01, a02, a10, a11, a12, a30, a31, a32, absT, orthoScale, orthoPad;
+    private bool ortho, planar, aligned;
 
     internal void Set(in Matrix4x4 projectionView)
     {
@@ -170,28 +171,64 @@ internal sealed class FrustumCull
         a10 = Abs(vp.m10); a11 = Abs(vp.m11); a12 = Abs(vp.m12);
         a30 = Abs(vp.m30); a31 = Abs(vp.m31); a32 = Abs(vp.m32);
         absT = Abs(vp.m03) + Abs(vp.m13);
+        ortho = a30 == 0f && a31 == 0f && a32 == 0f && vp.m33 > 0f;
+        orthoScale = ortho ? .5f / vp.m33 : 0f;
+        orthoPad = ortho ? 1.2e-7f + 4.8e-7f * orthoScale * absT : 0f;
+        planar = ortho && vp.m02 == 0f && vp.m12 == 0f && vp.m20 == 0f && vp.m21 == 0f;
+        aligned = planar && vp.m01 == 0f && vp.m10 == 0f && vp.m00 > 0f && vp.m11 > 0f && vp.m22 < 0f;
 
-        static PlaneData Make(Vector4 p) => new()
+        static PlaneData Make(Vector4 p)
         {
-            X = p.x, Y = p.y, Z = p.z, W = p.w,
-            Eps = 1e-5 * (1 + Abs(p.w)),
-            L1 = (double)Abs(p.x) + Abs(p.y) + Abs(p.z)
-        };
+            double eps = 1e-5 * (1 + Abs(p.w));
+            return new PlaneData
+            {
+                X = p.x, Y = p.y, Z = p.z, W = p.w,
+                Eps = eps, NegEps = -eps,
+                L1 = (double)Abs(p.x) + Abs(p.y) + Abs(p.z)
+            };
+        }
     }
 
-    internal bool Outside(in Vector3 min, in Vector3 max) =>
-        Out(in p0, in min, in max) || Out(in p1, in min, in max) ||
-        Out(in p2, in min, in max) || Out(in p3, in min, in max) ||
-        Out(in p4, in min, in max) || Out(in p5, in min, in max);
+    internal bool Outside(in Vector3 min, in Vector3 max)
+    {
+        if (planar && float.IsFinite(min.x + min.y + min.z + max.x + max.y + max.z))
+        {
+            if (aligned)
+                return p0.X * max.x + p0.W < p0.NegEps || p1.X * min.x + p1.W < p1.NegEps ||
+                    p2.Y * max.y + p2.W < p2.NegEps || p3.Y * min.y + p3.W < p3.NegEps ||
+                    p4.Z * min.z + p4.W < p4.NegEps || p5.Z * max.z + p5.W < p5.NegEps;
+            return Out2(in p0, min.x, max.x, min.y, max.y) || Out2(in p1, min.x, max.x, min.y, max.y) ||
+                Out2(in p2, min.x, max.x, min.y, max.y) || Out2(in p3, min.x, max.x, min.y, max.y) ||
+                p4.Z * (p4.Z < 0 ? min.z : max.z) + p4.W < p4.NegEps ||
+                p5.Z * (p5.Z < 0 ? min.z : max.z) + p5.W < p5.NegEps;
+        }
+        return Out(in p0, in min, in max) || Out(in p1, in min, in max) ||
+            Out(in p2, in min, in max) || Out(in p3, in min, in max) ||
+            Out(in p4, in min, in max) || Out(in p5, in min, in max);
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool Out(in PlaneData p, in Vector3 min, in Vector3 max) =>
-        p.X * (p.X < 0 ? min.x : max.x) + p.Y * (p.Y < 0 ? min.y : max.y) + p.Z * (p.Z < 0 ? min.z : max.z) + p.W < -p.Eps;
+        p.X * (p.X < 0 ? min.x : max.x) + p.Y * (p.Y < 0 ? min.y : max.y) + p.Z * (p.Z < 0 ? min.z : max.z) + p.W < p.NegEps;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool Out2(in PlaneData p, float minX, float maxX, float minY, float maxY) =>
+        p.X * (p.X < 0 ? minX : maxX) + p.Y * (p.Y < 0 ? minY : maxY) + p.W < p.NegEps;
 
     // True only where Project is true for any box with this center.
     internal bool Contains(in Vector3 c)
     {
         float x = c.x, y = c.y, z = c.z;
+        if (planar && float.IsFinite(x + y + z))
+        {
+            if (aligned)
+                return p0.X * x + p0.W > p0.Eps && p1.X * x + p1.W > p1.Eps &&
+                    p2.Y * y + p2.W > p2.Eps && p3.Y * y + p3.W > p3.Eps &&
+                    p4.Z * z + p4.W > p4.Eps && p5.Z * z + p5.W > p5.Eps;
+            return p0.X * x + p0.Y * y + p0.W > p0.Eps && p1.X * x + p1.Y * y + p1.W > p1.Eps &&
+                p2.X * x + p2.Y * y + p2.W > p2.Eps && p3.X * x + p3.Y * y + p3.W > p3.Eps &&
+                p4.Z * z + p4.W > p4.Eps && p5.Z * z + p5.W > p5.Eps;
+        }
         return In(in p0, x, y, z) && In(in p1, x, y, z) && In(in p2, x, y, z) &&
             In(in p3, x, y, z) && In(in p4, x, y, z) && In(in p5, x, y, z);
     }
@@ -210,6 +247,17 @@ internal sealed class FrustumCull
         double px4 = p4.X, py4 = p4.Y, pw4 = p4.W + p4.L1 * reach + p4.Eps;
         double px5 = p5.X, py5 = p5.Y, pw5 = p5.W + p5.L1 * reach + p5.Eps;
         int n = 0;
+        if (planar && pw4 >= 0 && pw5 >= 0)
+        {
+            for (int id = first; id < end; id++)
+            {
+                double u = x[id], v = y[id];
+                if (px0 * u + py0 * v + pw0 < 0 || px1 * u + py1 * v + pw1 < 0 ||
+                    px2 * u + py2 * v + pw2 < 0 || px3 * u + py3 * v + pw3 < 0) continue;
+                ids[n++] = id;
+            }
+            return n;
+        }
         for (int id = first; id < end; id++)
         {
             double u = x[id], v = y[id];
@@ -221,12 +269,43 @@ internal sealed class FrustumCull
         return n;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool Project(in Bounds box, out Rect rect, bool tested = false) =>
+        Project(box.center, box.extents, out rect, tested);
+
     // Interval division encloses all eight perspective projections, including tilted cameras.
-    internal bool Project(in Bounds box, out Rect rect, bool tested = false)
+    internal bool Project(in Vector3 c, in Vector3 e, out Rect rect, bool tested = false)
     {
         rect = default;
-        var c = box.center;
-        var e = box.extents;
+        if (ortho)
+        {
+            if (!tested)
+            {
+                float minX = c.x - e.x, maxX = c.x + e.x;
+                float minY = c.y - e.y, maxY = c.y + e.y;
+                float minZ = c.z - e.z, maxZ = c.z + e.z;
+                if (float.IsFinite(minX + maxX + minY + maxY + minZ + maxZ))
+                {
+                    if (aligned)
+                    {
+                        if (p0.X * maxX + p0.W < p0.NegEps || p1.X * minX + p1.W < p1.NegEps ||
+                            p2.Y * maxY + p2.W < p2.NegEps || p3.Y * minY + p3.W < p3.NegEps ||
+                            p4.Z * minZ + p4.W < p4.NegEps || p5.Z * maxZ + p5.W < p5.NegEps) return false;
+                        return ProjectOrtho(in c, in e, out rect);
+                    }
+                    if (planar)
+                    {
+                        if (Out2(in p0, minX, maxX, minY, maxY) || Out2(in p1, minX, maxX, minY, maxY) ||
+                            Out2(in p2, minX, maxX, minY, maxY) || Out2(in p3, minX, maxX, minY, maxY) ||
+                            p4.Z * (p4.Z < 0 ? minZ : maxZ) + p4.W < p4.NegEps ||
+                            p5.Z * (p5.Z < 0 ? minZ : maxZ) + p5.W < p5.NegEps) return false;
+                        return ProjectOrtho(in c, in e, out rect);
+                    }
+                }
+            }
+            else if (float.IsFinite(c.x + c.y + c.z + e.x + e.y + e.z))
+                return ProjectOrtho(in c, in e, out rect);
+        }
         if (!tested && Outside(c - e, c + e)) return false;
         float w = vp.m30 * c.x + vp.m31 * c.y + vp.m32 * c.z + vp.m33;
         float dw = a30 * e.x + a31 * e.y + a32 * e.z;
@@ -243,13 +322,93 @@ internal sealed class FrustumCull
         // Outward rounding keeps points and subpixel spans visible when both edges round to one float.
         // Account for cancellation between world coordinates and camera translation.
         float pad = 1.2e-7f + 4.8e-7f * near * absT;
-        float left = Math.Max(0, .5f + (cx - dx) * (cx < dx ? near : far) - pad);
-        float right = Math.Min(1, .5f + (cx + dx) * (cx > -dx ? near : far) + pad);
-        float bottom = Math.Max(0, .5f + (cy - dy) * (cy < dy ? near : far) - pad);
-        float top = Math.Min(1, .5f + (cy + dy) * (cy > -dy ? near : far) + pad);
-        if (!(right > left && top > bottom)) return false;
-        rect = Rect.MinMaxRect(left, bottom, right, top);
+        float left = .5f + (cx - dx) * (cx < dx ? near : far) - pad;
+        float right = .5f + (cx + dx) * (cx > -dx ? near : far) + pad;
+        if (!(right > 0f && left < 1f && right > left)) return false;
+        float bottom = .5f + (cy - dy) * (cy < dy ? near : far) - pad;
+        float top = .5f + (cy + dy) * (cy > -dy ? near : far) + pad;
+        if (!(top > 0f && bottom < 1f && top > bottom)) return false;
+        if (left < 0f) left = 0f; if (right > 1f) right = 1f;
+        if (bottom < 0f) bottom = 0f; if (top > 1f) top = 1f;
+        rect = new Rect(left, bottom, right - left, top - bottom);
         return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool ProjectOrtho(in Vector3 c, in Vector3 e, out Rect rect)
+    {
+        float cx, cy, dx, dy;
+        if (aligned)
+        {
+            cx = vp.m00 * c.x + vp.m03; dx = a00 * e.x;
+            float left = .5f + (cx - dx) * orthoScale - orthoPad;
+            float right = .5f + (cx + dx) * orthoScale + orthoPad;
+            if (!(right > 0f && left < 1f && right > left)) { rect = default; return false; }
+            cy = vp.m11 * c.y + vp.m13; dy = a11 * e.y;
+            float bottom = .5f + (cy - dy) * orthoScale - orthoPad;
+            float top = .5f + (cy + dy) * orthoScale + orthoPad;
+            if (!(top > 0f && bottom < 1f && top > bottom)) { rect = default; return false; }
+            if (left < 0f) left = 0f; if (right > 1f) right = 1f;
+            if (bottom < 0f) bottom = 0f; if (top > 1f) top = 1f;
+            rect = new Rect(left, bottom, right - left, top - bottom);
+            return true;
+        }
+        if (planar)
+        {
+            cx = vp.m00 * c.x + vp.m01 * c.y + vp.m03; dx = a00 * e.x + a01 * e.y;
+            cy = vp.m10 * c.x + vp.m11 * c.y + vp.m13; dy = a10 * e.x + a11 * e.y;
+        }
+        else
+        {
+            cx = vp.m00 * c.x + vp.m01 * c.y + vp.m02 * c.z + vp.m03; dx = a00 * e.x + a01 * e.y + a02 * e.z;
+            cy = vp.m10 * c.x + vp.m11 * c.y + vp.m12 * c.z + vp.m13; dy = a10 * e.x + a11 * e.y + a12 * e.z;
+        }
+        float l = .5f + (cx - dx) * orthoScale - orthoPad;
+        float r = .5f + (cx + dx) * orthoScale + orthoPad;
+        if (!(r > 0f && l < 1f && r > l)) { rect = default; return false; }
+        float b = .5f + (cy - dy) * orthoScale - orthoPad;
+        float t = .5f + (cy + dy) * orthoScale + orthoPad;
+        if (!(t > 0f && b < 1f && t > b)) { rect = default; return false; }
+        if (l < 0f) l = 0f; if (r > 1f) r = 1f;
+        if (b < 0f) b = 0f; if (t > 1f) t = 1f;
+        rect = new Rect(l, b, r - l, t - b);
+        return true;
+    }
+
+    internal bool Visible(in Vector3 c, in Vector3 e)
+    {
+        if (planar)
+        {
+            float minX = c.x - e.x, maxX = c.x + e.x;
+            float minY = c.y - e.y, maxY = c.y + e.y;
+            float minZ = c.z - e.z, maxZ = c.z + e.z;
+            if (float.IsFinite(minX + maxX + minY + maxY + minZ + maxZ))
+            {
+                if (aligned)
+                {
+                    if (p0.X * maxX + p0.W < p0.NegEps || p1.X * minX + p1.W < p1.NegEps ||
+                        p2.Y * maxY + p2.W < p2.NegEps || p3.Y * minY + p3.W < p3.NegEps ||
+                        p4.Z * minZ + p4.W < p4.NegEps || p5.Z * maxZ + p5.W < p5.NegEps) return false;
+                    float cx = vp.m00 * c.x + vp.m03, dx = a00 * e.x;
+                    float l = .5f + (cx - dx) * orthoScale - orthoPad, r = .5f + (cx + dx) * orthoScale + orthoPad;
+                    if (!(r > 0f && l < 1f && r > l)) return false;
+                    float cy = vp.m11 * c.y + vp.m13, dy = a11 * e.y;
+                    float b = .5f + (cy - dy) * orthoScale - orthoPad, t = .5f + (cy + dy) * orthoScale + orthoPad;
+                    return t > 0f && b < 1f && t > b;
+                }
+                if (Out2(in p0, minX, maxX, minY, maxY) || Out2(in p1, minX, maxX, minY, maxY) ||
+                    Out2(in p2, minX, maxX, minY, maxY) || Out2(in p3, minX, maxX, minY, maxY) ||
+                    p4.Z * (p4.Z < 0 ? minZ : maxZ) + p4.W < p4.NegEps ||
+                    p5.Z * (p5.Z < 0 ? minZ : maxZ) + p5.W < p5.NegEps) return false;
+                float px = vp.m00 * c.x + vp.m01 * c.y + vp.m03, pdx = a00 * e.x + a01 * e.y;
+                float pl = .5f + (px - pdx) * orthoScale - orthoPad, pr = .5f + (px + pdx) * orthoScale + orthoPad;
+                if (!(pr > 0f && pl < 1f && pr > pl)) return false;
+                float py = vp.m10 * c.x + vp.m11 * c.y + vp.m13, pdy = a10 * e.x + a11 * e.y;
+                float pb = .5f + (py - pdy) * orthoScale - orthoPad, pt = .5f + (py + pdy) * orthoScale + orthoPad;
+                return pt > 0f && pb < 1f && pt > pb;
+            }
+        }
+        return Project(in c, in e, out _);
     }
 }
 

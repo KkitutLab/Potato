@@ -15,6 +15,7 @@ internal sealed class RefList<T> where T : struct
 {
     private T[] items = Array.Empty<T>();
     internal int Count { get; private set; }
+    internal T[] Raw => items;
     internal ref T this[int index] => ref items[index];
 
     internal int Capacity

@@ -472,15 +472,17 @@ internal static class VirtualTileRuntime
         return ref Pool.Decoration(id, editing ? double.NegativeInfinity : Ready ? TimeNow : 0, editing);
     }
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static void SampleEditor(int id, out FloorSample f, out TilePose p)
+    {
+        Borrower.Document.ReadEditor(id, GCS.filteredEvent, out var visual);
+        f = visual.Floor;
+        p = visual.Pose;
+    }
+
     internal static void Sample(int id, double songTime, out FloorSample f, out TilePose p)
     {
-        if (Borrower != null && history == null)
-        {
-            Borrower.Document.ReadEditor(id, GCS.filteredEvent, out var visual);
-            f = visual.Floor;
-            p = visual.Pose;
-            return;
-        }
+        if (Borrower != null && history == null) { SampleEditor(id, out f, out p); return; }
         Store.ReadSample(id, songTime, out f, out p);
         if (collecting && f.HoldLength >= 0)
             pendingCount = Collect(pendingHolds, pendingCount, id, Shown(id, f, p));

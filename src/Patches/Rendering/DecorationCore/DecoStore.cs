@@ -44,7 +44,7 @@ internal sealed partial class DecoStore
     private Dictionary<string, List<int>> tags = new(StringComparer.Ordinal);
     private Dictionary<LevelEvent, int> sources = new();
     private readonly List<int> union = new();
-    private readonly int[] seen;
+    private readonly int[] seen, versions;
     private int generation;
 
     internal DecoStore(int count)
@@ -52,6 +52,7 @@ internal sealed partial class DecoStore
         states = new DecoState[count];
         initial = new DecoState[count];
         seen = new int[count];
+        versions = new int[count];
     }
 
     private static readonly char[] Space = { ' ' };
@@ -104,6 +105,7 @@ internal sealed partial class DecoStore
 
     internal void Mark(int id, DecoDirty dirty)
     {
+        versions[id]++;
         DecoBatch.Dirty(id, dirty);
     }
 
@@ -223,6 +225,7 @@ internal sealed partial class DecoStore
         DecoBatch.Remove(id);
         initial[id] = default;
         s = new DecoState { Source = s.Source, Native = d };
+        versions[id]++;
         PlaceNative(id);
         return d;
     }
