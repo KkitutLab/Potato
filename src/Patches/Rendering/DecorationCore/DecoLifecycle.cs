@@ -64,6 +64,8 @@ internal sealed partial class DecoStore
         h.Patch(AccessTools.DeclaredMethod(type, "ClearDecorationBorders"), postfix: Hook(nameof(ClearBorders)));
         Main.RenderRestoreHook -= Release;
         Main.RenderRestoreHook += Release;
+        Main.RenderRestoreHook -= Plan.Clear;
+        Main.RenderRestoreHook += Plan.Clear;
     }
 
     // The initial batch already counted this tile. A native-only rescan here
@@ -125,6 +127,7 @@ internal sealed partial class DecoStore
     {
         if (ReferenceEquals(Current?.manager, __instance.decManager) || ReferenceEquals(scanned, __instance.decManager)) Release();
         DecoBatch.ReleaseCells();
+        Plan.Clear();
     }
 
     private static void Unload(TextureManager __instance, bool __0)
@@ -264,10 +267,10 @@ internal sealed partial class DecoStore
             store.Index(next++, TagField.Get<string>(e));
         }
         return store;
-
-        static bool Include(LevelEvent e) => e.active && (e.eventType != LevelEventType.AddDecoration ||
-            !ADOBase.IsNotAMikoSkipMandatorySprite(DecorationImageField.Get<string>(e)));
     }
+
+    private static bool Include(LevelEvent e) => e.active && (e.eventType != LevelEventType.AddDecoration ||
+        !ADOBase.IsNotAMikoSkipMandatorySprite(DecorationImageField.Get<string>(e)));
 
     private static bool Build(scnGame __instance, bool reloadDecorations)
     {
@@ -281,7 +284,7 @@ internal sealed partial class DecoStore
         candidate = default;
         bool classified = !edit && ready.Store != null && ReferenceEquals(ready.Store.manager, game.decManager);
         var store = classified ? ready.Store : Load(game);
-        if (store == null || Restrictions(floors, edit).Script) return true;
+        if (store == null || !classified && Restrictions(floors, edit).Script) return true;
         int count = store.Count;
         var manager = game.decManager;
         manager.ClearDecorations();
@@ -350,8 +353,9 @@ internal sealed partial class DecoStore
         preparing = next;
         try
         {
-            CapturePreflight(floors);
-            if (!store.Adopt(game, floors)) game.UpdateDecorationObjects();
+            var plan = Plan.Find(game, floors);
+            if (plan == null) CapturePreflight(floors);
+            if (!store.Adopt(game, floors, plan)) game.UpdateDecorationObjects();
         }
         finally
         {
@@ -362,12 +366,14 @@ internal sealed partial class DecoStore
     }
 
     // Slots, swaps and groups depend on events even when the native rows stay the same.
-    private bool Adopt(scnGame game, VirtualFloorStore floors)
+    private bool Adopt(scnGame game, VirtualFloorStore floors, Plan plan)
     {
-        if (!Admits(game) || Restrictions(floors).Script) return false;
-        var next = Load(game);
+        // A chart with a script never gets a plan.
+        if (!Admits(game) || plan == null && Restrictions(floors).Script) return false;
+        bool[] known = null;
+        var next = plan?.Open(game, out known) ?? Load(game);
         if (next?.Count != Count) return false;
-        var eligible = next.Prepare(game, floors, false);
+        var eligible = next.Prepare(game, floors, false, known);
         for (int id = 0; id < Count; id++)
             if (!ReferenceEquals(next.states[id].Source, states[id].Source) || eligible[id] != states[id].Native is null)
             {

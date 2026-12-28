@@ -39,6 +39,8 @@ public sealed class PotatoSettings : UnityModManager.ModSettings
     public bool BeatAndFloorFastPath = true;
     public bool SkipIdleBeatListeners = true;
     public bool InputAndPlayerZeroAlloc = true;
+    // Needs DOTweenBatchAndHudHandles. Draws the planets at an even clock. Judgement keeps the stock one.
+    public bool SmoothPlanets = false;
     // Needs InputAndPlayerZeroAlloc. Off still skips Rewired while no gamepad is connected.
     public bool DisableRewired = false;
 
@@ -55,6 +57,10 @@ public sealed class PotatoSettings : UnityModManager.ModSettings
     public bool FilterPropertyIds = true;
     // Leaves out the pass of a filter at a value that changes nothing.
     public bool RestIdleFilters = true;
+    // Builds the programs of a chart's filters before it starts instead of at their first use.
+    public bool PrewarmFilters = true;
+    // Compiles the code of effects outside of play instead of at its first call.
+    public bool PrewarmCode = true;
     // Direct3D 11 only: the motion blur reads less and gives the same picture.
     public bool FastMotionBlur = true;
     public bool ExtraFilterLifetimeFix = true;

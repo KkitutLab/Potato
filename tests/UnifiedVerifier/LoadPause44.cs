@@ -294,6 +294,35 @@ internal sealed partial class VirtualFixture
         Project(d, true);
         Check(cache != null && ReferenceEquals(cache, field.GetValue(d.Store)), "clean play recompiled");
         Check(revision == d.Revision && commands.Length > 4096 && commands.SequenceEqual(d.Store.Commands), "cached play");
+        ((EditorDocument)d).RecordSelection(LogicalSelection.Range(1, 1), LogicalSelection.Range(2, 2));
+        Check(d.Revision == revision + 1, "selection revision");
+        Project(d);
+        Project(d, true);
+        Check(ReferenceEquals(cache, field.GetValue(d.Store)) && commands.SequenceEqual(d.Store.Commands), "play recompiled after a selection");
         Console.WriteLine($"4.4 clean play {commands.Length} commands PASS");
+        EvenClock();
+    }
+
+    // The song clock stands still between the blocks of the audio card and catches up in steps. The drawn one must not.
+    static void EvenClock()
+    {
+        const double frame = 1 / 165.0, block = 1024 / 48000.0;
+        double offset = 0, song = 0, real = 0, seen = 0, drawn = 0, worst = 0, stock = 0;
+        for (int i = 0; i < 2000; i++)
+        {
+            real += frame;
+            double card = Math.Floor(real / block) * block, next = card != seen ? card : song + frame;
+            seen = card;
+            offset = SmoothPlanets.Next(offset, next - song, frame);
+            stock = Math.Max(stock, Math.Abs(next - song - frame));
+            song = next;
+            double now = song + offset;
+            if (i > 330) worst = Math.Max(worst, Math.Abs(now - drawn - frame));
+            Check(Math.Abs(offset) < .02 && (i == 0 || now > drawn), "even clock follows the song");
+            drawn = now;
+        }
+        Check(stock > .003 && worst < .0003, $"even clock steps {stock} {worst}");
+        Check(SmoothPlanets.Next(.004, 1, frame) == 0 && SmoothPlanets.Next(.004, -1, frame) == 0, "even clock after a seek");
+        Console.WriteLine("Even planet clock PASS");
     }
 }

@@ -52,13 +52,13 @@ internal static class IdleScripts
     private static scrParticleDecoration[] foundRows;
     private static ParticleSystem[] foundSystems;
 
-    internal static void Prepare()
+    internal static void Prepare(MonoBehaviour[] scripts)
     {
         if (ADOBase.isLevelEditor && ADOBase.editor.levelEditorCanvas is var canvas && canvas)
             foundPanel = Array.ConvertAll(panel, type => canvas.GetComponentsInChildren(type, false));
-        foundSprites = Find<PlanetSprite>();
-        foundBodies = Find<PlanetRenderer>();
-        foundRows = Find<scrParticleDecoration>();
+        foundSprites = Pick<PlanetSprite>(scripts);
+        foundBodies = Pick<PlanetRenderer>(scripts);
+        foundRows = Pick<scrParticleDecoration>(scripts);
         foundSystems = Find<ParticleSystem>();
     }
 
@@ -69,6 +69,13 @@ internal static class IdleScripts
         foundBodies = null;
         foundRows = null;
         foundSystems = null;
+    }
+
+    private static T[] Pick<T>(MonoBehaviour[] scripts) where T : Component
+    {
+        var found = new List<T>();
+        foreach (var script in scripts) if (script is T item) found.Add(item);
+        return found.ToArray();
     }
 
     private static T[] Find<T>() where T : Component => UnityEngine.Object.FindObjectsByType<T>(FindObjectsSortMode.None);

@@ -119,6 +119,7 @@ public static class Main
             Context.Registry.AttachRenderer();
             LevelLifecycle.RefreshOwners();
         }
+        JitPrewarm.Tick(controller());
         if (!Settings.EnableTelemetry) { TelemetryOverlay.Clear(); return; }
         PotatoStats.Sample(Time.unscaledDeltaTime);
         if (Settings.EnableTelemetryOverlay)
@@ -205,6 +206,8 @@ public static class Main
         GUI.enabled = enabled;
         GUILayout.EndHorizontal();
 
+        GUI.enabled = enabled && s.DOTweenBatchAndHudHandles;
+        s.SmoothPlanets = GUILayout.Toggle(s.SmoothPlanets, "    Smooth planet movement — Evens out the small jumps of the song clock on screen. Judgement does not change. Not on holds.");
         GUI.enabled = enabled && s.AudioAndHitsoundOpt && s.UseHitsoundPremixer;
         s.PlayEveryHitsound = GUILayout.Toggle(s.PlayEveryHitsound, "    Play Every Hitsound — Convolve every scheduled hit without polyphony drops.");
         PotatoHitsoundPremixer.PlayEveryEnabled = s.PlayEveryHitsound;
@@ -216,11 +219,13 @@ public static class Main
                 s.RenderCulling = s.ReuseTextMeasurements = s.CacheFilterResets = s.FastMoveTagLookup = on;
         GUI.enabled = enabled && s.FilterPropertyIds;
         s.RestIdleFilters = GUILayout.Toggle(s.RestIdleFilters, "    Skip filters that change nothing — Less work for the graphics card while a chart keeps a filter on at zero.");
+        s.PrewarmFilters = GUILayout.Toggle(s.PrewarmFilters, "    Prepare filters before the level starts — No stall when a filter first appears. The first start of a level may take longer.");
         s.FastMotionBlur = GUILayout.Toggle(s.FastMotionBlur, "    Faster motion blur — Same picture, about half the work for a slow graphics card. Direct3D 11 only.");
         GUI.enabled = enabled;
 
         if (Toggle("Stutter & GC Control", out on, stackalloc[] { s.GcAndResourceSweepOpt, s.EnableGcLoadingSlice }))
             s.GcAndResourceSweepOpt = s.EnableGcLoadingSlice = on;
+        s.PrewarmCode = GUILayout.Toggle(s.PrewarmCode, "Prepare code outside of play — Fewer stalls in the first play after the game starts.");
 
         GUI.enabled = enabled && !(VirtualTileRuntime.Active || VirtualEditor.Busy);
         if (Toggle("Virtual Tiles", out on, s.VirtualTileMode == VirtualTileMode.On))

@@ -49,6 +49,10 @@ internal sealed class VirtualDataEffect : ffxPlusBase
 internal sealed class VirtualEventHost : IVirtualSink, IDisposable
 {
     private readonly GameObject root = new("VirtualEffects");
+    // Awake looks for a floor among all components of its object, so thousands of effects on one object take quadratic time.
+    private const int PerObject = 32;
+    private GameObject shelf;
+    private int shelved;
     private readonly Dictionary<long, ffxPlusBase> native = new();
     private readonly HashSet<int> tagged = new();
     private readonly List<int> hosts = new();
@@ -71,6 +75,9 @@ internal sealed class VirtualEventHost : IVirtualSink, IDisposable
         AccessTools.FieldRefAccess<ffxFlashPlus, Material>("material");
     private static readonly Action<ffxFlashPlus> UpdateLayer = AccessTools.MethodDelegate<Action<ffxFlashPlus>>(
         AccessTools.DeclaredMethod(typeof(ffxFlashPlus), "UpdateFlashLayer"));
+
+    private static readonly AccessTools.FieldRef<Tween> ShakeTween =
+        AccessTools.StaticFieldRefAccess<Tween>(AccessTools.Field(typeof(ffxShakeScreenPlus), "shakeTween"));
 
     internal static HashSet<ffxPlusBase> Bucket(scrFloor f, int i) => i switch
     {
@@ -225,8 +232,8 @@ internal sealed class VirtualEventHost : IVirtualSink, IDisposable
                             if (Game.decManager.hitboxEventTagDecorations.TryGetValue(tag, out var decos))
                                 foreach (var deco in decos) deco.hitboxEvents.Add(fx);
                 }
-                else if (logicalCamera) fx = root.AddComponent<ffxCameraPlus>();
-                else fx = Create(pinned ? f.gameObject : root, e.Type);
+                else if (logicalCamera) fx = Shelf().AddComponent<ffxCameraPlus>();
+                else fx = Create(pinned ? f.gameObject : Shelf(), e.Type);
                 Store.Read(id, out var sample);
                 fx.floorID = id;
                 fx.floors = Pool.Slots;
@@ -250,6 +257,16 @@ internal sealed class VirtualEventHost : IVirtualSink, IDisposable
             native.Add(e.Key, fx);
         }
         hosts.Sort();
+    }
+
+    private GameObject Shelf()
+    {
+        if (shelved++ % PerObject == 0)
+        {
+            shelf = new GameObject("Effects");
+            shelf.transform.SetParent(root.transform, false);
+        }
+        return shelf;
     }
 
     private static ffxPlusBase Create(GameObject g, E type) => type switch
@@ -360,6 +377,8 @@ internal sealed class VirtualEventHost : IVirtualSink, IDisposable
         }
         Run(fx, phase);
     }
+
+    internal void CollectFilters(HashSet<MonoBehaviour> found) => filters?.Collect(Filters, found);
 
     internal void Advance(double song)
     {
@@ -495,10 +514,22 @@ internal sealed class VirtualEventHost : IVirtualSink, IDisposable
         switch (phase)
         {
             case VirtualPhase.Prepare: fx.PrepVfx(); break;
-            case VirtualPhase.Scrub: fx.ScrubToTime(time); break;
+            case VirtualPhase.Scrub: if (!FinishShake(fx)) fx.ScrubToTime(time); break;
             case VirtualPhase.Timed: fx.StartEffect(); fx.triggered = true; break;
             default: fx.StartEffect(ADOBase.controller.chosenPlanet); break;
         }
+    }
+
+    // A scrub builds a shake's random path and completes it at once, which only leaves the camera at rest.
+    private bool FinishShake(ffxPlusBase fx)
+    {
+        if (fx is not ffxShakeScreenPlus shake) return false;
+        double end = shake.startTime + shake.duration;
+        if (time < shake.startTime || time < end && !Mathf.Approximately(time, (float)end)) return false;
+        ShakeTween()?.Kill(complete: true);
+        if (shake.duration != 0 && ADOBase.controller.visualEffects != VisualEffects.Minimum) shake.cam.shake = Vector3.zero;
+        shake.triggered = true;
+        return true;
     }
 
     internal void Seek(float t)

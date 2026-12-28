@@ -70,6 +70,7 @@ public static class LevelLifecycle
     private static void DestroyGame(scnGame __instance)
     {
         EditorSession.Destroy(__instance);
+        FilterPrewarm.Release();
         if (ReferenceEquals(VirtualTileRuntime.Game, __instance)) VirtualTileRuntime.Close();
         ResetLevel();
     }
