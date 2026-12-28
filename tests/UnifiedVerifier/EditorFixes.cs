@@ -23,7 +23,7 @@ internal sealed partial class VirtualFixture
         var archive = assembly.GetType("System.IO.Compression.ZipArchive", true);
         using (var file = File.Create(zip))
         using (var output = (IDisposable)Activator.CreateInstance(archive, file, Enum.ToObject(assembly.GetType("System.IO.Compression.ZipArchiveMode", true), 1)))
-            foreach (string name in new[] { "main.adofai", "sub/a.png" })
+            foreach (string name in new[] { "backup.adofai", ".hidden.adofai", "main.adofai", "sub/a.png", "sub/level.adofai" })
             {
                 object entry = archive.GetMethod("CreateEntry", new[] { typeof(string) }).Invoke(output, new object[] { name });
                 using var stream = (Stream)entry.GetType().GetMethod("Open").Invoke(entry, null);
