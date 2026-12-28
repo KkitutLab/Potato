@@ -31,6 +31,7 @@ internal struct EditImpact {
     public long Revision;
     public int First, End, OldCount, NewCount;
     public Dirty Mask;
+    public bool Files; // The chart may need other files, or its settings changed.
 }
 internal struct EditorClock {
     public float TileSize, Bpm, SongPitch, EffectPitch, AdjustedTicks;

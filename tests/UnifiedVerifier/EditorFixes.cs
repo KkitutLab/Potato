@@ -15,6 +15,7 @@ internal sealed partial class VirtualFixture
         BackupBesideEdits(dir);
         Archives(dir);
         ImpliedFields(dir);
+        ChangedFiles(dir);
         SavedCaches(dir);
         CarriedClipboard(dir);
         DisabledRows(dir);
@@ -121,6 +122,42 @@ internal sealed partial class VirtualFixture
         WaitForCache(path);
         File.Delete(bin);
         Console.WriteLine("Caches of saves PASS");
+    }
+
+    static void ChangedFiles(string dir)
+    {
+        string path = Path.Combine(dir, "files.adofai");
+        File.WriteAllText(path, ChartText("\"version\":19,\"bpm\":120", new[] {
+            "{\"floor\":2,\"eventType\":\"MoveDecorations\",\"duration\":1,\"tag\":\"a\",\"decorationImage\":\"b.png\"}",
+            "{\"floor\":3,\"eventType\":\"PlaySound\",\"hitsound\":\"c.ogg\"}" }, new[] { Row("a", 1) }));
+        using var d = Open(path);
+        Project(d);
+        EditImpact Edit(Action<IEditorEdit> change)
+        {
+            var edit = d.Begin(d.Revision, LogicalSelection.Range(1, 1), true);
+            change(edit);
+            return Commit(d, edit);
+        }
+        void Put(IEditorEdit edit, int floor, E type, bool decoration, string name, object value)
+        {
+            long key = d.RowAt(floor, type, decoration, 0).Key;
+            var row = d.EditCopy(key);
+            row[name] = value;
+            edit.Put(key, 0, row, decoration);
+        }
+        Check(!Edit(e => e.Splice(1, 0, new[] { 90f })).Files && !Commit(d, d.History(false)).Files && !Commit(d, d.History(true)).Files &&
+            d.Facade.decorations.Single().floor == 2, "a new tile needs no file");
+        Check(!Edit(e => Put(e, 3, E.MoveDecorations, false, "duration", 2f)).Files, "event without a new file");
+        var events = d.Facade.levelEvents;
+        Check(!Edit(e => Put(e, 2, E.AddDecoration, true, "depth", 9)).Files, "decoration without a new file");
+        Check(Edit(e => Put(e, 3, E.MoveDecorations, false, "decorationImage", "d.png")).Files && Commit(d, d.History(false)).Files, "new image of an event");
+        Check(Edit(e => Put(e, 4, E.PlaySound, false, "hitsound", "e.ogg")).Files, "new sound");
+        Check(Edit(e => Put(e, 2, E.AddDecoration, true, "decorationImage", "f.png")).Files, "new image of a decoration");
+        Check(Edit(e => e.Splice(4, 1, Array.Empty<float>())).Files, "sound of a deleted tile");
+        var song = d.SettingsCopy(E.SongSettings);
+        song["songFilename"] = "g.ogg";
+        Check(Edit(e => e.Settings(song)).Files, "new song");
+        Console.WriteLine("Changed files PASS");
     }
 
     // Older rows have no parallax. The game derives it from the depth.
