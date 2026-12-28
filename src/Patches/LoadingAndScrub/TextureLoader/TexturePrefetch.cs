@@ -420,9 +420,10 @@ internal sealed class TexturePrefetch
                 else if (image.Cached != null) done = TextureCache.Read(image.Cached, block, ref buffer, image.Pixels, image.Size);
                 else done = image.Fill(ref buffer);
             }
-            // Optional native library or file unavailable.
+            // Optional native library or file unavailable, or allocation failed.
             catch (Exception ex)
             {
+                done = false;
                 if (ex is DllNotFoundException or EntryPointNotFoundException or TypeInitializationException) missing = ex.Message;
             }
             lock (work)
@@ -721,8 +722,9 @@ internal sealed class TexturePrefetch
             if (direct && (Pump(true) || LoadStock())) continue;
             lock (work)
             {
-                if (!direct && image.Step == Step.Decoded) break;
-                if (!direct || finished.Count == 0 || active > 0) Monitor.Wait(work, 20);
+                if (image.Step == Step.Stock || !direct && image.Step == Step.Decoded) break;
+                if (direct && (finished.Count != 0 || stock.Count != 0 && reserved + held < limit)) continue;
+                Monitor.Wait(work, 20);
             }
         }
         wanted = null;

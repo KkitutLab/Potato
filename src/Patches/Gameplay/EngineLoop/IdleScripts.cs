@@ -13,8 +13,8 @@ internal static class IdleScripts
 {
     private static readonly List<MonoBehaviour> scripts = new();
     private static readonly List<ParticleSystem> particles = new();
-    private static readonly HashSet<PlanetSprite> planets = new();
-    private static readonly HashSet<PlanetRenderer> plain = new();
+    private static readonly HashSet<PlanetSprite> planets = new(RefComparer<PlanetSprite>.Instance);
+    private static readonly HashSet<PlanetRenderer> plain = new(RefComparer<PlanetRenderer>.Instance);
 
     // What the last Update of a particle row read. The row's script is off, so TickParticles repeats it when that changes.
     private struct Emitter

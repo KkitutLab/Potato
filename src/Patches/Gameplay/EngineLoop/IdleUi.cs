@@ -19,7 +19,7 @@ internal static class IdleUi
     private static readonly AccessTools.FieldRef<BaseInputModule, BaseInput> InputOverride =
         AccessTools.FieldRefAccess<BaseInputModule, BaseInput>("m_InputOverride");
 
-    private static readonly Dictionary<Component, Canvas[]> hidden = new();
+    private static readonly Dictionary<Component, Canvas[]> hidden = new(RefComparer<Component>.Instance);
     private static bool events, forced, busy;
     private static int skippedFrame = -1;
     private static float nextHover;

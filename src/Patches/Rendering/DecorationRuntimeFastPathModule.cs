@@ -804,13 +804,8 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
     // Charts without V15 features draw no mesh, so a row that nobody changed and no camera moves needs no visit.
     // Every setter wakes its row. Followed rows are visited when the camera changes, polled ones when their tile fades in.
     private enum Visit : byte { Asleep, Followed, Polled, Always }
-    private sealed class SameRow : IEqualityComparer<scrDecoration>
-    {
-        public bool Equals(scrDecoration a, scrDecoration b) => ReferenceEquals(a, b);
-        public int GetHashCode(scrDecoration d) => RuntimeHelpers.GetHashCode(d);
-    }
-    private static readonly Dictionary<scrDecoration, int> rowOf = new(new SameRow());
-    private static readonly HashSet<scrDecoration> restless = new();
+    private static readonly Dictionary<scrDecoration, int> rowOf = new(RefComparer<scrDecoration>.Instance);
+    private static readonly HashSet<scrDecoration> restless = new(RefComparer<scrDecoration>.Instance);
     private static readonly List<int> queue = new(), active = new();
     private static Visit[] visits = Array.Empty<Visit>();
     private static bool[] woken = Array.Empty<bool>(), listed = Array.Empty<bool>();

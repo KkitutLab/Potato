@@ -11,6 +11,7 @@ internal sealed partial class DecoStore
 {
     private FloorObjectKit kit;
     private FloorObject[] objects;
+    private List<FloorObject> objectList;
 
     private static bool IsObject(LevelEvent e) => FloorObject.IsFloor(e);
 
@@ -31,15 +32,20 @@ internal sealed partial class DecoStore
             ref var s = ref states[id];
             if (!s.External || s.Native is not null) continue;
             objects ??= new FloorObject[Count];
+            objectList ??= new List<FloorObject>();
             // On a tie stock puts the highest low 12 bits of the material ID on top. Measured on 1KXYZO, images of the same depth cover floor objects.
-            objects[id] = new FloorObject(id, kit, manager.transform, .01f + (4095 - Ties[id]) * .0001f);
-            objects[id].Reset(s.Source);
+            var row = new FloorObject(id, kit, manager.transform, .01f + (4095 - Ties[id]) * .0001f);
+            objects[id] = row;
+            objectList.Add(row);
+            row.Reset(s.Source);
         }
     }
 
     private void DestroyObjects()
     {
-        if (objects != null) foreach (var row in objects) row?.Dispose();
+        if (objectList != null)
+            for (int i = 0; i < objectList.Count; i++) objectList[i].Dispose();
+        objectList = null;
         objects = null;
         kit?.Dispose();
         kit = null;
@@ -47,21 +53,22 @@ internal sealed partial class DecoStore
 
     private void RemoveObject(int id)
     {
-        if (objects?[id] == null) return;
-        objects[id].Dispose();
+        if (objects?[id] is not { } row) return;
+        row.Dispose();
         objects[id] = null;
+        objectList?.Remove(row);
     }
 
-    private void PlaceObjects()
+    private void PlaceObjects(ref DecoBatch.Pose pose, ref bool read)
     {
-        if (objects == null) return;
-        DecoBatch.Pose pose = default;
-        bool read = false;
-        foreach (var row in objects)
+        if (objectList == null || objectList.Count == 0) return;
+        for (int i = 0; i < objectList.Count; i++)
         {
-            if (row == null || !row.Show(states[row.Id])) continue;
-            if (!read) { pose = DecoBatch.Pose.Read(manager.transform); read = true; }
-            row.Place(states[row.Id], pose);
+            var row = objectList[i];
+            ref var s = ref states[row.Id];
+            if (!row.Show(in s)) continue;
+            if (!read) { pose = DecoBatch.Pose.ReadPlacement(manager.transform); read = true; }
+            row.Place(in s, in pose);
         }
     }
 

@@ -30,17 +30,20 @@ public sealed partial class DOTweenBatchAndHudHandlesModule
 
     private static void LabelColor(TMP_Text text, Color color)
     {
-        if (text.color == color) return;
-        Color32 value = color;
+        ref var current = ref FontColor(text);
+        if (current.r == color.r && current.g == color.g && current.b == color.b && current.a == color.a) return;
+        Color32 value = Scalar.PackColor32(in color);
         // TMP keeps the packed color of the built vertices, for the label and its border alike.
-        if (Same(FontColor32(text), value)) { FontColor(text) = color; return; }
+        if (Same(FontColor32(text), value)) { current = color; return; }
         if (!Simple(text)) { text.color = color; return; }
-        FontColor(text) = color;
+        current = color;
         FontColor32(text) = value;
         var info = text.textInfo.meshInfo[0];
-        for (int i = 0; i < info.vertexCount; i++) info.colors32[i] = value;
+        var colors = info.colors32;
+        int n = info.vertexCount;
+        for (int i = 0; i < n; i++) colors[i] = value;
         // Bounds and layout stay, so no renderer has to hear about it.
-        info.mesh.SetColors(info.colors32, 0, info.colors32.Length, MeshUpdateFlags.DontNotifyMeshUsers |
+        info.mesh.SetColors(colors, 0, colors.Length, MeshUpdateFlags.DontNotifyMeshUsers |
             MeshUpdateFlags.DontRecalculateBounds | MeshUpdateFlags.DontValidateIndices);
     }
 
@@ -124,7 +127,7 @@ public sealed partial class DOTweenBatchAndHudHandlesModule
         }
     }
 
-    private static readonly Dictionary<scrHitTextMesh, Label> pooled = new();
+    private static readonly Dictionary<scrHitTextMesh, Label> pooled = new(RefComparer<scrHitTextMesh>.Instance);
     internal static readonly List<Label> playing = new(100);
     internal static void Play(Label label)
     {
@@ -207,14 +210,8 @@ public sealed partial class DOTweenBatchAndHudHandlesModule
         }
     }
 
-    private sealed class ByReference : IEqualityComparer<ErrorMeterTick>
-    {
-        public bool Equals(ErrorMeterTick a, ErrorMeterTick b) => ReferenceEquals(a, b);
-        public int GetHashCode(ErrorMeterTick tick) => RuntimeHelpers.GetHashCode(tick);
-    }
-
     internal static readonly List<TickFade> fading = new(60);
-    internal static readonly Dictionary<ErrorMeterTick, int> fadeSlots = new(60, new ByReference());
+    internal static readonly Dictionary<ErrorMeterTick, int> fadeSlots = new(60, RefComparer<ErrorMeterTick>.Instance);
     internal static void Fade(in TickFade fade)
     {
         if (fadeSlots.TryGetValue(fade.tick, out int slot)) { fading[slot] = fade; return; }
@@ -239,9 +236,10 @@ public sealed partial class DOTweenBatchAndHudHandlesModule
         ____hitMarginColors ??= RDConstants.data.hitMarginColoursUI;
         Color color = __1 ?? ____hitMarginColors.SelectByHitMargin(perfect && !preset.IsShowXPerfect()
             ? HitMargin.PerfectMinus : __0);
-        TickColors.Set(__instance.tick, color);
-        TickColors.Set(__instance.tickOutline, new Color(1, 1, 1, outline ? 1 : 0));
-        Fade(new TickFade { tick = __instance, duration = __3, color = color, shown = color, edge = 255, outlined = outline });
+        var packed = Scalar.PackColor32(in color);
+        TickColors.Set(__instance.tick, color, packed);
+        TickColors.Set(__instance.tickOutline, new Color(1, 1, 1, outline ? 1 : 0), new Color32(255, 255, 255, outline ? (byte)255 : (byte)0));
+        Fade(new TickFade { tick = __instance, duration = __3, color = color, shown = packed, edge = 255, outlined = outline });
         return false;
     }
 
@@ -358,16 +356,17 @@ public sealed partial class DOTweenBatchAndHudHandlesModule
                 continue;
             }
             float t = f.elapsed / f.duration;
-            var color = f.color.WithAlpha(f.color.a * (1 - t * t));
-            Color32 packed = color;
+            float fade = 1 - t * t;
+            var color = new Color(f.color.r, f.color.g, f.color.b, f.color.a * fade);
+            Color32 packed = Scalar.PackColor32(in color);
             // UI vertices store packed colors. Assigning an equal one would still rebuild the canvas.
-            if (!Same(f.shown, packed)) TickColors.Set(f.tick.tick, color);
+            if (!Same(f.shown, packed)) TickColors.Set(f.tick.tick, color, packed);
             f.shown = packed;
             if (f.outlined)
             {
-                var edge = Color.white.WithAlpha(1 - t * t);
-                packed = edge;
-                if (packed.a != f.edge) TickColors.Set(f.tick.tickOutline, edge);
+                var edge = new Color(1, 1, 1, fade);
+                packed = Scalar.PackColor32(in edge);
+                if (packed.a != f.edge) TickColors.Set(f.tick.tickOutline, edge, packed);
                 f.edge = packed.a;
             }
             fading[i] = f;

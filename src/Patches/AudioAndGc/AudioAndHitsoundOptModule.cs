@@ -27,7 +27,7 @@ public sealed class AudioAndHitsoundOptModule : IPotatoModule
     public string Id => nameof(PotatoSettings.AudioAndHitsoundOpt);
     public bool IsEnabled(PotatoSettings settings) => settings.AudioAndHitsoundOpt;
     private static bool Gameplay => ADOBase.isScnGame && !ADOBase.isLevelEditor;
-    private static readonly Dictionary<scrFloor, ffxSetHoldsound> holds = new();
+    private static readonly Dictionary<scrFloor, ffxSetHoldsound> holds = new(RefComparer<scrFloor>.Instance);
     private static List<scrFloor> indexed;
     private static readonly Dictionary<string, string> localized = new();
     private static SystemLanguage language;
@@ -37,7 +37,7 @@ public sealed class AudioAndHitsoundOptModule : IPotatoModule
     private static readonly string[] sounds = new string[(int)HitSound.VehicleNegative + 1];
     private static readonly AccessTools.FieldRef<AudioManager, GameObject> container =
         AccessTools.FieldRefAccess<AudioManager, GameObject>("audioSourceContainer");
-    private static readonly HashSet<AudioSource> warmed = new();
+    private static readonly HashSet<AudioSource> warmed = new(RefComparer<AudioSource>.Instance);
     private static AudioManager warmOwner;
     private static int prepared = -1;
     private static readonly AccessTools.FieldRef<ffxPlaySound, bool> builtIn =
