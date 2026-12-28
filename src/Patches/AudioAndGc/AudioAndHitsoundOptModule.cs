@@ -325,7 +325,7 @@ public sealed class AudioAndHitsoundOptModule : IPotatoModule
 
     private static void WarmSound(ffxPlaySound __instance, bool ___useHitSound, AudioMixerGroup ___group)
     {
-        if (!PotatoHitsoundPremixer.Enabled || !LevelLifecycle.MainThread) return;
+        if (!LevelLifecycle.MainThread || !PotatoHitsoundPremixer.Enabled) return;
         if (___useHitSound && __instance.hitSound == HitSound.None) return;
         AudioClip clip;
         if (___useHitSound) clip = AudioManager.Instance.FindOrLoadAudioClip(HitName(__instance.hitSound));

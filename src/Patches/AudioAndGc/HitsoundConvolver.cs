@@ -187,9 +187,10 @@ internal sealed unsafe class HitsoundConvolver
 
     // Max single-hit volume for each 64-sample chunk of the most recent Render call (0 when no hit landed).
     internal float[] ChunkVolumes => outChunkVol;
+    internal readonly float SoloLow, SoloHigh;
 
     // Main thread. Allocates everything that Render needs.
-    internal HitsoundConvolver(ICollection<HitsoundTrain> source, int block)
+    internal HitsoundConvolver(ICollection<HitsoundTrain> source, int block, int rate)
     {
         this.block = block > 0 ? block : 1024;
         blockChunks = (this.block + VolStep - 1) >> VolStepShift;
@@ -202,6 +203,9 @@ internal sealed unsafe class HitsoundConvolver
             if (train.Clip.Spectrum?.Block != this.block)
                 train.Clip.Spectrum = new HitsoundSpectrum(train.Clip, this.block, fft);
             train.Spectrum = train.Clip.Spectrum;
+            if (train.Clip.SoloLow == 0) HitsoundLeveler.Measure(train.Clip, rate);
+            SoloLow = Math.Max(SoloLow, train.Clip.SoloLow);
+            SoloHigh = Math.Max(SoloHigh, train.Clip.SoloHigh);
             int parts = train.Spectrum.Parts.Length;
             history = Math.Max(history, parts);
             train.Input = new float[parts][];
@@ -463,7 +467,30 @@ internal sealed class HitsoundLeveler
         holdLeft = 0;
     }
 
-    internal void Run(float[] output, int channels, float[] chunkVol = null)
+    // The loudest level that one hit at full volume reaches in each band. The margin covers other chunk alignments.
+    internal static void Measure(HitsoundPcm clip, int rate)
+    {
+        var leveler = new HitsoundLeveler(rate);
+        var chunk = new float[Step * clip.Channels];
+        float low = 1e-9f, high = 1e-9f;
+        for (int at = 0; at < clip.Samples.Length; at += chunk.Length)
+        {
+            int count = Math.Min(chunk.Length, clip.Samples.Length - at);
+            Array.Clear(chunk, 0, chunk.Length);
+            Array.Copy(clip.Samples, at, chunk, 0, count);
+            leveler.Run(chunk, clip.Channels);
+            low = Math.Max(low, leveler.envLow);
+            high = Math.Max(high, leveler.envHigh);
+        }
+        clip.SoloLow = low * 1.05f;
+        clip.SoloHigh = high * 1.05f;
+    }
+
+    // A lone hit passes unchanged. The ceiling falls back to the cap as more hits pile up.
+    private static float Ceiling(float cap, float solo, float env) =>
+        solo <= cap ? cap : env <= solo ? solo : Math.Max(cap, solo * solo / env);
+
+    internal void Run(float[] output, int channels, float[] chunkVol = null, float soloLow = 0, float soloHigh = 0)
     {
         int frames = output.Length / channels;
         Span<float> lowL = stackalloc float[Step];
@@ -526,8 +553,8 @@ internal sealed class HitsoundLeveler
             float effectiveVol = AdvanceVol(v, lastChunkRms);
             lastChunkRms = Math.Max(rmsLow, rmsHigh);
 
-            float lowCap = LowRmsCap * effectiveVol;
-            float highCap = HighRmsCap * effectiveVol;
+            float lowCap = Ceiling(LowRmsCap * effectiveVol, soloLow * effectiveVol, envLow);
+            float highCap = Ceiling(HighRmsCap * effectiveVol, soloHigh * effectiveVol, envHigh);
             float targetLow = envLow > lowCap ? Math.Max(MinGain, lowCap / envLow) : 1f;
             float targetHigh = envHigh > highCap ? Math.Max(MinGain, highCap / envHigh) : 1f;
 

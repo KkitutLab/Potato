@@ -34,11 +34,18 @@ static partial class Program
         if (!ok) throw new Exception(message);
     }
 
+    private delegate float CaptureDelta();
+    [System.Runtime.InteropServices.DllImport("__Internal")]
+    private static extern void mono_add_internal_call(string name, CaptureDelta callback);
+    private static float captureDelta;
+    private static readonly CaptureDelta Capture = () => captureDelta;
+
     static void Main(string[] args)
     {
         // Unity normally provides this native entry point for static field initialization.
         mono_add_internal_call("UnityEngine.Shader::PropertyToID_Injected", NextId);
         mono_add_internal_call("UnityEngine.Application::get_isPlaying", False);
+        mono_add_internal_call("UnityEngine.Time::get_captureDeltaTime", Capture);
         mono_add_internal_call("UnityEngine.Application::get_isEditor", False);
         mono_add_internal_call("UnityEngine.Object::GetOffsetOfInstanceIDInCPlusPlusObject", False);
         mono_add_internal_call("UnityEngine.Texture2D::get_isReadable_Injected", Readable);
@@ -214,11 +221,79 @@ static partial class Program
         Console.WriteLine("OFF: 0 owned patches");
     }
 
+    // The encoder mixes late and in its own block size. A stop must cut at its sample, not when the encoder sees it.
+    static void OfflineMix()
+    {
+        var pcm = new HitsoundPcm(Enumerable.Repeat(.25f, 3000).ToArray(), 1, 48000, 48000);
+        var plan = new HitsoundTimeline(48000);
+        plan.Add(pcm, 1000, 1);
+        plan.Add(pcm, 6000, 1);
+        plan.Finish();
+        var sounds = new OfflineHitsounds(48000);
+        sounds.Publish(0, plan);
+        sounds.Publish(7000, null);
+        var output = new double[10000 * 2];
+        for (int at = 0; at < 10000; at += 735)
+            sounds.Mix(at, output.AsSpan(at * 2, Math.Min(735, 10000 - at) * 2), 2, .5);
+        for (int i = 0; i < output.Length; i++)
+        {
+            int frame = i / 2;
+            double expected = frame is >= 1000 and < 4000 or >= 6000 and < 7000 ? .125 : 0;
+            Require(Math.Abs(output[i] - expected) < 1e-6, $"offline hitsound sample {frame}: {output[i]} != {expected}");
+        }
+        Console.WriteLine("Offline hitsound mix PASS");
+    }
+
+    static void HitsoundLevels()
+    {
+        const int rate = 48000;
+        // A 10 kHz tone keeps its level through the 44.1 kHz conversion.
+        var tone = new HitsoundPcm(Enumerable.Range(0, 44100).Select(i =>
+            (float)Math.Sin(2 * Math.PI * 10000 * i / 44100)).ToArray(), 1, 44100, rate);
+        double level = Math.Sqrt(tone.Samples.Skip(1000).Take(40000).Average(x => (double)x * x) * 2);
+        Require(tone.Frames == rate && Math.Abs(level - 1) < .005, $"resampled tone level {level}");
+
+        // One loud 60 Hz kick is untouched. A wall of them stays under the low cap.
+        var kick = new HitsoundPcm(Enumerable.Range(0, 9600).Select(i =>
+            (float)(.84 * Math.Sin(2 * Math.PI * 60 * i / rate) * Math.Exp(-i / 6000d))).ToArray(), 1, rate, rate);
+        float[] Play(int hits, int gap, float volume)
+        {
+            var plan = new HitsoundTimeline(rate, true);
+            for (int i = 0; i < hits; i++) plan.Add(kick, 1000 + i * gap, volume);
+            plan.Finish(1024);
+            var dsp = new HitsoundDsp();
+            dsp.Publish(plan);
+            var output = new float[48 * 1024];
+            var block = new float[2048];
+            for (int at = 0; at < output.Length; at += 1024)
+            {
+                dsp.Render(block, 2, at);
+                for (int i = 0; i < 1024; i++) output[at + i] = block[i * 2];
+            }
+            return output;
+        }
+        double Rms(float[] x, int from, int count) => Math.Sqrt(x.Skip(from).Take(count).Average(v => (double)v * v));
+        double dry = Rms(kick.Samples, 0, 9600);
+        foreach (float volume in new[] { 1f, .5f })
+        {
+            double ratio = Rms(Play(1, 1, volume), 1000, 9600) / (dry * volume);
+            Require(Math.Abs(ratio - 1) < .02, $"single kick at volume {volume} plays at {ratio}");
+        }
+        double wall = Rms(Play(50, 800, 1), 12000, 8000); // In phase, about six times one hit.
+        Require(wall is > .4 and < .7, $"kick wall level {wall}");
+        Console.WriteLine($"Hitsound levels: tone {level:F4}, wall {wall:F3} PASS");
+    }
+
     static int Verify(PotatoContext ctx)
     {
         var first = Apply(ctx, true);
         int patches = ctx.Registry.PatchCount;
         Require(ctx.Settings.UseHitsoundPremixer && PotatoHitsoundPremixer.Enabled, "premixer default");
+        captureDelta = 1f / 60;
+        Require(!PotatoHitsoundPremixer.Enabled, "premixer active in a capture without the renderer mix");
+        captureDelta = 0;
+        OfflineMix();
+        HitsoundLevels();
         foreach (bool on in new[] { false, true })
         {
             ctx.Settings.UseHitsoundPremixer = on;

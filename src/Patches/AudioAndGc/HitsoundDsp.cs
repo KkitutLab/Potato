@@ -11,6 +11,7 @@ internal sealed class HitsoundPcm
     internal readonly int Channels, Frames;
     internal readonly float Peak;
     internal HitsoundSpectrum Spectrum; // Main thread, see HitsoundConvolver.
+    internal float SoloLow, SoloHigh;   // Main thread, see HitsoundLeveler.Measure.
 
     internal HitsoundPcm(float[] raw, int channels, int frequency, int rate)
     {
@@ -20,18 +21,42 @@ internal sealed class HitsoundPcm
         Frames = Math.Max(1, checked((int)Math.Round((double)frames * rate / frequency)));
         if (frequency == rate && channels == Channels) { Samples = raw; return; }
         Samples = new float[checked(Frames * Channels)];
+        int divisor = Gcd(frequency, rate), phases = rate / divisor;
+        var kernel = Kernel(frequency, rate, phases, out int half);
         for (int i = 0; i < Frames; i++)
         {
-            double p = (double)i * frequency / rate;
-            int a = (int)p;
-            float frac = (float)(p - a);
+            long at = (long)i * frequency;
+            int first = (int)(at / rate) - half + 1, row = (int)(at % rate) / divisor * half * 2;
+            int from = Math.Max(0, -first), to = Math.Min(half * 2, frames - first);
             for (int ch = 0; ch < Channels; ch++)
             {
-                float x = raw[a * channels + ch];
-                float next = a + 1 < frames ? raw[(a + 1) * channels + ch] : 0;
-                Samples[i * Channels + ch] = x + (next - x) * frac;
+                float sum = 0;
+                for (int k = from; k < to; k++) sum += raw[(first + k) * channels + ch] * kernel[row + k];
+                Samples[i * Channels + ch] = sum;
             }
         }
+    }
+
+    private static int Gcd(int a, int b) => b == 0 ? a : Gcd(b, a % b);
+
+    // Blackman-windowed sinc, one row for each fractional position. Linear interpolation dulls hats.
+    private static float[] Kernel(int frequency, int rate, int phases, out int half)
+    {
+        double cutoff = .97 * Math.Min(1, (double)rate / frequency);
+        half = (int)Math.Ceiling(16 / cutoff);
+        var kernel = new float[phases * half * 2];
+        var row = new double[half * 2];
+        for (int p = 0; p < phases; p++)
+        {
+            double sum = 0;
+            for (int k = 0; k < row.Length; k++)
+            {
+                double x = k - half + 1 - (double)p / phases, w = Math.PI * x / half, s = Math.PI * x * cutoff;
+                sum += row[k] = (x == 0 ? 1 : Math.Sin(s) / s) * (.42 + .5 * Math.Cos(w) + .08 * Math.Cos(2 * w));
+            }
+            for (int k = 0; k < row.Length; k++) kernel[p * row.Length + k] = (float)(row[k] / sum);
+        }
+        return kernel;
     }
 }
 
@@ -61,6 +86,7 @@ internal sealed class HitsoundTimeline
     internal const int ExactHits = 10;
     internal readonly List<HitsoundVoice> Events = new();
     internal readonly int Window;
+    private readonly int rate;
     internal long MaxLength { get; private set; }
     private bool unordered;
     private readonly Dictionary<HitsoundPcm, Run> recent = new();
@@ -81,6 +107,7 @@ internal sealed class HitsoundTimeline
 
     internal HitsoundTimeline(int rate, bool every = false)
     {
+        this.rate = rate;
         Window = every ? 1 : (rate + 1999) / 2000;
         if (every) trains = new Dictionary<HitsoundPcm, HitsoundTrain>();
     }
@@ -148,7 +175,7 @@ internal sealed class HitsoundTimeline
         if (trains != null && trains.Count != 0)
         {
             foreach (var train in trains.Values) train.Finish();
-            Convolver = new HitsoundConvolver(trains.Values, block);
+            Convolver = new HitsoundConvolver(trains.Values, block, rate);
         }
         foreach (var run in recent.Values) Flush(run);
         if (unordered) Events.Sort(static (a, b) => a.At.CompareTo(b.At));
@@ -274,7 +301,8 @@ internal sealed class HitsoundDsp
             voices[active] = default;
         }
         // Level and soft-limit in bus space before Master Volume so dense passages never bypass AudioListener.volume.
-        if (convolver != null) leveler.Run(output, channels, convolver.ChunkVolumes);
+        if (convolver != null) leveler.Run(output, channels, convolver.ChunkVolumes,
+            convolver.SoloLow, convolver.SoloHigh);
         int peak = 0;
         while (peak < output.Length && output[peak] >= -1f && output[peak] <= 1f) peak++;
         if (peak < output.Length) Limit(output);

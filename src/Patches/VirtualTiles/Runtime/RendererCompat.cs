@@ -17,6 +17,8 @@ public sealed partial class PatchRegistry
             {
                 var scanner = assembly.GetType("ADOFAIRenderer.Core.Freeroam.FreeroamLevelScanner");
                 if (scanner == null) continue;
+                try { if (RendererAudio.Attach(harmony, assembly)) PatchCount++; }
+                catch (Exception ex) { Main.Warn($"Renderer hitsound mix skipped: {ex.Message}"); }
                 var scan = scanner.GetMethod("ScanLevel", BindingFlags.Public | BindingFlags.Static,
                     null, new[] { typeof(string) }, null);
                 if (scan == null || !scan.ReturnType.IsGenericType ||

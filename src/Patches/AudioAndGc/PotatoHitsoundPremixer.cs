@@ -13,8 +13,9 @@ internal sealed class HitsoundClipBank
     private const int Budget = 16 * 1024 * 1024; // 64 MiB of retained PCM per level.
     private int remaining = Budget;
     internal readonly int Rate;
+    internal readonly bool Pan;
 
-    internal HitsoundClipBank(int rate) => Rate = rate;
+    internal HitsoundClipBank(int rate, bool pan) => (Rate, Pan) = (rate, pan);
 
     // The next attempt starts with an empty bank when this one is half full or holds a clip that is gone or failed.
     internal bool Reusable
@@ -41,8 +42,8 @@ internal sealed class HitsoundClipBank
             var raw = new float[length];
             if (clip.GetData(raw, 0))
             {
-                // Unity pans a 2D mono source at equal power. Our carrier already has two channels.
-                if (clip.channels == 1)
+                // Unity pans a 2D mono source at equal power. Our carrier already has two channels. The renderer does not pan.
+                if (clip.channels == 1 && Pan)
                     for (int i = 0; i < raw.Length; i++) raw[i] *= .70710678f;
                 pcm = new HitsoundPcm(raw, clip.channels, clip.frequency, Rate);
                 remaining -= pcm.Samples.Length;
@@ -60,13 +61,13 @@ internal sealed class HitsoundClipBank
 // One silent carrier per mixer group. The callback owns its DSP, even while Unity defers Destroy.
 internal sealed class PotatoHitsoundPremixer : MonoBehaviour
 {
-    private static bool enabledByUser = true, playEveryByUser = true, installed, changingRoute;
+    private static bool enabledByUser = true, playEveryByUser = true, installed, changingRoute, offline;
     private static int audioGeneration;
     private static int configuration, bankConfiguration;
     private static volatile float listenerGain = 1;
     private static PotatoHitsoundPremixer hits, effects;
     private static HitsoundClipBank bank;
-    private static HitsoundTimeline building;
+    private static HitsoundTimeline building, ticks;
     private static HitsoundTriggers triggers;
     private static AudioMixerGroup effectGroup;
     private static scrConductor owner, stock;
@@ -104,7 +105,10 @@ internal sealed class PotatoHitsoundPremixer : MonoBehaviour
         }
     }
 
-    internal static bool Enabled => installed && enabledByUser && Main.Settings.AudioAndHitsoundOpt;
+    // An offline capture replaces dspTime. A live bus would stutter and be missing from the video.
+    internal static bool Enabled => installed && enabledByUser && Main.Settings.AudioAndHitsoundOpt &&
+        (!RendererAudio.Capturing || RendererAudio.Usable);
+    private static int OutputRate => RendererAudio.Capturing ? RendererAudio.Rate : AudioSettings.outputSampleRate;
     internal static int Rate => bank.Rate;
     internal static int Window => building.Window;
 
@@ -220,7 +224,8 @@ internal sealed class PotatoHitsoundPremixer : MonoBehaviour
         if (!ReferenceEquals(owner, c)) return;
         if (owner is not null) VirtualAudioBridge.Retired(owner);
         hits?.dsp.Publish(null);
-        building = null;
+        RendererAudio.Publish(null, null);
+        building = ticks = null;
         lastName = null;
         lastPcm = null;
         owner = null;
@@ -290,12 +295,13 @@ internal sealed class PotatoHitsoundPremixer : MonoBehaviour
 
     private static void PrepareBank()
     {
-        int rate = AudioSettings.outputSampleRate;
+        int rate = OutputRate;
         int generation = Volatile.Read(ref configuration);
-        if (bank?.Rate == rate && bankConfiguration == generation) return;
+        bool pan = !RendererAudio.Capturing;
+        if (bank?.Rate == rate && bank.Pan == pan && bankConfiguration == generation) return;
         if (bank != null) DisposeAll();
         bankConfiguration = generation;
-        bank = new HitsoundClipBank(rate);
+        bank = new HitsoundClipBank(rate, pan);
     }
 
     internal static void Warm(AudioClip clip)
@@ -324,19 +330,27 @@ internal sealed class PotatoHitsoundPremixer : MonoBehaviour
         if (!Enabled || !c.isGameWorld || !c.song || !(c.song.pitch > 0)) return false;
         if (hits && hits.transform.parent != c.transform || effects && effects.transform.parent != c.transform)
             DisposeAll();
+        offline = RendererAudio.Capturing;
+        if (offline) RendererAudio.Open();
         PrepareBank();
-        if (!hits) hits = Create(c, c.hitSoundGroup, false);
-        else hits.source.outputAudioMixerGroup = c.hitSoundGroup ? c.hitSoundGroup : AudioManager.Instance.fallbackMixerGroup;
-        if (effectGroup) PrepareEffects(c, effectGroup);
+        if (!offline)
+        {
+            if (!hits) hits = Create(c, c.hitSoundGroup, false);
+            else hits.source.outputAudioMixerGroup = c.hitSoundGroup ? c.hitSoundGroup : AudioManager.Instance.fallbackMixerGroup;
+            if (effectGroup) PrepareEffects(c, effectGroup);
+        }
         owner = c;
         pitch = c.song.pitch;
         building = new HitsoundTimeline(Rate, playEveryByUser);
+        ticks = offline && RendererAudio.SplitTicks ? new HitsoundTimeline(Rate, playEveryByUser) : null;
         return true;
     }
 
     internal static void Queue(string name, double time, float volume, double end = -1, int priority = 128, int count = 1)
     {
         if (!(volume > 0) || !double.IsFinite(time) || name == "sndNone") return;
+        bool tick = offline && RendererAudio.IsTick(name, priority);
+        if (tick && RendererAudio.MuteTicks) return;
         // PlayWithEndTime uses MakeSource's original routing, unlike AudioManager.Play.
         if (end <= 0 && name != lastName)
         {
@@ -348,7 +362,9 @@ internal sealed class PotatoHitsoundPremixer : MonoBehaviour
             fallback.Add((name, time, end, volume, priority));
             return;
         }
-        building.Add(lastPcm, HitsoundTimeline.ScheduledFrame(time, Rate), Math.Min(1f, volume), count: count);
+        volume = Math.Min(1f, volume);
+        if (offline) time -= RendererAudio.Zero;
+        (tick && ticks != null ? ticks : building).Add(lastPcm, HitsoundTimeline.ScheduledFrame(time, Rate), volume, count: count);
     }
 
     internal static AudioSource Countdown(string name, double time, AudioMixerGroup group, float volume, int priority)
@@ -363,8 +379,10 @@ internal sealed class PotatoHitsoundPremixer : MonoBehaviour
         if (building == null) return;
         AudioSettings.GetDSPBufferSize(out int block, out _);
         building.Finish(block);
-        hits.dsp.Publish(building);
-        building = null;
+        ticks?.Finish(block);
+        if (offline) RendererAudio.Publish(building, ticks);
+        else hits.dsp.Publish(building);
+        building = ticks = null;
         lastName = null;
         lastPcm = null;
         if (fallback.Count > 1) fallback.Sort(static (a, b) => a.time.CompareTo(b.time));
@@ -389,7 +407,7 @@ internal sealed class PotatoHitsoundPremixer : MonoBehaviour
             if (pitch != 0) { AudioManager.Instance.StopAllSounds(); owner = c; pitch = 0; }
             return;
         }
-        if (pitch != speed || Rate != AudioSettings.outputSampleRate ||
+        if (pitch != speed || Rate != OutputRate ||
             bankConfiguration != Volatile.Read(ref configuration))
         {
             Stop();
@@ -414,7 +432,7 @@ internal sealed class PotatoHitsoundPremixer : MonoBehaviour
     {
         if (!LevelLifecycle.MainThread) return true;
         if (group) effectGroup = group;
-        if (!Enabled || !fx.cond || !fx.cond.isGameWorld ||
+        if (RendererAudio.Capturing || !Enabled || !fx.cond || !fx.cond.isGameWorld ||
             fx.cond != ADOBase.conductor || !(fx.pitch > 0) || !fx.cond.song || !(fx.cond.song.pitch > 0)) return true;
         if (!(fx.volume > 0) || builtIn && fx.hitSound == HitSound.None) return false;
         if (owner && (bankConfiguration != Volatile.Read(ref configuration) || Rate != AudioSettings.outputSampleRate))
