@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using ADOFAI;
@@ -1355,22 +1356,43 @@ internal sealed class TexturePrefetch
 
         private static unsafe bool Unfilter(int filter, byte* x, byte* up, int stride, int bpp)
         {
+            // Whole pixels of 3 or 4 bytes first. With 3, the fourth byte is always zero here, so the next pixel keeps its own.
+            uint mask = bpp == 3 ? 0xffffff : uint.MaxValue, left4 = 0, corner4 = 0;
+            int i = 0, last = bpp is 3 or 4 ? stride - 4 : -1;
             switch (filter)
             {
                 case 0: return true;
                 case 1:
-                    for (int i = bpp; i < stride; i++) x[i] += x[i - bpp];
+                    for (; i <= last; i += bpp) left4 = (*(uint*)(x + i) = Add(*(uint*)(x + i), left4)) & mask;
+                    for (i = Math.Max(i, bpp); i < stride; i++) x[i] += x[i - bpp];
                     return true;
                 case 2:
-                    for (int i = 0; i < stride; i++) x[i] += up[i];
+                    for (; i <= stride - 8; i += 8)
+                    {
+                        ulong a = *(ulong*)(x + i), b = *(ulong*)(up + i);
+                        *(ulong*)(x + i) = (a & 0x7f7f7f7f7f7f7f7f) + (b & 0x7f7f7f7f7f7f7f7f) ^ (a ^ b) & 0x8080808080808080;
+                    }
+                    for (; i < stride; i++) x[i] += up[i];
                     return true;
                 case 3:
-                    for (int i = 0; i < bpp; i++) x[i] += (byte)(up[i] >> 1);
-                    for (int i = bpp; i < stride; i++) x[i] += (byte)((x[i - bpp] + up[i]) >> 1);
+                    for (; i <= last; i += bpp)
+                    {
+                        uint top = *(uint*)(up + i) & mask;
+                        left4 = (*(uint*)(x + i) = Add(*(uint*)(x + i), (left4 & top) + ((left4 ^ top) >> 1 & 0x7f7f7f7f))) & mask;
+                    }
+                    for (; i < bpp; i++) x[i] += (byte)(up[i] >> 1);
+                    for (; i < stride; i++) x[i] += (byte)((x[i - bpp] + up[i]) >> 1);
                     return true;
                 case 4:
-                    for (int i = 0; i < bpp; i++) x[i] += up[i];
-                    for (int i = bpp; i < stride; i++)
+                    for (; i <= last; i += bpp)
+                    {
+                        // Flat areas need no search: the side that did not change points at the other one.
+                        uint top = *(uint*)(up + i) & mask, near = top == corner4 ? left4 : left4 == corner4 ? top : Nearest(left4, top, corner4);
+                        left4 = (*(uint*)(x + i) = Add(*(uint*)(x + i), near)) & mask;
+                        corner4 = top;
+                    }
+                    for (; i < bpp; i++) x[i] += up[i];
+                    for (; i < stride; i++)
                     {
                         int left = x[i - bpp], top = up[i], corner = up[i - bpp];
                         int p = top - corner, q = left - corner, r = p + q;
@@ -1383,6 +1405,32 @@ internal sealed class TexturePrefetch
                 default: return false;
             }
         }
+
+        // Adds four bytes without a carry between them.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static uint Add(uint a, uint b) => (a & 0x7f7f7f7f) + (b & 0x7f7f7f7f) ^ (a ^ b) & 0x80808080;
+
+        // The Paeth predictor of four bytes at once, each in 16 bits.
+        private static uint Nearest(uint left, uint top, uint corner)
+        {
+            const ulong ones = 0x0001000100010001, low = 0x00ff00ff00ff00ff, high = 0x8000800080008000;
+            ulong a = Lanes(left), b = Lanes(top), c = Lanes(corner);
+            // The distances to left, top and corner, first with an offset that keeps them positive.
+            ulong p = b + (high >> 1) - c, q = a + (high >> 1) - c, r = p + q;
+            ulong s = ~p >> 14 & ones;
+            p = (p & low ^ (s << 8) - s) + s;
+            s = ~q >> 14 & ones;
+            q = (q & low ^ (s << 8) - s) + s;
+            s = ~r >> 15 & ones;
+            r = (r & 0x01ff01ff01ff01ff ^ (s << 9) - s) + s;
+            ulong first = (q | high) - p & (r | high) - p & high, second = (r | high) - q & high;
+            ulong near = c ^ (c ^ b) & (second >> 7) - (second >> 15);
+            near ^= (near ^ a) & (first >> 7) - (first >> 15);
+            return (uint)near | (uint)(near >> 24);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static ulong Lanes(uint v) => v & 0x00ff00ff | (ulong)(v & 0xff00ff00) << 24;
 
         // RGBA for every index. A missing one refuses the file, as the player may treat it in its own way.
         private uint[] Palette()
