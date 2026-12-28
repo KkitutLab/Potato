@@ -87,6 +87,9 @@ internal static class IdleScripts
         }
         int seen = 0;
         foreach (var camera in Camera.allCameras) seen |= camera.cullingMask;
+        // A zoom of zero switches the main camera off until the next zoom.
+        var main = scrCamera.instance;
+        if (main && main.camobj) seen |= main.camobj.cullingMask;
         foreach (var system in UnityEngine.Object.FindObjectsByType<ParticleSystem>(FindObjectsSortMode.None))
             if (system.isPlaying && (seen & (1 << system.gameObject.layer)) == 0)
             {
