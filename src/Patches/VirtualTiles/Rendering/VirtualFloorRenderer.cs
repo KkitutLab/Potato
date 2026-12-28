@@ -908,16 +908,19 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
 
     // Whether a tile with a checkpoint shows it instead of its other icon: from the moment play lands on it. A level that
     // starts from a checkpoint also shows the earlier ones, but the editor leaves the tiles up to its start alone.
-    internal static bool Reached(int id, bool passed, int start, bool editing) => passed && (!editing || id > start);
+    // Practice marks no new ones, but starting from a checkpoint still shows those up to it.
+    internal static bool Reached(int id, bool passed, int start, bool editing, bool practice, int checkpoint) =>
+        practice ? !editing && checkpoint != 0 && id <= checkpoint : passed && (!editing || id > start);
 
     // The game chooses icons when Play starts, so a pause during play changes none of them.
     private void Icon(in FloorSample f, in TilePose p, float time, ref State s)
     {
         Sprite icon = null, outline = null;
         var kind = p.Icon;
-        if (editor == null && f.Checkpoint && kind != FloorIcon.Portal && !GCS.speedTrialMode && !GCS.practiceMode &&
+        if (editor == null && f.Checkpoint && kind != FloorIcon.Portal && !GCS.speedTrialMode &&
             GCS.hitMarginLimit != HitMarginLimit.PurePerfectOnly &&
-            Reached(f.Id, p.GraySpeed, ADOBase.controller.playerOne.marginTracker.startSeqID, ADOBase.isLevelEditor)) kind = FloorIcon.Checkpoint;
+            Reached(f.Id, p.GraySpeed, ADOBase.controller.playerOne.marginTracker.startSeqID, ADOBase.isLevelEditor,
+                GCS.practiceMode, GCS.checkpointNum)) kind = FloorIcon.Checkpoint;
         switch (kind)
         {
             case FloorIcon.Portal: icon = gc.sprPortal; break;

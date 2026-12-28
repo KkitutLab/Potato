@@ -183,10 +183,12 @@ internal sealed partial class VirtualFixture
         Check(f.Checkpoint && shape.Checkpoint && f.CheckpointOffset == 1 && shape.CheckpointOffset == 1, "checkpoint of a tile");
         d.Store.ReadShape(2, ref shape);
         Check(!shape.Checkpoint, "tile without a checkpoint");
-        Check(!VirtualFloorRenderer.Reached(3, false, 0, true) && !VirtualFloorRenderer.Reached(3, false, 0, false), "a checkpoint ahead");
-        Check(VirtualFloorRenderer.Reached(3, true, 0, true) && VirtualFloorRenderer.Reached(3, true, 0, false), "a reached checkpoint");
-        Check(!VirtualFloorRenderer.Reached(3, true, 3, true) && !VirtualFloorRenderer.Reached(3, true, 5, true), "tiles up to the editor's start");
-        Check(VirtualFloorRenderer.Reached(3, true, 3, false) && VirtualFloorRenderer.Reached(3, true, 5, false), "a start from a checkpoint in the game");
+        Check(!VirtualFloorRenderer.Reached(3, false, 0, true, false, 0) && !VirtualFloorRenderer.Reached(3, false, 0, false, false, 0), "a checkpoint ahead");
+        Check(VirtualFloorRenderer.Reached(3, true, 0, true, false, 0) && VirtualFloorRenderer.Reached(3, true, 0, false, false, 0), "a reached checkpoint");
+        Check(!VirtualFloorRenderer.Reached(3, true, 3, true, false, 0) && !VirtualFloorRenderer.Reached(3, true, 5, true, false, 0), "tiles up to the editor's start");
+        Check(VirtualFloorRenderer.Reached(3, true, 3, false, false, 0) && VirtualFloorRenderer.Reached(3, true, 5, false, false, 0), "a start from a checkpoint in the game");
+        Check(VirtualFloorRenderer.Reached(3, true, 0, false, true, 3) && !VirtualFloorRenderer.Reached(4, true, 0, false, true, 3) &&
+            !VirtualFloorRenderer.Reached(0, true, 0, false, true, 0), "practice shows the checkpoints up to its start alone");
         // Stock never repaints icons for a pause, so a frame that asks for it shows icons the game doesn't.
         Check(!HarmonyLib.PatchProcessor.GetOriginalInstructions(HarmonyLib.AccessTools.Method(typeof(VirtualFloorRenderer), "Draw"))
             .Any(c => c.operand is System.Reflection.MethodInfo { Name: "get_paused" }), "a pause during play repaints icons");
