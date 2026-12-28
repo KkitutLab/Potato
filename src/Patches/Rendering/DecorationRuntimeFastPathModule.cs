@@ -78,6 +78,8 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
             positionSafe &= RenderGuard.Exclusive(AccessTools.DeclaredMethod(typeof(scrDecoration), name));
         positionSafe &= Owned("SetScale") && RenderGuard.Exclusive(AccessTools.DeclaredMethod(typeof(scrParticleDecoration), "SetScale")) &&
             RenderGuard.Exclusive(AccessTools.DeclaredMethod(typeof(scrParallax), "SetTrans"));
+        offsetSafe = RenderGuard.Exclusive(AccessTools.DeclaredMethod(typeof(scrDecoration), "SetParallaxOffsetX")) &&
+            RenderGuard.Exclusive(AccessTools.DeclaredMethod(typeof(scrDecoration), "SetParallaxOffsetY"));
         if (!polygonSafe) polygons = new();
         if (!appearanceSafe) appearances = new();
     }
@@ -720,10 +722,31 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
         private static Uses Needs(scrDecoration d) => (d.lockRotation ? Uses.Turn : 0) | (d.lockScale ? Uses.Zoom : 0) |
             (d.parallax.clampToScreen ? Uses.View : d.parallax.multiplier.Equals(Vector2.zero) ? 0 : Uses.Move);
 
-        internal readonly bool Matches(scrDecoration d) => ReferenceEquals(row, d) && ReferenceEquals(parallax, d.parallax) &&
-            position.Equals(d.pivotPosVec) && scale.Equals(d.scaleVec) && offset.Equals(d.parallaxOffset) &&
-            multiplier.Equals(parallax.multiplier) && size.Equals(d.trueScaleMultiplier) &&
-            texture.Equals(d.textureScaleMultiplier) && angle == d.rotAngle && start == d.startRot && uses == Needs(d);
+        internal readonly bool MatchesBase(scrDecoration d, out Uses nextUses)
+        {
+            nextUses = Needs(d);
+            return ReferenceEquals(row, d) && ReferenceEquals(parallax, d.parallax) &&
+                position.Equals(d.pivotPosVec) && scale.Equals(d.scaleVec) && size.Equals(d.trueScaleMultiplier) &&
+                texture.Equals(d.textureScaleMultiplier) && angle == d.rotAngle && start == d.startRot &&
+                ((nextUses ^ uses) & (Uses.Turn | Uses.Zoom)) == 0;
+        }
+
+        internal readonly bool MatchesOffset(scrDecoration d, Uses nextUses) =>
+            offset.Equals(d.parallaxOffset) && multiplier.Equals(parallax.multiplier) && uses == nextUses;
+
+        internal void FollowOffset(scrDecoration d, Uses nextUses)
+        {
+            offset = d.parallaxOffset;
+            multiplier = parallax.multiplier;
+            uses = nextUses;
+            if (ADOBase.customLevel != null || parallax.enabled) parallax.SetTrans();
+            if (camera != cameraVersion)
+            {
+                if (Changed(Uses.Turn, turnedAt)) row.SetRotation(angle);
+                if (Changed(Uses.Zoom, zoomedAt)) row.SetScale(scale);
+            }
+            camera = cameraVersion;
+        }
 
         internal readonly bool FollowsCamera => uses != Uses.None;
 
@@ -747,7 +770,8 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
     }
     private static Applied[] applied = Array.Empty<Applied>();
     private static int cursor = -1;
-    private static bool positionSafe;
+    private static bool positionSafe, offsetSafe;
+    internal static bool OffsetSafe => offsetSafe;
     private static int cameraVersion, movedAt, turnedAt, zoomedAt, viewedAt;
     private static Vector3 cameraPosition;
     private static Quaternion cameraTurn;
@@ -790,7 +814,11 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
         if (d.GetVisible())
         {
             ref var last = ref applied[slot];
-            if (last.Matches(d)) last.Follow();
+            if (last.MatchesBase(d, out var nextUses))
+            {
+                if (last.MatchesOffset(d, nextUses)) last.Follow();
+                else last.FollowOffset(d, nextUses);
+            }
             else
             {
                 d.UpdatePosition();
@@ -841,16 +869,19 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
     }
 
     // A move that LateUpdate applies once if the row shows. Particles and planets emit from their transform before that.
-    internal static bool Defer(scrDecoration d, Vector2 position, Vector2 pivot, Vector2 scale, float angle)
+    internal static bool Defer(scrDecoration d, Vector2 position, Vector2 pivot, Vector2 scale, float angle,
+        Vector2 offset, bool reposition, bool shift)
     {
         if (rowList == null || !RenderGuard.Playing || d.useHitbox || d.stickToFloor || !pivot.Equals(d.pivotOffsetVec) ||
+            shift && !offsetSafe ||
             !(d.GetType() == typeof(scrVisualDecoration) ||
                 d is scrObjectDecoration { objectType: ObjectDecorationType.Floor } && d.GetType() == typeof(scrObjectDecoration)) ||
             !d.parallax || !rowOf.ContainsKey(d)) return false;
         d.pivotPosVec = position;
         d.scaleVec = scale;
         d.rotAngle = angle;
-        clamp(d);
+        if (shift) d.parallaxOffset = offset;
+        if (reposition) clamp(d);
         Dirty(d);
         return true;
     }

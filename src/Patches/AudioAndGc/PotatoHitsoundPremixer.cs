@@ -359,6 +359,9 @@ internal sealed class PotatoHitsoundPremixer : MonoBehaviour
         }
         if (end > 0 || lastPcm == null)
         {
+            // Reads the sound now. The game would do it when the sound is due, in the middle of the song.
+            if (Main.Settings.PreloadBuiltInSounds && !AudioManager.Instance.audioLib.ContainsKey(name))
+                AudioManager.Instance.FindOrLoadAudioClip(name);
             fallback.Add((name, time, end, volume, priority));
             return;
         }

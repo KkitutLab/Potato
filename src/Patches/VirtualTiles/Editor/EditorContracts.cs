@@ -128,6 +128,7 @@ internal interface IEditorView : IDisposable {
     bool FlushInputs();
     void Suspend();
     void Publish(in EditImpact impact, in EditorSelection selection);
+    void Jump(int floor, float duration = .4f, DG.Tweening.Ease ease = DG.Tweening.Ease.OutCubic);
     bool Select(int floor, bool extend, bool cameraJump);
     IEnumerator Pick(Vector2 screen, bool advance, CancellationToken token,
                      Action<EditorHit?> done);

@@ -15,6 +15,7 @@ internal sealed class RefList<T> where T : struct
 {
     private T[] items = Array.Empty<T>();
     internal int Count { get; private set; }
+    internal T[] Raw => items;
     internal ref T this[int index] => ref items[index];
 
     internal int Capacity
@@ -100,6 +101,23 @@ internal enum VirtualEventRoute : byte { Data, Range, Settings, Host, Pinned, De
 
 internal static class EventRouteTable
 {
+    private static readonly bool[] known = BuildKnown();
+
+    private static bool[] BuildKnown()
+    {
+        var values = (LevelEventType[])Enum.GetValues(typeof(LevelEventType));
+        int max = 0;
+        for (int i = 0; i < values.Length; i++)
+            if ((int)values[i] > max) max = (int)values[i];
+        var table = new bool[max + 1];
+        for (int i = 0; i < values.Length; i++)
+            if ((int)values[i] >= 0) table[(int)values[i]] = true;
+        return table;
+    }
+
+    internal static bool IsKnown(LevelEventType type) =>
+        (uint)type < (uint)known.Length ? known[(int)type] : Enum.IsDefined(typeof(LevelEventType), type);
+
     internal static VirtualEventRoute Route(LevelEventType type) => type switch
     {
         None or LevelSettings or SongSettings or TrackSettings or BackgroundSettings or CameraSettings

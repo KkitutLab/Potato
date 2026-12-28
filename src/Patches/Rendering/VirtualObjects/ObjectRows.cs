@@ -68,7 +68,7 @@ internal sealed partial class DecoStore
             ref var s = ref states[row.Id];
             if (!row.Show(in s)) continue;
             if (!read) { pose = DecoBatch.Pose.ReadPlacement(manager.transform); read = true; }
-            row.Place(in s, in pose);
+            row.Place(in s, in pose, versions[row.Id]);
         }
     }
 

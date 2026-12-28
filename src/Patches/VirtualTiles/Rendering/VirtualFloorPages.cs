@@ -212,19 +212,20 @@ internal sealed partial class VirtualFloorRenderer
         int count = page.Count, bodies = page.Bodies;
         FloorGpuStats.Visited += bodies;
         Span<uint> dirty = stackalloc uint[FloorPage.Words];
-        dirty.Clear();
         bool all = !page.Ready || page.Epoch != paintEpoch;
         if (!all && !same)
         {
             Span<uint> edge = stackalloc uint[1], tint = stackalloc uint[FloorPage.Words], unused = stackalloc uint[1];
-            edge.Clear();
-            tint.Clear();
-            all = !store.TryPoseChanges(page.Pose, song, page.First, page.End, dirty.Slice(0, (bodies + 31) / 32), tint) ||
+            int bodyWords = (bodies + 31) / 32;
+            if (bodyWords < FloorPage.Words) dirty.Slice(bodyWords).Clear();
+            all = !store.TryPoseChanges(page.Pose, song, page.First, page.End, dirty.Slice(0, bodyWords), tint) ||
                 count > bodies && !store.TryPoseChanges(page.Pose, song, page.End, page.LightEnd, edge, unused);
             for (int i = bodies; !all && i < count; i++)
                 if ((edge[0] & (1u << (i - bodies))) != 0) dirty[i >> 5] |= 1u << i;
-            for (int word = 0; word < FloorPage.Words; word++) page.Deferred[word] |= tint[word];
+            if (!all)
+                for (int word = 0; word < bodyWords; word++) page.Deferred[word] |= tint[word];
         }
+        else if (!all) dirty.Clear();
         if (all)
         {
             dirty.Clear();
@@ -520,8 +521,8 @@ internal sealed partial class VirtualFloorRenderer
     }
 
     private static bool Exposed(FrustumCull frustum, in FloorPage.Slot s) =>
-        s.Shown && frustum.Project(new Bounds(s.BodyCenter, 2 * s.BodyExtent), out _) ||
-        s.LightOn && frustum.Project(new Bounds(s.LightCenter, 2 * s.LightExtent), out _);
+        s.Shown && frustum.Visible(in s.BodyCenter, in s.BodyExtent) ||
+        s.LightOn && frustum.Visible(in s.LightCenter, in s.LightExtent);
 
     private void CatchUp(FloorPage page, ref FloorPage.Slot s, int id)
     {

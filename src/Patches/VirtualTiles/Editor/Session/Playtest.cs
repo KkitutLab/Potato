@@ -517,16 +517,17 @@ internal sealed partial class EditorSession
             if (error != null) { Stage = EditorStage.Recovery; Report(Editor, error); }
             return;
         }
-        if (Stage == EditorStage.StartingPlay || error != null) playAssets = null;
+        bool played = Stage != EditorStage.StartingPlay && error == null;
+        if (!played) playAssets = null;
         Stage = EditorStage.Returning;
-        Editor.StartCoroutine(Run(Return(error), ex =>
+        Editor.StartCoroutine(Run(Return(error, played), ex =>
         {
             if (Stage != EditorStage.Closing) Stage = EditorStage.Recovery;
             Report(Editor, ex);
         }));
     }
 
-    private IEnumerator Return(Exception cause)
+    private IEnumerator Return(Exception cause, bool played)
     {
         int current = Math.Clamp(ADOBase.controller.currentSeqID, 0, Document.Count - 1);
         bool follow = RDInput.holdingShift;
@@ -572,7 +573,10 @@ internal sealed partial class EditorSession
         scrCamera.instance.SetupRTCam(false);
         Editor.camUserSizeMultiplier = scrCamera.instance.userSizeMultiplier = multiplier;
         Editor.camera.transform.DOKill();
-        Editor.camera.transform.SetPositionAndRotation(position, rotation);
+        // The stock switch slides to the tile where play stopped, from the place where the reset put the camera.
+        played &= cause == null;
+        var from = Editor.camera.transform.position;
+        Editor.camera.transform.SetPositionAndRotation(played ? new Vector3(from.x, from.y, -10) : position, rotation);
         Editor.camera.orthographicSize = zoom;
         game.decManager.ShowEmptyDecorations(true);
         if (cause == null && SameAssets()) playAssets.Toggle(true);
@@ -594,7 +598,8 @@ internal sealed partial class EditorSession
         playAssets = null;
         Publish(impact, follow ? Single(current) : saved);
         ADOBase.conductor.song.volume = volume;
-        if (follow) View.Select(current, false, true);
+        if (follow) View.Select(current, false, !played);
+        if (played) View.Jump(current, .6f, Ease.OutExpo);
         Stage = EditorStage.Editing;
         if (cause != null) Report(Editor, cause);
     }

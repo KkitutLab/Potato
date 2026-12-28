@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using ADOFAI;
 using HarmonyLib;
 using Unity.Collections.LowLevel.Unsafe;
@@ -40,6 +41,7 @@ internal static class EventData
         typeof(object).GetMethod("MemberwiseClone", BindingFlags.Instance | BindingFlags.NonPublic));
     internal static readonly bool Works = Check();
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static ref Dictionary<string, object> Data(LevelEvent e) => ref fields(e);
 
     private static bool Check()
@@ -70,6 +72,7 @@ internal static class EventData
             copy.Count == 3 && Equals(copy["b"], first) && Equals(copy["d"], second) && !copy.Keys.Equals(source.Keys) && copy.Keys.Count == 3;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static Entry<T>[] Entries<T>(Dictionary<string, T> table) =>
         UnsafeUtility.As<Array, Entry<T>[]>(ref Table<T>.Entries(table));
 
@@ -126,42 +129,66 @@ internal static class EventData
     }
 }
 
-// One named field of chart events. Events of one type share their layout, so the position found last is tried first.
+// One named field of chart events. Packs two 1-based entry hints per event type for lock-free 2-way lookup.
 internal sealed class EventField
 {
-    private sealed class Hint
-    {
-        internal string Key;
-        internal int Index;
-    }
-
     private readonly string name;
-    private readonly Hint[] values = new Hint[256], switches = new Hint[256];
+    private readonly int[] values = new int[256], switches = new int[256];
 
     internal EventField(string name) => this.name = name;
 
-    private bool Find<T>(Dictionary<string, T> table, Hint[] hints, int type, out T value)
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool Match(string candidate, string name) =>
+        ReferenceEquals(candidate, name) || string.Equals(candidate, name, StringComparison.Ordinal);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool Find<T>(Dictionary<string, T> table, int[] hints, int type, out T value)
     {
         if (!EventData.Works || (uint)type >= (uint)hints.Length) return table.TryGetValue(name, out value);
-        var hint = hints[type];
         var entries = EventData.Entries(table);
-        // A removed entry has no key.
-        if (hint != null && entries != null && hint.Index < entries.Length && ReferenceEquals(entries[hint.Index].Key, hint.Key))
+        if (entries == null) { value = default; return false; }
+        int packed = hints[type];
+        int i0 = (packed & 0xFFFF) - 1;
+        if ((uint)i0 < (uint)entries.Length && Match(entries[i0].Key, name))
         {
-            value = entries[hint.Index].Value;
+            value = entries[i0].Value;
             return true;
         }
+        int i1 = ((packed >> 16) & 0xFFFF) - 1;
+        if ((uint)i1 < (uint)entries.Length && Match(entries[i1].Key, name))
+        {
+            value = entries[i1].Value;
+            return true;
+        }
+        return FindSlow(table, hints, type, packed, out value);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private bool FindSlow<T>(Dictionary<string, T> table, int[] hints, int type, int packed, out T value)
+    {
         if (!table.TryGetValue(name, out value)) return false;
         int at = EventData.Find(table, name);
-        if (at >= 0) hints[type] = new Hint { Key = EventData.Entries(table)[at].Key, Index = at };
+        if ((uint)at < 0xFFFEu) hints[type] = (at + 1) | ((packed & 0xFFFF) << 16);
         return true;
     }
 
-    // As LevelEvent.Get.
-    internal T Get<T>(LevelEvent e) =>
-        Find(EventData.Data(e), values, (int)e.eventType, out var value) && value is T result ? result : e.Get<T>(name);
+    // As LevelEvent.Get. Missing keys always yield default without a second dictionary lookup.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal T Get<T>(LevelEvent e)
+    {
+        if (!Find(EventData.Data(e), values, (int)e.eventType, out var value)) return default;
+        return value is T result ? result : e.Get<T>(name);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal T Get<T>(LevelEvent e, T fallback)
+    {
+        if (!Find(EventData.Data(e), values, (int)e.eventType, out var value)) return fallback;
+        return value is T result ? result : e.Get(name, fallback);
+    }
 
     // False leaves a missing field or another type to the game's own code.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool TryGet<T>(LevelEvent e, out T result)
     {
         if (Find(EventData.Data(e), values, (int)e.eventType, out var value) && value is T typed) { result = typed; return true; }
@@ -169,7 +196,9 @@ internal sealed class EventField
         return false;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool TrySwitch(LevelEvent e, out bool disabled) => Find(e.disabled, switches, (int)e.eventType, out disabled);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool Used(LevelEvent e) => TrySwitch(e, out bool disabled) && !disabled;
 }

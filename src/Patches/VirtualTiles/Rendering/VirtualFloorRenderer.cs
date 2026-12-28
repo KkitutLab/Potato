@@ -798,7 +798,7 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
 
     private bool Include(in Bounds local, in Matrix4x4 m, ref Rect rect, ref int passes)
     {
-        if (!Box(local, m, out var c, out var r) || !tree.Frustum.Project(new Bounds(c, 2 * r), out var part)) return false;
+        if (!Box(local, m, out var c, out var r) || !tree.Frustum.Project(in c, in r, out var part)) return false;
         rect = passes++ == 0 ? part : Rect.MinMaxRect(Math.Min(rect.xMin, part.xMin), Math.Min(rect.yMin, part.yMin),
             Math.Max(rect.xMax, part.xMax), Math.Max(rect.yMax, part.yMax));
         return true;

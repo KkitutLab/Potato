@@ -204,7 +204,7 @@ internal sealed partial class VirtualFloorRenderer
         if (!mesh.Valid) return false;
         var matrix = Transform(pose);
         bool body = Box(mesh.Bounds, matrix, out var center, out var extent) &&
-            (tree.Frustum.Contains(center) || tree.Frustum.Project(new Bounds(center, 2 * extent), out _));
+            (tree.Frustum.Contains(center) || tree.Frustum.Visible(in center, in extent));
         bool light = top.Mesh != null && Visible(top.Layer) && (VirtualTileRuntime.Pool == null || lastStyle == TileFlashStyle.AlwaysOn ||
             lastStyle != TileFlashStyle.AlwaysBlack && Lit(id)) && !LightPacked(id);
         Matrix4x4 glow = default;
@@ -213,7 +213,7 @@ internal sealed partial class VirtualFloorRenderer
         {
             glow = matrix * top.Local;
             light = Box(top.Mesh.Bounds, glow, out glowCenter, out glowExtent) &&
-                (tree.Frustum.Contains(glowCenter) || tree.Frustum.Project(new Bounds(glowCenter, 2 * glowExtent), out _));
+                (tree.Frustum.Contains(glowCenter) || tree.Frustum.Visible(in glowCenter, in glowExtent));
         }
         var color = LightColor(pose.Opacity, pose.Glow);
         if (top.Mesh != null)

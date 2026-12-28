@@ -99,8 +99,9 @@ internal sealed class FloorObject
     private int frame = -1;
     private bool painted, tinted;
     private int layer = -1, sorting, order;
-    private Vector2 world, scale, shift, local;
-    private float angle = float.NaN;
+    private Vector2 world, scale, shift, local, placedEye;
+    private float angle = float.NaN, placedZoom, placedCamAngle;
+    private int placedVersion = -1;
 
     internal FloorObject(int id, FloorObjectKit kit, Transform parent, float sink)
     {
@@ -325,7 +326,7 @@ internal sealed class FloorObject
         return visible;
     }
 
-    internal void Place(in DecoState s, in DecoBatch.Pose pose)
+    internal void Place(in DecoState s, in DecoBatch.Pose pose, int version)
     {
         Animate();
         if (!painted) Paint();
@@ -340,6 +341,14 @@ internal sealed class FloorObject
         if (layer != s.Layer) owner.layer = layer = s.Layer;
         if (sorting != s.SortingLayer) Renderer.sortingLayerID = sorting = s.SortingLayer;
         if (order != s.Order) Renderer.sortingOrder = order = s.Order;
+        if (placedVersion == version && s.Placement is not (DecPlacementType.Camera or DecPlacementType.CameraAspect) &&
+            (s.Parallax.x == 0 && s.Parallax.y == 0 || placedEye.Equals(pose.Eye)) &&
+            (!s.LockScale || placedZoom == pose.Zoom) && (!s.LockRotation || placedCamAngle == pose.Angle))
+            return;
+        placedVersion = version;
+        placedEye = pose.Eye;
+        placedZoom = pose.Zoom;
+        placedCamAngle = pose.Angle;
         DecoBatch.Place(s, pose, out var nextWorld, out var nextScale, out float nextAngle, out var nextShift);
         if (angle == nextAngle && world.Equals(nextWorld) && scale.Equals(nextScale) && shift.Equals(nextShift) && local.Equals(s.World)) return;
         (world, scale, angle, shift, local) = (nextWorld, nextScale, nextAngle, nextShift, s.World);

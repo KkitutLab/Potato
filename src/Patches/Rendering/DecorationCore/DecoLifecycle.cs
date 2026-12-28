@@ -231,7 +231,7 @@ internal sealed partial class DecoStore
             if (!ReferenceEquals(image.sprite, store.initial[id].Sprite))
             {
                 ref var setup = ref store.initial[id];
-                Setup(ref setup, image, VirtualTileRuntime.Store.Count);
+                store.Setup(ref setup, image, VirtualTileRuntime.Store.Count);
                 if (!DecoBatch.Supports(in setup)) { Fallback(id); continue; }
             }
             store.Restore(id);
@@ -269,7 +269,8 @@ internal sealed partial class DecoStore
         return store;
     }
 
-    private static bool Include(LevelEvent e) => e.active && (e.eventType != LevelEventType.AddDecoration ||
+    private static bool Include(LevelEvent e) => e.active && (!ADOBase.levelIsMikoSkip ||
+        e.eventType != LevelEventType.AddDecoration ||
         !ADOBase.IsNotAMikoSkipMandatorySprite(DecorationImageField.Get<string>(e)));
 
     private static bool Build(scnGame __instance, bool reloadDecorations)

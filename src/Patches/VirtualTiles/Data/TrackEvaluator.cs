@@ -59,14 +59,15 @@ internal sealed partial class VirtualFloorStore
         internal Ease Ease;
         internal float Duration;
         internal int Writes, Lo, Hi;
+        internal Node Owner;
         internal readonly RefList<Activation> Log = new() { Capacity = 1 };
     }
 
     private sealed class Node
     {
-        internal int Center;
+        internal int Center, MaxSerial, SubtreeMaxSerial;
         internal Range[] Low, High;
-        internal Node Left, Right;
+        internal Node Left, Right, Parent;
     }
 
     private struct Cursor
@@ -91,6 +92,7 @@ internal sealed partial class VirtualFloorStore
     private readonly List<VirtualRangeDescriptor> descriptors = new();
     private readonly Dictionary<long, Range> ranges = new();
     private Node root;
+    private readonly List<Node> treeNodes = new();
     private Cursor[] heap;
     private int heapCount, serial;
     // Direct-mapped pages bound memory independently of chart length and range width.
@@ -166,7 +168,7 @@ internal sealed partial class VirtualFloorStore
         paints.Clear(); animations.Clear(); frames.Clear();
         paints.Add(basePaint); animations.Add(baseAnimation);
         descriptors.Clear(); ranges.Clear(); randomIn.Clear(); randomOut.Clear(); streams.Clear();
-        root = null; heap = null; ClearJournal();
+        root = null; treeNodes.Clear(); heap = null; ClearJournal();
         scrubTime = double.NegativeInfinity;
         paused = false; framePitch = 0;
         Revision++;
@@ -308,12 +310,13 @@ internal sealed partial class VirtualFloorStore
         if (journal.Capacity < activations) journal.Capacity = activations;
         var sorted = new List<Range>(ranges.Values);
         sorted.Sort((a, b) => a.Descriptor.Lo.CompareTo(b.Descriptor.Lo));
-        root = BuildNode(sorted);
+        treeNodes.Clear();
+        root = BuildNode(sorted, null, treeNodes);
         IndexPoseChanges();
         BuildStreams();
     }
 
-    private static Node BuildNode(List<Range> items)
+    private static Node BuildNode(List<Range> items, Node parent, List<Node> nodes)
     {
         if (items.Count == 0) return null;
         int center = items[items.Count / 2].Descriptor.Lo;
@@ -326,7 +329,12 @@ internal sealed partial class VirtualFloorStore
         }
         var low = middle.ToArray();
         middle.Sort((a, b) => b.Descriptor.Hi.CompareTo(a.Descriptor.Hi));
-        return new Node { Center = center, Low = low, High = middle.ToArray(), Left = BuildNode(left), Right = BuildNode(right) };
+        var node = new Node { Center = center, Low = low, High = middle.ToArray(), Parent = parent };
+        for (int i = 0; i < low.Length; i++) low[i].Owner = node;
+        nodes.Add(node);
+        node.Left = BuildNode(left, node, nodes);
+        node.Right = BuildNode(right, node, nodes);
+        return node;
     }
 
     private void Activate(in VirtualEvent item, double time, VirtualPhase phase)
@@ -347,6 +355,11 @@ internal sealed partial class VirtualFloorStore
         double song = scrub || phase == VirtualPhase.Timed ? item.StartTime : time;
         range.Log.Add(new Activation { Serial = checked(++serial), Song = song,
             Clock = clock, Unity = unityTime, Volume = volume, Scrub = scrub, Complete = complete });
+        if (range.Owner is { } owner)
+        {
+            owner.MaxSerial = serial;
+            for (var p = owner; p != null; p = p.Parent) p.SubtreeMaxSerial = serial;
+        }
         newestSong = Math.Max(newestSong, song);
         int writes = Touches(range);
         for (int bits = writes & ~written; bits != 0; bits &= bits - 1) firsts[firstCount++] = (serial, bits & -bits);
@@ -363,30 +376,40 @@ internal sealed partial class VirtualFloorStore
         if (serial == 0) return 0;
         for (var n = root; n != null; n = id < n.Center ? n.Left : n.Right)
         {
-            foreach (var r in id < n.Center ? n.Low : n.High)
+            if (n.SubtreeMaxSerial == 0 || !backward && n.SubtreeMaxSerial <= consumed) break;
+            if (n.MaxSerial == 0 || !backward && n.MaxSerial <= consumed) continue;
+            bool goLeft = id < n.Center;
+            var list = goLeft ? n.Low : n.High;
+            for (int ri = 0; ri < list.Length; ri++)
             {
+                var r = list[ri];
                 ref readonly var d = ref r.Descriptor;
-                if (id < d.Lo || id > d.Hi) break;
-                if (r.Log.Count == 0 || d.Stride != 1 && (id - d.Lo) % d.Stride != 0 && d.Type != E.RecolorTrack) continue;
+                if (goLeft ? id < d.Lo : id > d.Hi) break;
+                int logCount = r.Log.Count;
+                if (logCount == 0 || d.Stride != 1 && (id - d.Lo) % d.Stride != 0 && d.Type != E.RecolorTrack) continue;
+                var logRaw = r.Log.Raw;
                 int index = 0;
                 if (consumed != 0 || backward)
                 {
-                    int end = r.Log.Count;
-                    if (!backward && r.Log[end - 1].Serial <= consumed) continue;
+                    if (!backward && logRaw[logCount - 1].Serial <= consumed) continue;
+                    int end = logCount;
                     while (index < end)
                     {
                         int mid = (index + end) >> 1;
-                        if (r.Log[mid].Serial <= consumed) index = mid + 1;
+                        if (logRaw[mid].Serial <= consumed) index = mid + 1;
                         else end = mid;
                     }
                     if (backward && --index < 0) continue;
                 }
                 writes |= Touches(r);
+                int ser = logRaw[index].Serial;
                 int k = heapCount++;
-                while (k > 0 && After(heap[(k - 1) / 2].Current.Serial, r.Log[index].Serial))
+                while (k > 0)
                 {
-                    heap[k] = heap[(k - 1) / 2];
-                    k = (k - 1) / 2;
+                    int parent = (k - 1) >> 1;
+                    if (!After(heap[parent].Current.Serial, ser)) break;
+                    heap[k] = heap[parent];
+                    k = parent;
                 }
                 heap[k] = new Cursor { Range = r, Index = index };
             }
@@ -394,6 +417,7 @@ internal sealed partial class VirtualFloorStore
         return writes;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool After(int a, int b) => backward ? a < b : a > b;
 
     private Cursor Pop()
@@ -401,12 +425,20 @@ internal sealed partial class VirtualFloorStore
         Cursor result = heap[0], tail = result;
         tail.Index += backward ? -1 : 1;
         if ((uint)tail.Index >= (uint)tail.Range.Log.Count) tail = heap[--heapCount];
+        if (heapCount == 0) return result;
+        int tailSer = tail.Current.Serial;
         int k = 0;
-        while (k * 2 + 1 < heapCount)
+        while (true)
         {
-            int child = k * 2 + 1;
-            if (child + 1 < heapCount && After(heap[child].Current.Serial, heap[child + 1].Current.Serial)) child++;
-            if (!After(tail.Current.Serial, heap[child].Current.Serial)) break;
+            int child = (k << 1) + 1;
+            if (child >= heapCount) break;
+            int childSer = heap[child].Current.Serial;
+            if (child + 1 < heapCount)
+            {
+                int rightSer = heap[child + 1].Current.Serial;
+                if (After(childSer, rightSer)) { child++; childSer = rightSer; }
+            }
+            if (!After(tailSer, childSer)) break;
             heap[k] = heap[child];
             k = child;
         }
@@ -726,6 +758,7 @@ internal sealed partial class VirtualFloorStore
         serial = firstCount = written = 0;
         newestSong = double.NegativeInfinity;
         journal.Clear();
+        for (int i = 0; i < treeNodes.Count; i++) treeNodes[i].MaxSerial = treeNodes[i].SubtreeMaxSerial = 0;
         ClearRunning();
     }
 
@@ -1286,7 +1319,7 @@ internal sealed partial class VirtualFloorStore
     {
         var a = StyleAt(id);
         var anim = parity < 0 && applied ? animations[a.Animation] : default;
-        var times = applied && parity < 0 ? Times(id, in anim) : default;
+        var times = applied && parity < 0 && (anim.In != Arrival.None || anim.Out != Departure.None) ? Times(id, in anim) : default;
         bool arrive = anim.In != Arrival.None && times.Appear <= song && Reached(id, times.Appear);
         bool depart = anim.Out != Departure.None && times.Disappear <= song && Reached(id, times.Disappear);
         bool cache = primary && serial != 0 && !capped && anim.In != Arrival.Extend && anim.Out != Departure.Retract &&
@@ -1401,17 +1434,22 @@ internal sealed partial class VirtualFloorStore
         bool ccw = (bits & Ccw) != 0;
         float arc = swirl ? (float)M((float)entryAngle[id], (float)exitAngle[id], ccw ? -1 : 1) : 0;
         float alpha = s.Alpha.At(clock);
-        // An object initializer would fill a copy first and clear that copy on every call.
-        pose = default;
-        pose.Position.x = Combined(s.X, s.VectorX, clock); pose.Position.y = Combined(s.Y, s.VectorY, clock);
+        // Assign every field directly to avoid a 212-byte memset on every Compose call.
+        pose.Position.x = Combined(s.X, s.VectorX, clock); pose.Position.y = Combined(s.Y, s.VectorY, clock); pose.Position.z = 0;
+        pose.Euler.x = 0; pose.Euler.y = 0; pose.Euler.z = s.Rotation.At(clock);
         pose.Scale.x = Combined(s.SX, s.VectorSX, clock); pose.Scale.y = Combined(s.SY, s.VectorSY, clock); pose.Scale.z = 1;
-        pose.Euler.z = s.Rotation.At(clock); pose.Order = s.Order; pose.Opacity = alpha;
-        pose.Extend = s.Extend; pose.Glow = s.Glow.At(clock); pose.Color = color; pose.Shadow = s.Paint.Shadow; pose.IconColor = Color.white;
-        pose.TopGlow = color; pose.BottomGlow = color; pose.TextureId = Skin(s.Paint); pose.TextureScale = s.Paint.TextureScale;
-        pose.Style = s.Paint.Style; pose.Outline = s.Paint.Outline; pose.Body = pose.Top = pose.Bottom = true;
-        pose.Icon = icon; pose.IconScale = (bits & HideIcon) != 0 ? 0 : 1; pose.CustomIcon = (bits & Custom) != 0;
-        pose.FlipIcon = swirl && ccw; pose.RedSwirl = swirl && (arc > 1e-6f || (bits & Mid) != 0) && arc < 3.1415918f;
-        pose.GraySpeed = id <= currentId; pose.IconId = pose.SpriteId = pose.OutlineId = -1; pose.DontChangeSprite = true;
+        pose.Opacity = alpha; pose.Glow = s.Glow.At(clock); pose.Extend = s.Extend;
+        pose.TextureScale = s.Paint.TextureScale; pose.IconAngle = 0; pose.IconScale = (bits & HideIcon) != 0 ? 0 : 1;
+        pose.Flash = 0; pose.FlashColor = 0;
+        pose.Color = color; pose.Shadow = s.Paint.Shadow; pose.IconColor = Color.white; pose.TopGlow = color; pose.BottomGlow = color;
+        pose.UV2Offset = default;
+        pose.Style = s.Paint.Style; pose.Icon = icon;
+        pose.TextureId = Skin(s.Paint); pose.SpriteId = pose.IconId = pose.OutlineId = -1;
+        pose.Order = s.Order; pose.SortingLayerId = 0; pose.Layer = 0;
+        pose.Body = pose.Top = pose.Bottom = true; pose.Outline = s.Paint.Outline;
+        pose.FlipIcon = swirl && ccw; pose.CustomIcon = (bits & Custom) != 0;
+        pose.RedSwirl = swirl && (arc > 1e-6f || (bits & Mid) != 0) && arc < 3.1415918f;
+        pose.GraySpeed = id <= currentId; pose.DontChangeSprite = true; pose.DisableGlow = false;
     }
 
     private bool Reached(int id, float time) => !capped || time < frontier || time == frontier && id < frontierId;

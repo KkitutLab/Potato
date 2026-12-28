@@ -103,7 +103,7 @@ public static class Main
         }
         try { RenderRestoreHook?.Invoke(); }
         catch (Exception ex) { Error($"Render restore failed: {ex}"); }
-        finally { Context.Registry.UnpatchAll(); }
+        finally { GcPace.End(); Context.Registry.UnpatchAll(); }
     }
 
     private static void ModToggled(ModEntry entry, bool result) => checkOwners = true;
@@ -120,6 +120,7 @@ public static class Main
             LevelLifecycle.RefreshOwners();
         }
         JitPrewarm.Tick(controller());
+        GcPace.Tick(controller());
         if (!Settings.EnableTelemetry) { TelemetryOverlay.Clear(); return; }
         PotatoStats.Sample(Time.unscaledDeltaTime);
         if (Settings.EnableTelemetryOverlay)

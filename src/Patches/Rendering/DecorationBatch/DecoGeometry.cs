@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using UnityEngine;
 using static Potato.Scalar;
@@ -289,6 +290,7 @@ internal static partial class DecoBatch
             return q;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private void World(in Pose p, out float x, out float y)
         {
             x = (float)((float)((float)(p.Eye.x - positionX) * parallaxX) + positionX);
@@ -296,6 +298,7 @@ internal static partial class DecoBatch
         }
 
         // The pivot in world space. False where infinity times a zero matrix element is NaN in the full product.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private bool Place(in Pose p, float worldX, float worldY, out float x, out float y, out float w)
         {
             worldX = (float)(worldX + offsetX);
@@ -322,6 +325,7 @@ internal static partial class DecoBatch
             return true;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private void Expand(float x, float y, float w, out Quad q)
         {
             q.A.x = (float)(ax + x); q.A.y = (float)(ay + y); q.A.z = (float)(az + w);
@@ -364,6 +368,7 @@ internal static partial class DecoBatch
 
     internal enum Hit : byte { Outside, Same, Moved, Deferred, Written }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static Hit Store(ref Quad a, in Quad b)
     {
         if (a.A.x == b.A.x && a.A.y == b.A.y && a.A.z == b.A.z && a.B.x == b.B.x && a.B.y == b.B.y && a.B.z == b.B.z &&

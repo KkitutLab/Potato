@@ -629,8 +629,9 @@ internal sealed class VirtualDecorationScheduler
         var pos = d.pivotPosVec;
         var pivot = d.pivotOffsetVec;
         var scale = d.scaleVec;
+        var offset = d.parallaxOffset;
         float angle = d.rotAngle;
-        bool reposition = false, resize = false, rotate = false;
+        bool reposition = false, resize = false, rotate = false, shiftX = false, shiftY = false;
         uint bits = (uint)mask;
         while (bits != 0)
         {
@@ -641,8 +642,8 @@ internal sealed class VirtualDecorationScheduler
             {
                 case Property.X: pos.x = value.x; reposition = true; break;
                 case Property.Y: pos.y = value.x; reposition = true; break;
-                case Property.OffsetX: d.SetParallaxOffsetX(value.x); break;
-                case Property.OffsetY: d.SetParallaxOffsetY(value.x); break;
+                case Property.OffsetX: offset.x = value.x; shiftX = true; break;
+                case Property.OffsetY: offset.y = value.x; shiftY = true; break;
                 case Property.PivotX: pivot.x = value.x; reposition = true; break;
                 case Property.PivotY: pivot.y = value.x; reposition = true; break;
                 case Property.Rotation: angle = value.x; rotate = true; break;
@@ -653,7 +654,22 @@ internal sealed class VirtualDecorationScheduler
                 case Property.Parallax: d.parallax.multiplier = value; DecorationRuntimeFastPathModule.Wake(d); break;
             }
         }
-        if (!reposition && !resize && !rotate || DecorationRuntimeFastPathModule.Defer(d, pos, pivot, scale, angle)) return;
+        bool shift = shiftX || shiftY;
+        if (!reposition && !resize && !rotate && !shift ||
+            DecorationRuntimeFastPathModule.Defer(d, pos, pivot, scale, angle, offset, reposition, shift)) return;
+        if (shift)
+        {
+            if (shiftX && shiftY && DecorationRuntimeFastPathModule.OffsetSafe)
+            {
+                d.parallaxOffset.x = offset.x;
+                d.SetParallaxOffsetY(offset.y);
+            }
+            else
+            {
+                if (shiftX) d.SetParallaxOffsetX(offset.x);
+                if (shiftY) d.SetParallaxOffsetY(offset.y);
+            }
+        }
         if (rotate) d.SetRotation(angle);
         if (reposition) d.SetPosition(pos, pivot);
         if (resize) d.SetScale(scale);

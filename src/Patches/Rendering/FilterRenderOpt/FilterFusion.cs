@@ -303,7 +303,7 @@ internal static class FilterFusion
         Vector4[] first, Vector4[] list)
     {
         material.SetVectorArray(headId, first);
-        material.SetVectorArray(stepsId, list);
+        if (count != 0) material.SetVectorArray(stepsId, list);
         material.SetFloat(countId, count);
         Graphics.Blit(source, output, material);
     }
@@ -364,6 +364,13 @@ internal static class FilterFusion
             return FilterPlan.Kind.Neutral;
         if (!Ready) return FilterPlan.Kind.Plain;
         return Local(slot) ? FilterPlan.Kind.Local : Starts(slot, source) ? FilterPlan.Kind.Head : FilterPlan.Kind.Plain;
+    }
+
+    // Reading the filters of a camera takes milliseconds. The level start does it, so the first filter of the song does not.
+    internal static bool Prepare(GameObject host)
+    {
+        types.Clear();
+        return Refresh(host);
     }
 
     private static bool Refresh(GameObject host)
@@ -430,11 +437,11 @@ internal static class FilterFusion
         if (!rig || !rig.camobj) return -1;
         var host = effect.gameObject;
         if (host != rig.camobj.gameObject) return -1;
-        if (!ReferenceEquals(host, owner) || host.GetComponentCount() != components)
+        if (!ReferenceEquals(host, owner))
         {
-            types.Clear();
-            if (!Refresh(host)) return -1;
+            if (!Prepare(host)) return -1;
         }
+        else if (host.GetComponentCount() != components && !Refresh(host)) return -1;
         int index = -1;
         for (int i = 0; i < slotCount; i++)
         {
@@ -480,7 +487,7 @@ internal static class FilterFusion
     // One can stand in for the other, whatever reads it.
     private static bool Alike(RenderTexture a, RenderTexture b) => b && b.antiAliasing == 1 && SameSize(a, b) &&
         a.graphicsFormat == b.graphicsFormat && a.filterMode == b.filterMode && a.wrapModeU == b.wrapModeU &&
-        a.wrapModeV == b.wrapModeV && Anisotropy(a) == Anisotropy(b) && a.mipMapBias == b.mipMapBias;
+        a.wrapModeV == b.wrapModeV && (a.anisoLevel == b.anisoLevel || Anisotropy(a) == Anisotropy(b)) && a.mipMapBias == b.mipMapBias;
 
     // Level 1 only means more than 0 when the quality settings raise it.
     private static int Anisotropy(Texture image) =>

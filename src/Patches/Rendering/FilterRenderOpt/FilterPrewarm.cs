@@ -50,6 +50,7 @@ internal static class FilterPrewarm
             if (VirtualTileRuntime.Active) VirtualTileRuntime.Events?.CollectFilters(filters);
             else Collect(filters);
             if (filters.Count == 0) return;
+            if (scrCamera.instance is { camobj: { } camera }) FilterFusion.Prepare(camera.gameObject);
             int count = Warm(filters);
             if (count != 0) Main.Log($"Filter prewarm: {count} programs for {filters.Count} filters, {clock.ElapsedMilliseconds} ms");
         }
