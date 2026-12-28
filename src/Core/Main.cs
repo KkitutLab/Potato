@@ -214,6 +214,7 @@ public static class Main
                 s.RenderCulling = s.ReuseTextMeasurements = s.CacheFilterResets = s.FastMoveTagLookup = on;
         GUI.enabled = enabled && s.FilterPropertyIds;
         s.RestIdleFilters = GUILayout.Toggle(s.RestIdleFilters, "    Skip filters that change nothing — Less work for the graphics card while a chart keeps a filter on at zero.");
+        s.PrewarmFilters = GUILayout.Toggle(s.PrewarmFilters, "    Prepare filters before the level starts — No stall when a filter first appears. The first start of a level may take longer.");
         s.FastMotionBlur = GUILayout.Toggle(s.FastMotionBlur, "    Faster motion blur — Same picture, about half the work for a slow graphics card. Direct3D 11 only.");
         GUI.enabled = enabled;
 

@@ -361,6 +361,8 @@ internal sealed class VirtualEventHost : IVirtualSink, IDisposable
         Run(fx, phase);
     }
 
+    internal void CollectFilters(HashSet<MonoBehaviour> found) => filters?.Collect(Filters, found);
+
     internal void Advance(double song)
     {
         now = song;
