@@ -191,17 +191,17 @@ internal sealed partial class VirtualFixture
             for (int kind = 0; kind < 2; kind++)
             {
                 string path = Path.Combine(dir, $"deep{kind}.png");
-                File.WriteAllBytes(path, Convert.FromBase64String(TexturePrefetch.Image.DeepSamples[kind]));
+                File.WriteAllBytes(path, Miniature.Png(16, 6, kind == 1, new byte[0]));
                 batch.Enqueue(path);
                 batch.Run();
                 using var image = batch.Take(path);
-                var bytes = new byte[9 * 9 * 4];
+                var bytes = new byte[Miniature.Width * Miniature.Height * 4];
                 Check(image != null && image.Size == bytes.Length, "16-bit PNG");
                 Marshal.Copy(image.Pixels, bytes, 0, bytes.Length);
                 for (int i = 0; i < bytes.Length; i++)
                 {
-                    int x = i / 4 % 9, y = 8 - i / 36, c = i % 4;
-                    Check(bytes[i] == (byte)((x * 5231 + y * 9973 + c * 17041 + x * y * 257) >> 8), $"16-bit PNG {kind} at {x},{y},{c}");
+                    int x = i / 4 % Miniature.Width, y = Miniature.Height - 1 - i / 4 / Miniature.Width, c = i % 4;
+                    Check(bytes[i] == Miniature.Value(x, y, c) >> 8, $"16-bit PNG {kind} at {x},{y},{c}");
                 }
             }
         }

@@ -17,12 +17,13 @@ internal static class FilterChain
 {
     private static readonly int invViewProj = Shader.PropertyToID("_InvViewProj"), prevViewProj = Shader.PropertyToID("_PrevViewProj"),
         toPrev = Shader.PropertyToID("_ToPrevViewProjCombined"), maxVelocityId = Shader.PropertyToID("_MaxVelocity"),
-        maxRadius = Shader.PropertyToID("_MaxRadiusOrKInPaper"), minVelocityId = Shader.PropertyToID("_MinVelocity"),
-        velocityScaleId = Shader.PropertyToID("_VelocityScale"), jitterId = Shader.PropertyToID("_Jitter"),
-        noise = Shader.PropertyToID("_NoiseTex"), velocity = Shader.PropertyToID("_VelTex"),
-        neighbours = Shader.PropertyToID("_NeighbourMaxTex"), tiles = Shader.PropertyToID("_TileTexDebug"),
-        softZ = Shader.PropertyToID("_SoftZDistance"),
+        minVelocityId = Shader.PropertyToID("_MinVelocity"), velocityScaleId = Shader.PropertyToID("_VelocityScale"),
+        tiles = Shader.PropertyToID("_TileTexDebug"),
         medium = Shader.PropertyToID("_MediumBloom"), large = Shader.PropertyToID("_LargeBloom"), param1 = Shader.PropertyToID("_Param1");
+    // MotionPasses uses the same names.
+    internal static readonly int MaxRadius = Shader.PropertyToID("_MaxRadiusOrKInPaper"), Jitter = Shader.PropertyToID("_Jitter"),
+        Noise = Shader.PropertyToID("_NoiseTex"), Velocity = Shader.PropertyToID("_VelTex"),
+        Neighbours = Shader.PropertyToID("_NeighbourMaxTex"), SoftZ = Shader.PropertyToID("_SoftZDistance");
 
     private static readonly AccessTools.FieldRef<CameraMotionBlur, Material> motionMaterial =
         AccessTools.FieldRefAccess<CameraMotionBlur, Material>("motionBlurMaterial");
@@ -67,17 +68,12 @@ internal static class FilterChain
     internal static void Apply(Harmony harmony)
     {
         // FilterRenderOptModule already rewrites the other two and adds their guard itself.
-        static HarmonyMethod Hook(string name) => new(typeof(FilterChain), name);
-        harmony.Patch(FilterGpuPassModule.Render(typeof(CameraMotionBlur)), transpiler: Hook(nameof(PooledGuard)));
-        harmony.Patch(FilterGpuPassModule.Render(typeof(VideoBloom)), transpiler: Hook(nameof(Guard)));
+        foreach (var type in new[] { typeof(CameraMotionBlur), typeof(VideoBloom) })
+            harmony.Patch(FilterGpuPassModule.Render(type), transpiler: new HarmonyMethod(typeof(FilterChain), nameof(Guard)));
     }
 
-    // One transpiler for both changes, so their order is fixed.
-    private static IEnumerable<CodeInstruction> PooledGuard(IEnumerable<CodeInstruction> instructions, MethodBase original, ILGenerator generator) =>
-        Guard(FilterRtPool.Motion(instructions), original, generator);
-
-    // Asks inside the body, not in a prefix, so every other hook still sees each call. FilterFusion's prefix has already
-    // replaced the source image by then.
+    // Asks inside the body, not in a prefix, so every other hook still sees each call. FilterFusion may replace both images:
+    // for the two filters here that FilterRenderOptModule rewrites, its prefix has already done so by then.
     internal static IEnumerable<CodeInstruction> Guard(IEnumerable<CodeInstruction> instructions, MethodBase original, ILGenerator generator)
     {
         var code = new List<CodeInstruction>(instructions);
@@ -86,7 +82,7 @@ internal static class FilterChain
         code[0].labels.Add(stock);
         code.InsertRange(0, new[]
         {
-            new CodeInstruction(OpCodes.Ldarg_0), original.DeclaringType == typeof(VideoBloom) ? new(OpCodes.Ldarga_S, (byte)1) : new(OpCodes.Ldarg_1), new(OpCodes.Ldarg_2),
+            new CodeInstruction(OpCodes.Ldarg_0), new(OpCodes.Ldarga_S, (byte)1), new(OpCodes.Ldarga_S, (byte)2),
             CodeInstruction.Call(typeof(FilterChain), ask),
             new(OpCodes.Brtrue, stock), new(OpCodes.Ret)
         });
@@ -97,7 +93,7 @@ internal static class FilterChain
     internal static void Prepare()
     {
         End();
-        static bool Own(Type type) => RenderGuard.Exclusive(FilterGpuPassModule.Render(type));
+        static bool Own(Type type) => RenderGuard.Private(FilterGpuPassModule.Render(type));
         bool on = FilterRenderOptModule.Installed;
         motion = on && Own(typeof(CameraMotionBlur));
         bloom = on && Own(typeof(VideoBloom)) && RenderGuard.Exclusive(AccessTools.DeclaredMethod(typeof(VideoBloom), "BloomBlit"));
@@ -105,7 +101,6 @@ internal static class FilterChain
         aberration = on && Own(typeof(CameraFilterPackLegacy_Color_Chromatic_Aberration));
         pair = GraphicsFormatUtility.GetGraphicsFormat(SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.RGHalf)
             ? RenderTextureFormat.RGHalf : RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Default);
-        hdr = GraphicsFormatUtility.GetGraphicsFormat(RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Default);
         waterShader = Shader.Find("CameraFilterPackLegacy/Light_Water2");
         aberrationShader = Shader.Find("CameraFilterPackLegacy/Color_Chromatic_Aberration");
         main = scrCamera.instance ? scrCamera.instance.camobj : null;
@@ -143,46 +138,88 @@ internal static class FilterChain
         shallow = null;
     }
 
-    private static bool Motion(CameraMotionBlur fx, RenderTexture source, RenderTexture output)
+    private static bool Reconstructs(CameraMotionBlur fx)
     {
-        if (!EngineLoop.Active || !motion || !source || !motionCamera(fx)) return true;
+        if (!EngineLoop.Active || !motion || !motionCamera(fx) ||
+            fx.filterType != CameraMotionBlur.MotionBlurFilter.Reconstruction || fx.preview || fx.showVelocity ||
+            fx.excludeLayers.value != 0) return false;
         var material = motionMaterial(fx);
-        if (fx.filterType != CameraMotionBlur.MotionBlurFilter.Reconstruction || fx.preview || fx.showVelocity ||
-            fx.excludeLayers.value != 0 || !material || !ReferenceEquals(material.shader, fx.shader)) return true;
+        return material && ReferenceEquals(material.shader, fx.shader);
+    }
 
-        int down = fx.velocityDownsample, width = Divide(source.width, down), height = Divide(source.height, down);
-        fx.maxVelocity = Mathf.Min(Mathf.Max(2f, fx.maxVelocity), 10f);
-        int columns = Divide(width, (int)fx.maxVelocity), rows = Divide(height, (int)fx.maxVelocity);
-        float radius = width / columns;
-        RenderTexture speed = Rent(width, height, pair), tile = Rent(columns, rows, pair), near = Rent(columns, rows, pair);
-        if (fx.noiseTexture && fx.noiseTexture.filterMode != FilterMode.Point) fx.noiseTexture.filterMode = FilterMode.Point;
+    // Without a length, the blur of every pixel is the pixel itself.
+    internal static bool Still(CameraMotionBlur fx) => fx.velocityScale == 0f && Reconstructs(fx);
+
+    // What a blur does besides drawing: it keeps this frame's view for the next one.
+    internal static void Remember(CameraMotionBlur fx, RenderTexture source)
+    {
         if (source.wrapMode != TextureWrapMode.Clamp) source.wrapMode = TextureWrapMode.Clamp;
+        if (source.filterMode != FilterMode.Bilinear) source.filterMode = FilterMode.Bilinear;
+        Follow(fx);
+        Keep(fx);
+    }
 
+    private static void Follow(CameraMotionBlur fx)
+    {
         project(fx);
         bool active = fx.gameObject.activeInHierarchy;
         if (active && !wasActive(fx)) remember(fx);
         wasActive(fx) = active;
+    }
+
+    private static void Keep(CameraMotionBlur fx)
+    {
+        if (Time.frameCount == lastFrame(fx)) return;
+        lastFrame(fx) = Time.frameCount;
+        remember(fx);
+    }
+
+    private static bool Motion(CameraMotionBlur fx, ref RenderTexture source, ref RenderTexture output)
+    {
+        if (!FilterFusion.Render(fx, ref source, ref output)) return false;
+        if (!source || !Reconstructs(fx)) return true;
+        var material = motionMaterial(fx);
+
+        int down = fx.velocityDownsample, width = Divide(source.width, down), height = Divide(source.height, down);
+        fx.maxVelocity = Mathf.Min(Mathf.Max(2f, fx.maxVelocity), 10f);
+        int columns = Divide(width, (int)fx.maxVelocity), rows = Divide(height, (int)fx.maxVelocity);
+        float radius = width / columns, softness = Mathf.Max(0.00025f, fx.softZDistance);
+        var depth = MotionPasses.Depth(fx, motionCamera(fx), source);
+        var speed = depth ? MotionPasses.Prepare(width, height, columns, rows, pair) : null;
+        bool own = speed;
+        if (!own) speed = Rent(width, height, pair);
+        if (fx.noiseTexture && fx.noiseTexture.filterMode != FilterMode.Point) fx.noiseTexture.filterMode = FilterMode.Point;
+        if (source.wrapMode != TextureWrapMode.Clamp) source.wrapMode = TextureWrapMode.Clamp;
+
+        Follow(fx);
         var inverse = Matrix4x4.Inverse(current(fx));
         ref var before = ref previous(fx);
+        var view = before * inverse;
+        material.SetMatrix(toPrev, view);
+        material.SetFloat(maxVelocityId, radius);
+        material.SetFloat(MaxRadius, radius);
+        material.SetFloat(velocityScaleId, fx.velocityScale);
+        if (own)
+        {
+            Graphics.Blit(source, speed, material, 0);
+            Keep(fx);
+            if (source.filterMode != FilterMode.Bilinear) source.filterMode = FilterMode.Bilinear;
+            MotionPasses.Draw(source, output, depth, material, fx.noiseTexture, fx.jitter, softness,
+                MotionPasses.Still(view, width, height, fx.velocityScale));
+            return false;
+        }
+        RenderTexture tile = Rent(columns, rows, pair), near = Rent(columns, rows, pair);
         material.SetMatrix(invViewProj, inverse);
         material.SetMatrix(prevViewProj, before);
-        material.SetMatrix(toPrev, before * inverse);
-        material.SetFloat(maxVelocityId, radius);
-        material.SetFloat(maxRadius, radius);
         material.SetFloat(minVelocityId, fx.minVelocity);
-        material.SetFloat(velocityScaleId, fx.velocityScale);
-        material.SetFloat(jitterId, fx.jitter);
-        material.SetFloat(softZ, Mathf.Max(0.00025f, fx.softZDistance));
-        material.SetTexture(noise, fx.noiseTexture);
-        material.SetTexture(velocity, speed);
-        material.SetTexture(neighbours, near);
+        material.SetFloat(Jitter, fx.jitter);
+        material.SetFloat(SoftZ, softness);
+        material.SetTexture(Noise, fx.noiseTexture);
+        material.SetTexture(Velocity, speed);
+        material.SetTexture(Neighbours, near);
         material.SetTexture(tiles, tile);
         Graphics.Blit(source, speed, material, 0);
-        if (Time.frameCount != lastFrame(fx))
-        {
-            lastFrame(fx) = Time.frameCount;
-            remember(fx);
-        }
+        Keep(fx);
         if (source.filterMode != FilterMode.Bilinear) source.filterMode = FilterMode.Bilinear;
         Graphics.Blit(speed, tile, material, 2);
         Graphics.Blit(tile, near, material, 3);
@@ -204,9 +241,9 @@ internal static class FilterChain
     }
 
     // Joins the last pass with the next filters where it can.
-    private static bool Bloom(VideoBloom fx, ref RenderTexture source, RenderTexture output)
+    private static bool Bloom(VideoBloom fx, ref RenderTexture source, ref RenderTexture output)
     {
-        if (!FilterFusion.Render(fx, ref source, output)) return false;
+        if (!FilterFusion.Render(fx, ref source, ref output)) return false;
         if (!Glows(fx, source)) return true;
         Glow(fx, source, out var blurred, out var other);
         var material = bloomMaterial(fx);
@@ -242,7 +279,6 @@ internal static class FilterChain
         int width = (int)(scale * source.width), height = (int)(scale * source.height);
         float small = fx.KernelSize * fx.MediumKernelScale * scale, wide = fx.KernelSize * fx.LargeKernelScale * scale;
 
-        static RenderTexture Get(int w, int h) => Rent(w, h, hdr, FilterMode.Bilinear);
         var shrunk = Get(2 * width, 2 * height);
         Graphics.Blit(source, shrunk);
         var image = Get(width, height);
@@ -252,17 +288,38 @@ internal static class FilterChain
         Graphics.Blit(shrunk, image, material, 2);
         RenderTexture.ReleaseTemporary(shrunk);
 
+        Blur(fx, image, blurred, other, small, wide >= small ? wide : small);
+    }
+
+    private static RenderTexture Get(int width, int height)
+    {
+        if (hdr == GraphicsFormat.None) hdr = GraphicsFormatUtility.GetGraphicsFormat(RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Default);
+        return Rent(width, height, hdr, FilterMode.Bilinear);
+    }
+
+    // VideoBloom.BloomBlit releases an image that it still reads. This makes the same passes.
+    internal static void BlurCopy(VideoBloom fx, RenderTexture source, RenderTexture blurred, RenderTexture other, float small, float wide)
+    {
+        var image = Get(source.width, source.height);
+        Graphics.Blit(source, image);
+        Blur(fx, image, blurred, other, small, wide);
+    }
+
+    // The wide blur goes on from the last image of the small one. Releases the image.
+    private static void Blur(VideoBloom fx, RenderTexture image, RenderTexture blurred, RenderTexture other, float small, float wide)
+    {
+        var material = bloomMaterial(fx);
         float reach = blurScale(fx, small), step = 1f, sign = (int)reach != 0 ? 1f : -1f;
         int i = 0;
         for (int pass = 0; pass < (other ? 2 : 1); pass++)
         {
-            if (pass == 1) reach = blurScale(fx, wide >= small ? wide : small);
+            if (pass == 1) reach = blurScale(fx, wide);
             for (; i < (int)reach; i++)
             {
                 sign = i % 2 == 0 ? 1f : -1f;
                 material.SetVector(ShaderPropertyIds.Param0, Kernel(sign, step));
                 material.SetTexture(ShaderPropertyIds.MainTex, image);
-                var next = Get(width, height);
+                var next = Get(image.width, image.height);
                 Graphics.Blit(image, next, material, 0);
                 RenderTexture.ReleaseTemporary(image);
                 image = next;
@@ -280,7 +337,7 @@ internal static class FilterChain
         new(sign * scale * 1.3333334f, scale * (1f / 3f), sign * scale * (1f / 3f), -scale * 1.3333334f);
 
     // Without intensity the waves cancel out and every pixel reads itself.
-    private static bool Water(CameraFilterPackLegacy_Light_Water2 fx, RenderTexture source, RenderTexture output)
+    private static bool Water(CameraFilterPackLegacy_Light_Water2 fx, ref RenderTexture source, ref RenderTexture output)
     {
         if (fx.Intensity != 0f || !EngineLoop.Active || !water ||
             !ReferenceEquals(fx.SCShader, waterShader) || !Copy(source, output)) return true;
@@ -288,7 +345,7 @@ internal static class FilterChain
         return false;
     }
 
-    private static bool Aberration(CameraFilterPackLegacy_Color_Chromatic_Aberration fx, RenderTexture source, RenderTexture output)
+    private static bool Aberration(CameraFilterPackLegacy_Color_Chromatic_Aberration fx, ref RenderTexture source, ref RenderTexture output)
     {
         if (fx.Offset != 0f || !EngineLoop.Active || !aberration ||
             !ReferenceEquals(fx.SCShader, aberrationShader) || !Copy(source, output)) return true;
@@ -302,7 +359,7 @@ internal static class FilterChain
         if (time > 100f) time = 0f;
     }
 
-    private static bool Copy(RenderTexture source, RenderTexture output)
+    internal static bool Copy(RenderTexture source, RenderTexture output)
     {
         if (!source || !output || source.width != output.width || source.height != output.height ||
             source.graphicsFormat != output.graphicsFormat || source.antiAliasing != 1 || output.antiAliasing != 1 ||

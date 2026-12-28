@@ -23,6 +23,55 @@ internal sealed partial class VirtualFixture
         finally { Directory.Delete(dir, true); }
     }
 
+    // Table of the CRC-32 that ends every chunk of a PNG file.
+    private static readonly uint[] crcTable = Enumerable.Range(0, 256).Select(i =>
+    {
+        uint c = (uint)i;
+        for (int k = 0; k < 8; k++) c = (c & 1) != 0 ? 0xedb88320 ^ c >> 1 : c >> 1;
+        return c;
+    }).ToArray();
+
+    private static void Word(List<byte> to, uint x) { for (int k = 24; k >= 0; k -= 8) to.Add((byte)(x >> k)); }
+
+    private static void Chunk(List<byte> to, string type, IEnumerable<byte> data)
+    {
+        var body = type.Select(c => (byte)c).Concat(data).ToArray();
+        Word(to, (uint)body.Length - 4);
+        to.AddRange(body);
+        Word(to, ~body.Aggregate(uint.MaxValue, (c, x) => crcTable[(byte)(c ^ x)] ^ c >> 8));
+    }
+
+    private static byte[] Png(int w, int h, int depth, int color, byte[] zlib, int split)
+    {
+        var png = new List<byte> { 0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10 };
+        var header = new List<byte>();
+        Word(header, (uint)w);
+        Word(header, (uint)h);
+        header.AddRange(new byte[] { (byte)depth, (byte)color, 0, 0, 0 });
+        Chunk(png, "IHDR", header);
+        for (int at = 0; at < zlib.Length; at += split)
+        {
+            Chunk(png, "IDAT", zlib.Skip(at).Take(split));
+            if (at == 0) Chunk(png, "IDAT", new byte[0]);
+        }
+        Chunk(png, "IEND", new byte[0]);
+        return png.ToArray();
+    }
+
+    // Filtered rows as a zlib stream.
+    private static byte[] Pack(byte[] rows, CompressionLevel level)
+    {
+        var output = new MemoryStream();
+        output.WriteByte(0x78);
+        output.WriteByte(0x01);
+        using (var deflate = new DeflateStream(output, level, true)) deflate.Write(rows, 0, rows.Length);
+        uint a = 1, b = 0;
+        foreach (byte x in rows) { a = (a + x) % 65521; b = (b + a) % 65521; }
+        var sum = new List<byte>();
+        Word(sum, b << 16 | a);
+        return output.ToArray().Concat(sum).ToArray();
+    }
+
     // The libz of macOS against the managed path: the same pixels, and the same damaged files refused.
     static void SystemZlib(string dir)
     {
@@ -31,48 +80,6 @@ internal sealed partial class VirtualFixture
         TexturePrefetch.Libraries = false;
         string path = Path.Combine(dir, "zlib.png");
         var random = new Random(71);
-        var table = new uint[256];
-        for (uint i = 0; i < 256; i++)
-        {
-            table[i] = i;
-            for (int k = 0; k < 8; k++) table[i] = (table[i] & 1) != 0 ? 0xedb88320 ^ table[i] >> 1 : table[i] >> 1;
-        }
-        void Word(List<byte> to, uint x) { for (int k = 24; k >= 0; k -= 8) to.Add((byte)(x >> k)); }
-        void Chunk(List<byte> to, string type, IEnumerable<byte> data)
-        {
-            var body = type.Select(c => (byte)c).Concat(data).ToArray();
-            Word(to, (uint)body.Length - 4);
-            to.AddRange(body);
-            Word(to, ~body.Aggregate(uint.MaxValue, (c, x) => table[(byte)(c ^ x)] ^ c >> 8));
-        }
-        byte[] Png(int w, int h, int depth, int color, byte[] zlib, int split)
-        {
-            var png = new List<byte> { 0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10 };
-            var header = new List<byte>();
-            Word(header, (uint)w);
-            Word(header, (uint)h);
-            header.AddRange(new byte[] { (byte)depth, (byte)color, 0, 0, 0 });
-            Chunk(png, "IHDR", header);
-            for (int at = 0; at < zlib.Length; at += split)
-            {
-                Chunk(png, "IDAT", zlib.Skip(at).Take(split));
-                if (at == 0) Chunk(png, "IDAT", new byte[0]);
-            }
-            Chunk(png, "IEND", new byte[0]);
-            return png.ToArray();
-        }
-        byte[] Pack(byte[] rows, CompressionLevel level)
-        {
-            var output = new MemoryStream();
-            output.WriteByte(0x78);
-            output.WriteByte(0x01);
-            using (var deflate = new DeflateStream(output, level, true)) deflate.Write(rows, 0, rows.Length);
-            uint a = 1, b = 0;
-            foreach (byte x in rows) { a = (a + x) % 65521; b = (b + a) % 65521; }
-            var sum = new List<byte>();
-            Word(sum, b << 16 | a);
-            return output.ToArray().Concat(sum).ToArray();
-        }
         // Whether libz alone took the file, without the managed path behind it.
         bool Native(byte[] file)
         {
@@ -179,7 +186,7 @@ internal sealed partial class VirtualFixture
                 Action<byte[]> Header(int at, byte value) => b =>
                 {
                     b[at] = value;
-                    Put(b, 29, (int)~b.Skip(12).Take(17).Aggregate(uint.MaxValue, (c, x) => table[(byte)(c ^ x)] ^ c >> 8));
+                    Put(b, 29, (int)~b.Skip(12).Take(17).Aggregate(uint.MaxValue, (c, x) => crcTable[(byte)(c ^ x)] ^ c >> 8));
                 };
                 var changes = new List<Action<byte[]>>
                 {

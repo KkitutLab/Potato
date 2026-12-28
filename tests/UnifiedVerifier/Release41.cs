@@ -117,4 +117,76 @@ internal sealed partial class VirtualFixture
         File.Delete(save);
         Console.WriteLine("4.1 v1–19 stock flags, timing, FreeRoam, animated speed icons, play projection and save/reopen PASS");
     }
+
+    // The game draws old charts with sprite tiles, and those ignore every track texture.
+    static void SpriteTiles(string path)
+    {
+        foreach (bool sprites in new[] { false, true })
+        {
+            File.WriteAllText(path, """
+                {"settings":{"version":15,"bpm":130,"trackTexture":"all.png","legacySpriteTiles":SPRITES},"pathData":"RRRRRRRR","actions":[
+                {"floor":2,"eventType":"ColorTrack","trackColorType":"Single","trackColor":"debb7b","secondaryTrackColor":"ffffff",
+                "trackColorAnimDuration":2,"trackColorPulse":"None","trackPulseLength":10,"trackStyle":"Standard","trackTexture":"own.png",
+                "trackTextureScale":1,"trackGlowIntensity":100,"floorIconOutlines":true,"justThisTile":false}],"decorations":[]}
+                """.Replace("SPRITES", sprites ? "true" : "false"));
+            using var d = Open(path);
+            string Name(int id) => id < 0 ? "none" : d.Store.Textures[id];
+            void Same(string found, string mesh, string what) =>
+                Check(found == (sprites ? "none" : mesh), $"{what} texture, sprite tiles {sprites}: {found}");
+            Project(d);
+            d.ReadEditor(1, E.None, out var first);
+            d.ReadEditor(2, E.None, out var own);
+            Same(Name(first.Pose.TextureId), "all.png", "chart");
+            Same(Name(own.Pose.TextureId), "own.png", "ColorTrack");
+            Project(d, true);
+            d.Store.Eval(1, 0, out var pose);
+            Same(Name(pose.TextureId), "all.png", "play chart");
+            d.Store.Eval(3, 0, out pose);
+            Same(Name(pose.TextureId), "own.png", "play ColorTrack");
+            d.Store.FillStatic(2, 1, ref pose);
+            Same(Name(pose.TextureId), "own.png", "static ColorTrack");
+        }
+        Console.WriteLine("Sprite tile charts ignore the track texture PASS");
+    }
+
+    // The angles of the long tiles were read from the game while it played workshop charts.
+    static void TileIcons(string path)
+    {
+        const double half = Math.PI / 2;
+        void Turn(FloorIcon icon, float angle, double entry, double exit, bool wide, double expected)
+        {
+            double off = VirtualFloorRenderer.SpriteTurn(icon, angle, entry, exit, wide) - expected;
+            Check(Math.Abs(off - Math.Round(off / (4 * half)) * 4 * half) < .001, $"{icon} from {entry} to {exit}, long {wide}: {off + expected}");
+        }
+        Turn(FloorIcon.AnimatedSnail, 0, 4.71238906780747, 4.1887902047863905, true, -.5236);
+        Turn(FloorIcon.AnimatedSnail, 0, 4.71238906780747, 3.9269908169872414, true, -.7854);
+        Turn(FloorIcon.AnimatedRabbit, 0, 4.71238906780747, 3.1415926535897931, true, -1.5708);
+        Turn(FloorIcon.AnimatedRabbit, 0, 1.5707962393721164, 3.1415926535897931, true, -3.1416);
+        Turn(FloorIcon.Checkpoint, 0, 2.0943950149704165, 1.5707963267948966, true, -3.1416);
+        // A short tile is drawn the other way round. Swirls make up for both, hold arrows only for the long one.
+        Turn(FloorIcon.AnimatedRabbit, 0, 4.71238906780747, 3.1415926535897931, false, half);
+        Turn(FloorIcon.Swirl, .3f, 1, 2, true, .3f);
+        Turn(FloorIcon.Swirl, .3f, 1, 2, false, .3f);
+        Turn(FloorIcon.HoldArrowLong, .3f, 1, 2, true, .3f);
+        Turn(FloorIcon.HoldArrowShort, .3f, 1, 2, false, .3f + 2 * half);
+
+        File.WriteAllText(path, """
+            {"settings":{"version":15,"bpm":130},"pathData":"RRRRRRRR","actions":[
+            {"floor":3,"eventType":"SetSpeed","speedType":"Bpm","beatsPerMinute":65,"bpmMultiplier":1},
+            {"floor":3,"eventType":"Checkpoint","tileOffset":1}],"decorations":[]}
+            """);
+        using var d = Open(path);
+        Project(d, true);
+        d.Store.Read(3, out var f);
+        var shape = new FloorSample();
+        d.Store.ReadShape(3, ref shape);
+        Check(f.Checkpoint && shape.Checkpoint && f.CheckpointOffset == 1 && shape.CheckpointOffset == 1, "checkpoint of a tile");
+        d.Store.ReadShape(2, ref shape);
+        Check(!shape.Checkpoint, "tile without a checkpoint");
+        Check(!VirtualFloorRenderer.Reached(3, false, 0, true) && !VirtualFloorRenderer.Reached(3, false, 0, false), "a checkpoint ahead");
+        Check(VirtualFloorRenderer.Reached(3, true, 0, true) && VirtualFloorRenderer.Reached(3, true, 0, false), "a reached checkpoint");
+        Check(!VirtualFloorRenderer.Reached(3, true, 3, true) && !VirtualFloorRenderer.Reached(3, true, 5, true), "tiles up to the editor's start");
+        Check(VirtualFloorRenderer.Reached(3, true, 3, false) && VirtualFloorRenderer.Reached(3, true, 5, false), "a start from a checkpoint in the game");
+        Console.WriteLine("Icons of sprite tiles and reached checkpoints PASS");
+    }
 }

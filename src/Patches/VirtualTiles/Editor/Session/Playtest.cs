@@ -86,6 +86,26 @@ internal sealed partial class EditorSession
         }
     }
 
+    // Windows answers for one file in about 40 us, and a chart can have thousands.
+    internal static bool Unchanged(List<(string Path, DateTime Time)> times)
+    {
+        const int part = 64;
+        int changed = 0;
+        System.Threading.Tasks.Parallel.For(0, (times.Count + part - 1) / part, (first, state) =>
+        {
+            for (int i = first * part, end = Math.Min(times.Count, i + part); i < end && !state.IsStopped; i++)
+            {
+                bool same;
+                try { same = File.GetLastWriteTimeUtc(times[i].Path) == times[i].Time; }
+                catch (Exception) { same = false; }
+                if (same) continue;
+                System.Threading.Volatile.Write(ref changed, 1);
+                state.Stop();
+            }
+        });
+        return changed == 0;
+    }
+
     private sealed class PlayAssets
     {
         internal AssetGenerations Generations;
@@ -170,19 +190,21 @@ internal sealed partial class EditorSession
                 foreach (var e in document.Facade.levelEvents) if (!rows[i++].Matches(e)) return false;
                 foreach (var e in document.Facade.settings) if (!rows[i++].Matches(e)) return false;
                 string directory = Path.GetDirectoryName(path);
+                var times = new List<(string Path, DateTime Time)>(sprites.Count + textures.Count + files.Count);
                 foreach (var pair in sprites)
                 {
                     if (!holder.customSprites.TryGetValue(pair.Key, out var sprite) || sprite != pair.Value ||
-                        sprite == null || !sprite.sprite || !sprite.texture ||
-                        File.GetLastWriteTimeUtc(Path.Combine(directory, pair.Key)) != sprite.fileLastModified) return false;
+                        sprite == null || !sprite.sprite || !sprite.texture) return false;
+                    times.Add((Path.Combine(directory, pair.Key), sprite.fileLastModified));
                 }
                 foreach (var pair in textures)
+                {
                     if (!holder.customTextures.TryGetValue(pair.Key, out var texture) || texture != pair.Value ||
-                        texture == null || !texture.texture ||
-                        File.GetLastWriteTimeUtc(Path.Combine(directory, pair.Key)) != texture.fileLastModified) return false;
-                foreach (var pair in files)
-                    if (File.GetLastWriteTimeUtc(pair.Key) != pair.Value) return false;
-                return true;
+                        texture == null || !texture.texture) return false;
+                    times.Add((Path.Combine(directory, pair.Key), texture.fileLastModified));
+                }
+                foreach (var pair in files) times.Add((pair.Key, pair.Value));
+                return Unchanged(times);
             }
             catch (Exception) { return false; }
         }

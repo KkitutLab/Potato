@@ -4,9 +4,9 @@ using System.Threading.Tasks;
 
 namespace Potato;
 
-// Baseline and progressive JPEG, 8 bits, three components, 4:2:0, with the exact arithmetic of libjpeg-turbo's defaults:
-// slow integer transform, fancy upsampling, rounded color tables. Needs no native library. Anything damaged or unusual
-// returns false and stays with the game's decoder.
+// Baseline and progressive JPEG, 8 bits, gray or YCbCr with whole or halved chroma, with the exact arithmetic of
+// libjpeg-turbo's defaults: slow integer transform, fancy upsampling, rounded color tables. Needs no native library.
+// Anything damaged or unusual returns false and stays with the game's decoder.
 internal sealed unsafe class JpegDecoder : IDisposable
 {
     private const int Batch = 16;
@@ -37,8 +37,14 @@ internal sealed unsafe class JpegDecoder : IDisposable
         internal readonly byte[] Symbols = new byte[256];
     }
 
-    private readonly byte* data, pixels;
-    private readonly int size, width, height, across, down;
+    private readonly byte* data;
+    private readonly int size, width, height;
+    // The whole image, or a window over it that moves down with every batch, whose rows go to the taker from the top.
+    private byte* pixels, window;
+    private readonly Taker taker;
+    internal delegate void Taker(byte* row, int y);
+    // Units and their number, 8 to 16 pixels a side: luma has hs x vs blocks in each, chroma one.
+    private int hs, vs, components, across, down;
     private readonly int[][] quant = new int[4][];
     private readonly Table[] dc = new Table[4], ac = new Table[4];
     private readonly int[] ids = new int[3], quantOf = new int[3], dcOf = new int[3], acOf = new int[3], last = new int[3];
@@ -51,23 +57,22 @@ internal sealed unsafe class JpegDecoder : IDisposable
     private ulong bits;
     private int count, padding;
 
-    private JpegDecoder(byte* data, int size, byte* pixels, int width, int height)
+    private JpegDecoder(byte* data, int size, byte* pixels, int width, int height, Taker taker)
     {
+        this.taker = taker;
         this.data = data;
         this.size = size;
         this.pixels = pixels;
         this.width = width;
         this.height = height;
-        across = (width + 15) / 16;
-        down = (height + 15) / 16;
     }
 
-    // Writes RGB24, bottom row first.
-    internal static bool Decode(byte* data, int size, IntPtr pixels, int width, int height)
+    // Writes RGB24, bottom row first, or hands every row to the taker.
+    internal static bool Decode(byte* data, int size, IntPtr pixels, int width, int height, Taker taker = null)
     {
         // Narrower images use another upsampler.
         if (width < 5 || height < 1) return false;
-        using var decoder = new JpegDecoder(data, size, (byte*)pixels, width, height);
+        using var decoder = new JpegDecoder(data, size, (byte*)pixels, width, height, taker);
         return decoder.Run();
     }
 
@@ -78,6 +83,7 @@ internal sealed unsafe class JpegDecoder : IDisposable
             Marshal.FreeHGlobal((IntPtr)coefficients[i]);
             Marshal.FreeHGlobal((IntPtr)planes[i]);
         }
+        Marshal.FreeHGlobal((IntPtr)window);
     }
 
     private int Word(int p) => data[p] << 8 | data[p + 1];
@@ -117,6 +123,10 @@ internal sealed unsafe class JpegDecoder : IDisposable
                     scanned = true;
                     break;
                 case 0xfe: case >= 0xe0 and < 0xee: break;
+                // Adobe's marker names the color space. 1 is YCbCr.
+                case 0xee:
+                    if (end - from < 12 || data[from + 11] != 1) return false;
+                    break;
                 default: return false;
             }
         }
@@ -171,20 +181,29 @@ internal sealed unsafe class JpegDecoder : IDisposable
 
     private bool Frame(int p, int end, bool several)
     {
-        if (framed || end - p != 15 || data[p] != 8 || Word(p + 1) != height || Word(p + 3) != width || data[p + 5] != 3) return false;
-        for (int i = 0; i < 3; i++)
+        if (framed || end - p is not (9 or 15) || data[p] != 8 || Word(p + 1) != height || Word(p + 3) != width) return false;
+        components = data[p + 5];
+        if (end - p != 6 + components * 3) return false;
+        // The sampling of a single component means nothing.
+        (hs, vs) = components == 1 ? (1, 1) : (data[p + 7] >> 4, data[p + 7] & 15);
+        if (hs is not (1 or 2) || vs is not (1 or 2)) return false;
+        across = (width + hs * 8 - 1) / (hs * 8);
+        down = (height + vs * 8 - 1) / (vs * 8);
+        for (int i = 0; i < components; i++)
         {
             ids[i] = data[p + 6 + i * 3];
-            if (data[p + 7 + i * 3] != (i == 0 ? 0x22 : 0x11)) return false;
+            if (i > 0 && data[p + 7 + i * 3] != 0x11) return false;
             quantOf[i] = data[p + 8 + i * 3];
             if (quantOf[i] > 3) return false;
             for (int k = 0; k < 64; k++) precision[i][k] = -1;
         }
-        if (ids[0] == ids[1] || ids[0] == ids[2] || ids[1] == ids[2]) return false;
+        // Named R, G and B, they may be just that.
+        if (components == 3 && (ids[0] == ids[1] || ids[0] == ids[2] || ids[1] == ids[2] || ids[0] == 'R' && ids[1] == 'G' && ids[2] == 'B')) return false;
         progressive = several;
         framed = true;
+        if (taker != null) window = (byte*)Marshal.AllocHGlobal((IntPtr)((long)Math.Min(height, Batch * vs * 8 + 1) * width * 3 + 16));
         int rows = progressive ? down : Math.Min(down, Batch);
-        for (int i = 0; i < 3; i++)
+        for (int i = 0; i < components; i++)
         {
             long length = CoefficientBytes(i, rows);
             coefficients[i] = (short*)Marshal.AllocHGlobal((IntPtr)length);
@@ -195,9 +214,13 @@ internal sealed unsafe class JpegDecoder : IDisposable
         return true;
     }
 
-    private long CoefficientBytes(int component, int rows) => (long)across * rows * (component == 0 ? 4 : 1) * 128;
-    private int Stride(int component) => across * Tall(component);
-    private static int Tall(int component) => component == 0 ? 16 : 8;
+    private int Blocks(int component) => component == 0 ? hs * vs : 1;
+    private long CoefficientBytes(int component, int rows) => (long)across * rows * Blocks(component) * 128;
+    private int Stride(int component) => across * 8 * (component == 0 ? hs : 1);
+    private int Tall(int component) => 8 * (component == 0 ? vs : 1);
+    // Block i of a component in a unit.
+    private short* At(int component, int x, int y, int i) => coefficients[component] +
+        (component == 0 ? (long)(y * vs + i / hs) * across * hs + x * hs + i % hs : (long)y * across + x) * 64;
 
     private bool Scan(int p, int end)
     {
@@ -206,7 +229,7 @@ internal sealed unsafe class JpegDecoder : IDisposable
         var parts = new int[n];
         for (int i = 0; i < n; i++, p += 2)
         {
-            int c = parts[i] = Array.IndexOf(ids, data[p]);
+            int c = parts[i] = Array.IndexOf(ids, data[p], 0, components);
             if (c < 0 || i > 0 && c <= parts[i - 1]) return false;
             dcOf[c] = data[p + 1] >> 4;
             acOf[c] = data[p + 1] & 15;
@@ -218,8 +241,8 @@ internal sealed unsafe class JpegDecoder : IDisposable
         Array.Clear(last, 0, 3);
         if (!progressive)
         {
-            if (n != 3 || first != 0 || stop != 63 || high != 0 || low != 0) return false;
-            for (int c = 0; c < 3; c++) if (dc[dcOf[c]] == null || ac[acOf[c]] == null) return false;
+            if (n != components || first != 0 || stop != 63 || high != 0 || low != 0) return false;
+            for (int c = 0; c < components; c++) if (dc[dcOf[c]] == null || ac[acOf[c]] == null) return false;
             return Baseline();
         }
         if (first > stop || stop > 63 || first == 0 && stop != 0 || first != 0 && n != 1 || low > 13 || high != 0 && high != low + 1) return false;
@@ -316,15 +339,14 @@ internal sealed unsafe class JpegDecoder : IDisposable
         {
             int rows = Math.Min(Batch, down - start);
             if (start > 0)
-                for (int c = 0; c < 3; c++) new Span<byte>(coefficients[c], (int)CoefficientBytes(c, rows)).Clear();
+                for (int c = 0; c < components; c++) new Span<byte>(coefficients[c], (int)CoefficientBytes(c, rows)).Clear();
             for (int y = 0; y < rows; y++)
             for (int x = 0; x < across; x++)
             {
                 if (!Restart(ref left, ref number)) return false;
-                long unit = (long)y * across + x;
-                short* luma = coefficients[0] + ((long)y * across * 4 + x * 2) * 64;
-                if (!Block(0, luma) || !Block(0, luma + 64) || !Block(0, luma + across * 128) || !Block(0, luma + across * 128 + 64) ||
-                    !Block(1, coefficients[1] + unit * 64) || !Block(2, coefficients[2] + unit * 64)) return false;
+                for (int c = 0; c < components; c++)
+                    for (int i = 0, n = Blocks(c); i < n; i++)
+                        if (!Block(c, At(c, x, y, i))) return false;
             }
             if (count < padding) return false;
             Render(start, rows, start);
@@ -368,22 +390,19 @@ internal sealed unsafe class JpegDecoder : IDisposable
             {
                 if (!Restart(ref left, ref number)) return false;
                 foreach (int c in parts)
-                    for (int i = 0, n = c == 0 ? 4 : 1; i < n; i++)
-                    {
-                        long slot = c == 0 ? (long)(y * 2 + (i >> 1)) * across * 2 + x * 2 + (i & 1) : (long)y * across + x;
-                        if (!Constant(c, coefficients[c] + slot * 64, high, low)) return false;
-                    }
+                    for (int i = 0, n = Blocks(c); i < n; i++)
+                        if (!Constant(c, At(c, x, y, i), high, low)) return false;
             }
             return Clean();
         }
         // A single component leaves out the blocks that only pad the last units.
-        int part = parts[0], wide = part == 0 ? (width + 7) / 8 : ((width + 1) / 2 + 7) / 8,
-            tall = part == 0 ? (height + 7) / 8 : ((height + 1) / 2 + 7) / 8;
+        int part = parts[0], wide = part == 0 ? (width + 7) / 8 : ((width + hs - 1) / hs + 7) / 8,
+            tall = part == 0 ? (height + 7) / 8 : ((height + vs - 1) / vs + 7) / 8;
         for (int y = 0; y < tall; y++)
         for (int x = 0; x < wide; x++)
         {
             if (!Restart(ref left, ref number)) return false;
-            short* block = coefficients[part] + ((long)y * across * (part == 0 ? 2 : 1) + x) * 64;
+            short* block = coefficients[part] + ((long)y * across * (part == 0 ? hs : 1) + x) * 64;
             if (!(first == 0 ? Constant(part, block, high, low) : high == 0 ? Early(part, block, first, stop, low) : Refine(part, block, first, stop, low))) return false;
         }
         return Clean() && skipBlocks == 0;
@@ -488,7 +507,7 @@ internal sealed unsafe class JpegDecoder : IDisposable
     {
         if (!progressive) return true;
         // libjpeg smooths images whose last bits never came.
-        foreach (var component in precision) foreach (int left in component) if (left != 0) return false;
+        for (int c = 0; c < components; c++) foreach (int left in precision[c]) if (left != 0) return false;
         for (int start = 0; start < down; start += Batch) Render(start, Math.Min(Batch, down - start), 0);
         return true;
     }
@@ -499,7 +518,7 @@ internal sealed unsafe class JpegDecoder : IDisposable
         Each(rows, row =>
         {
             int* work = stackalloc int[64];
-            for (int c = 0; c < 3; c++)
+            for (int c = 0; c < components; c++)
             {
                 int stride = Stride(c), lines = Tall(c) / 8;
                 var table = quant[quantOf[c]];
@@ -513,13 +532,15 @@ internal sealed unsafe class JpegDecoder : IDisposable
             }
         });
         // The last line of a batch needs the chroma below it, so it waits for the next batch.
-        int first = Math.Max(0, start * 16 - 1), end = start + rows == down ? height : (start + rows) * 16 - 1;
+        int first = Math.Max(0, start * vs * 8 - 1), end = start + rows == down ? height : (start + rows) * vs * 8 - 1;
+        if (taker != null) pixels = window - (height - end) * (long)width * 3;
         Each((end - first + 15) / 16, part =>
         {
             short* sums = stackalloc short[Stride(1) * 2 + 2];
             for (int y = first + part * 16, stop = Math.Min(end, y + 16); y < stop; y++) Line(y, start, sums);
         });
-        for (int c = 0; c < 3; c++)
+        for (int y = first; taker != null && y < end; y++) taker(pixels + (height - 1 - y) * (long)width * 3, height - 1 - y);
+        for (int c = 0; c < components; c++)
         {
             int stride = Stride(c);
             Buffer.MemoryCopy(planes[c] + (long)rows * Tall(c) * stride, planes[c], stride, stride);
@@ -596,8 +617,16 @@ internal sealed unsafe class JpegDecoder : IDisposable
 
     private void Line(int y, int start, short* sums)
     {
-        int half = (width + 1) / 2, bottom = (height + 1) / 2 - 1;
-        int near = y >> 1, far = Math.Min(bottom, Math.Max(0, (y & 1) == 0 ? near - 1 : near + 1));
+        byte* luma = planes[0] + (y - start * vs * 8L + 1) * Stride(0), to = pixels + (long)(height - 1 - y) * width * 3;
+        if (components == 1)
+        {
+            for (int x = 0; x < width; x++, to += 3) to[0] = to[1] = to[2] = luma[x];
+            return;
+        }
+        // Halved chroma is one quarter the farther row or column and three quarters the nearer one. With both halved, the
+        // rounding waits for the second step.
+        int count = (width + hs - 1) / hs, bottom = (height + vs - 1) / vs - 1, near = y / vs;
+        int far = vs == 1 ? near : Math.Min(bottom, Math.Max(0, (y & 1) == 0 ? near - 1 : near + 1)), round = 1 + (y & 1);
         long shift = 1 - start * 8L;
         int stride = Stride(1);
         short* second = sums + stride + 1;
@@ -605,27 +634,42 @@ internal sealed unsafe class JpegDecoder : IDisposable
         {
             byte* a = planes[c] + (near + shift) * stride, b = planes[c] + (far + shift) * stride;
             short* sum = c == 1 ? sums : second;
-            for (int x = 0; x < half; x++) sum[x] = (short)(a[x] * 3 + b[x]);
+            if (vs == 1) for (int x = 0; x < count; x++) sum[x] = a[x];
+            else if (hs == 1) for (int x = 0; x < count; x++) sum[x] = (short)(a[x] * 3 + b[x] + round >> 2);
+            else for (int x = 0; x < count; x++) sum[x] = (short)(a[x] * 3 + b[x]);
         }
-        byte* luma = planes[0] + (y - start * 16L + 1) * Stride(0), to = pixels + (long)(height - 1 - y) * width * 3;
         fixed (int* r = red, b = blue, gr = greenRed, gb = greenBlue)
-            for (int x = 0; x < half; x++)
+        {
+            if (hs == 1)
+            {
+                for (int x = 0; x < width; x++, to += 3)
+                {
+                    int cb = sums[x], cr = second[x], l = luma[x];
+                    to[0] = Clamp(l + r[cr]);
+                    to[1] = Clamp(l + (gb[cb] + gr[cr] >> 16));
+                    to[2] = Clamp(l + b[cb]);
+                }
+                return;
+            }
+            int even = vs == 2 ? 8 : 1, odd = vs == 2 ? 7 : 2, bits = vs * 2;
+            for (int x = 0; x < count; x++)
             {
                 int u = sums[x], v = second[x], pu = x == 0 ? u : sums[x - 1], pv = x == 0 ? v : second[x - 1];
-                int cb = u * 3 + pu + 8 >> 4, cr = v * 3 + pv + 8 >> 4, l = luma[x * 2];
+                int cb = u * 3 + pu + even >> bits, cr = v * 3 + pv + even >> bits, l = luma[x * 2];
                 to[0] = Clamp(l + r[cr]);
                 to[1] = Clamp(l + (gb[cb] + gr[cr] >> 16));
                 to[2] = Clamp(l + b[cb]);
                 if (x * 2 + 1 == width) break;
-                pu = x == half - 1 ? u : sums[x + 1];
-                pv = x == half - 1 ? v : second[x + 1];
-                cb = u * 3 + pu + 7 >> 4;
-                cr = v * 3 + pv + 7 >> 4;
+                pu = x == count - 1 ? u : sums[x + 1];
+                pv = x == count - 1 ? v : second[x + 1];
+                cb = u * 3 + pu + odd >> bits;
+                cr = v * 3 + pv + odd >> bits;
                 l = luma[x * 2 + 1];
                 to[3] = Clamp(l + r[cr]);
                 to[4] = Clamp(l + (gb[cb] + gr[cr] >> 16));
                 to[5] = Clamp(l + b[cb]);
                 to += 6;
             }
+        }
     }
 }

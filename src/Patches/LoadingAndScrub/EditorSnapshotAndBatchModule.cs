@@ -18,8 +18,6 @@ namespace Potato;
 public sealed partial class EditorSnapshotAndBatchModule : IPotatoModule
 {
     public string Id => nameof(PotatoSettings.EditorSnapshotAndBatch);
-    public string DisplayName => "Editor snapshots and batching";
-    public string Category => "Loading & Scrub";
     public bool IsEnabled(PotatoSettings settings) => settings.EditorSnapshotAndBatch;
 
     private static readonly Dictionary<(int, int, int, int, int, bool, bool), string> keys = new();
@@ -490,10 +488,7 @@ public sealed partial class EditorSnapshotAndBatchModule : IPotatoModule
             if (!record.editor.TryGetTarget(out var editor) || ReferenceEquals(editor, null) || editor) continue;
             if (Delegate.CreateDelegate(typeof(Func<bool>), editor, quit, false) is Func<bool> callback &&
                 callback.Method == quit && ReferenceEquals(callback.Target, editor))
-            {
                 Application.wantsToQuit -= callback;
-                PotatoStats.EditorsReleased++;
-            }
         }
     }
 
@@ -541,7 +536,6 @@ public sealed partial class EditorSnapshotAndBatchModule : IPotatoModule
             !ADOBase.isEditingLevel || !Finite(cursor.x) || !Finite(cursor.y) || !RenderGuard.Exclusive(pick) ||
             !RenderGuard.Exclusive(AccessTools.DeclaredMethod(typeof(FloorMesh), "GenerateCollider")) ||
             !RenderGuard.Exclusive(AccessTools.DeclaredMethod(typeof(scrFloor), "GenerateCollider"))) return floors;
-        PotatoStats.GuardAttempts++;
         picking = true;
         try
         {
@@ -571,10 +565,9 @@ public sealed partial class EditorSnapshotAndBatchModule : IPotatoModule
                     !Finite(p.x) || !Finite(p.y)) return floors;
                 if (WithinRadius(p, cursor, radius)) nearby.Add(floors[i]);
             }
-            PotatoStats.BulkPicks++;
             return nearby;
         }
-        catch (Exception) { PotatoStats.GuardFallbacks++; return floors; }
+        catch (Exception) { return floors; }
         finally { picking = false; }
     }
 

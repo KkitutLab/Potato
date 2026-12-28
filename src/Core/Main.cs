@@ -30,6 +30,7 @@ public static class Main
         mod = entry;
         try
         {
+            NativeCodec.Folder = entry.Path;
             Context = new PotatoContext(entry, UnityModManager.ModSettings.Load<PotatoSettings>(entry));
             PotatoHitsoundPremixer.PremixerEnabled = Settings.UseHitsoundPremixer;
             PotatoHitsoundPremixer.PlayEveryEnabled = Settings.PlayEveryHitsound;
@@ -207,14 +208,14 @@ public static class Main
         PotatoHitsoundPremixer.PlayEveryEnabled = s.PlayEveryHitsound;
         GUI.enabled = enabled;
 
-        if (Toggle("Rendering & GPU Optimization", out on, stackalloc[] { s.AlphaMaskObbZeroAlloc, s.DecorationRuntimeFastPath,
-            s.FilterReflectionAndBlitFix, s.MaskCompositeCache, s.DecorationFilterPingPong, s.EliminateNoneBlendGrabPass,
-            s.FilterPropertyIds, s.ExtraFilterLifetimeFix, s.DecorationMeshChunks, s.SharedRenderMaterials,
-            s.RenderCulling, s.FloorMeshChunks, s.ReuseTextMeasurements, s.CacheFilterResets, s.FastMoveTagLookup }))
-            s.AlphaMaskObbZeroAlloc = s.DecorationRuntimeFastPath = s.FilterReflectionAndBlitFix = s.MaskCompositeCache =
-                s.DecorationFilterPingPong = s.EliminateNoneBlendGrabPass = s.FilterPropertyIds = s.ExtraFilterLifetimeFix =
-                s.DecorationMeshChunks = s.SharedRenderMaterials = s.RenderCulling = s.FloorMeshChunks =
-                s.ReuseTextMeasurements = s.CacheFilterResets = s.FastMoveTagLookup = on;
+        if (Toggle("Rendering & GPU Optimization", out on, stackalloc[] { s.DecorationRuntimeFastPath, s.FilterReflectionAndBlitFix,
+            s.FilterPropertyIds, s.ExtraFilterLifetimeFix, s.RenderCulling, s.ReuseTextMeasurements, s.CacheFilterResets, s.FastMoveTagLookup }))
+            s.DecorationRuntimeFastPath = s.FilterReflectionAndBlitFix = s.FilterPropertyIds = s.ExtraFilterLifetimeFix =
+                s.RenderCulling = s.ReuseTextMeasurements = s.CacheFilterResets = s.FastMoveTagLookup = on;
+        GUI.enabled = enabled && s.FilterPropertyIds;
+        s.RestIdleFilters = GUILayout.Toggle(s.RestIdleFilters, "    Skip filters that change nothing — Less work for the graphics card while a chart keeps a filter on at zero.");
+        s.FastMotionBlur = GUILayout.Toggle(s.FastMotionBlur, "    Faster motion blur — Same picture, about half the work for a slow graphics card. Direct3D 11 only.");
+        GUI.enabled = enabled;
 
         if (Toggle("Stutter & GC Control", out on, stackalloc[] { s.GcAndResourceSweepOpt, s.EnableGcLoadingSlice }))
             s.GcAndResourceSweepOpt = s.EnableGcLoadingSlice = on;
@@ -222,6 +223,8 @@ public static class Main
         GUI.enabled = enabled && !(VirtualTileRuntime.Active || VirtualEditor.Busy);
         if (Toggle("Virtual Tiles", out on, s.VirtualTileMode == VirtualTileMode.On))
             s.VirtualTileMode = on ? VirtualTileMode.On : VirtualTileMode.Off;
+        GUI.enabled = enabled && s.VirtualTileMode == VirtualTileMode.On;
+        s.InterleaveNativeImages = GUILayout.Toggle(s.InterleaveNativeImages, "    Batch images beside native images, masks and text — More images in one draw. Applies when a level is opened.");
         GUI.enabled = enabled;
         if (VirtualTileRuntime.Status is string status) GUILayout.Label(status);
 
@@ -256,9 +259,6 @@ public static class Main
                 s.BulkEditorPicking = on;
             if (Toggle("Prewarm Recolor Meshes — Adds load time; skipped with custom geometry hooks.", out on, s.PrewarmRecolorMeshes))
                 s.PrewarmRecolorMeshes = on;
-            if (Toggle("Custom FPS Camera Trace / Dedupe — Checks only; may slow rendering.", out on,
-                stackalloc[] { s.TraceCameraPasses, s.SuppressDuplicateCameraPasses }))
-                s.TraceCameraPasses = s.SuppressDuplicateCameraPasses = on;
         }
         if (pendingChanges && (VirtualTileRuntime.Active || VirtualEditor.Busy)) GUILayout.Label("Patch changes will apply after leaving the level.");
         else if (pendingChanges && Playing) GUILayout.Label("Patch changes will apply when playback stops.");

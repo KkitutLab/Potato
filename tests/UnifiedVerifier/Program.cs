@@ -24,6 +24,10 @@ static partial class Program
     static extern void mono_add_internal_call(string name, Flag callback);
     delegate int Flag();
     static readonly Flag False = () => 0;
+    [DllImport("__Internal")]
+    static extern void mono_add_internal_call(string name, Marker callback);
+    delegate IntPtr Marker(IntPtr name, ushort category, ushort flags, int metadata);
+    static readonly Marker ZeroMarker = (_, _, _, _) => IntPtr.Zero;
 
     static void Require(bool ok, string message)
     {
@@ -45,6 +49,7 @@ static partial class Program
         mono_add_internal_call("UnityEngine.Texture2D::get_isReadable_Injected", Readable);
         mono_add_internal_call("UnityEngine.Texture::GetDataWidth_Injected", Dimension);
         mono_add_internal_call("UnityEngine.Texture::GetDataHeight_Injected", Dimension);
+        mono_add_internal_call("Unity.Profiling.LowLevel.Unsafe.ProfilerUnsafeUtility::CreateMarker_Injected", ZeroMarker);
         if (args.Contains("png"))
         {
             VirtualFixture.PngChecks();
@@ -55,11 +60,8 @@ static partial class Program
             new System.IO.MemoryStream(System.Text.Encoding.UTF8.GetBytes(text)));
         Require(SkipScan(new string('0', 131072)) && !SkipScan(new string(' ', 65533) + "FreeRoam") &&
             !SkipScan(@"Free\u0052oam") && !SkipScan("F\0r\0"), "Renderer FreeRoam precheck");
-        Require(PatchRegistry.HarmonyId == "com.potato.adofai" && settings.EliminateNoneBlendGrabPass &&
-            settings.DecorationMeshChunks && settings.SharedRenderMaterials && settings.RenderCulling &&
-            settings.MaskCompositeCache && settings.DecorationFilterPingPong && settings.FilterPropertyIds &&
-            settings.ExtraFilterLifetimeFix && settings.RenderTelemetry && !settings.TraceCameraPasses &&
-            !settings.SuppressDuplicateCameraPasses && !settings.ExperimentalDeferGcInPlay &&
+        Require(PatchRegistry.HarmonyId == "com.potato.adofai" && settings.RenderCulling && settings.FilterPropertyIds &&
+            settings.ExtraFilterLifetimeFix && settings.RenderTelemetry && !settings.ExperimentalDeferGcInPlay &&
             !settings.EnableTelemetryOverlay && settings.FilterResolutionScale == 1, "Unexpected defaults");
         Require(settings.CacheFilterResets && settings.CachePropertyEnums && settings.GuardBrokenSprites &&
             settings.PoolChartKeys && settings.ReuseTextMeasurements && settings.FastMoveTagLookup &&
@@ -70,10 +72,9 @@ static partial class Program
         typeof(Potato.Main).GetProperty("Context").SetValue(null, ctx);
         var registry = ctx.Registry;
         AccessTools.Method(typeof(PatchRegistry), "RegisterAllModules").Invoke(registry, null);
-        Require(settings.VirtualTileMode == VirtualTileMode.On && registry.Modules[24] is VirtualTileModule &&
-            registry.Modules.Count == 25 && registry.Modules.Select(m => m.GetType()).Distinct().Count() == 25 &&
-            registry.Modules.Single(m => m is ClsAndScalingOptModule).Category == "Loading & Scrub" &&
-            registry.Modules.All(m => m.IsEnabled(settings)), "Expected 25 enabled modules");
+        Require(settings.VirtualTileMode == VirtualTileMode.On && registry.Modules[20] is VirtualTileModule &&
+            registry.Modules.Count == 21 && registry.Modules.Select(m => m.GetType()).Distinct().Count() == 21 &&
+            registry.Modules.All(m => m.IsEnabled(settings)), "Expected 21 enabled modules");
         if (args.Contains("quartz"))
         {
             CheckQuartz(ctx, false);
@@ -89,10 +90,14 @@ static partial class Program
         Verify41();
         Verify43();
         TextureBounds.Check();
+        VirtualFixture.PaddedCheck();
         Verify40();
         VirtualFixture.EditorChecks();
         FreeRoamCells.Check();
         ParticleOpacity52.Check();
+        VirtualFixture.IdleWork();
+        VirtualFixture.MergedCameras();
+        VirtualFixture.MotionBlur();
         VerifyRendering.Run();
         VirtualFixture.FloorGpu45();
         VirtualFixture.DecoGpu45();
@@ -100,7 +105,7 @@ static partial class Program
         Console.WriteLine("Defaults / On");
         int count = Verify(ctx);
         CheckEditorRelease();
-        settings.TraceCameraPasses = settings.SuppressDuplicateCameraPasses =
+        settings.TraceCameraPasses =
             settings.BulkEditorPicking = settings.PrewarmRecolorMeshes =
             settings.EnableTelemetryOverlay = settings.ExperimentalDeferGcInPlay = settings.DisableRewired = true;
         settings.FilterResolutionScale = 0.5f;
@@ -118,7 +123,7 @@ static partial class Program
         }
         settings.VirtualTileMode = VirtualTileMode.Off;
         Apply(ctx, false);
-        Require(registry.Applied.SequenceEqual(registry.Modules.Take(24)) && registry.Failures.Count == 0 &&
+        Require(registry.Applied.SequenceEqual(registry.Modules.Take(20)) && registry.Failures.Count == 0 &&
             !Harmony.GetAllPatchedMethods().Any(m => Harmony.GetPatchInfo(m).Prefixes
                 .Concat(Harmony.GetPatchInfo(m).Transpilers).Concat(Harmony.GetPatchInfo(m).Postfixes)
                 .Concat(Harmony.GetPatchInfo(m).Finalizers).Any(p => p.owner == PatchRegistry.HarmonyId &&
@@ -127,7 +132,7 @@ static partial class Program
             "Virtual hooks remain in Off mode");
         EditorOpen.Check(null, AccessTools.DeclaredMethod(typeof(scnEditor), "OpenLevelCo"));
         Off(registry);
-        Console.WriteLine("VirtualTileMode.Off bypass: 24/24 PASS");
+        Console.WriteLine("VirtualTileMode.Off bypass: 20/20 PASS");
         foreach (var field in typeof(PotatoSettings).GetFields().Where(f => f.FieldType == typeof(bool) && !f.IsStatic))
             field.SetValue(settings, false);
         settings.FastJsonAndDecode = settings.CachePropertyEnums = true;
@@ -176,9 +181,11 @@ static partial class Program
         }
         Console.WriteLine("4.0 premixer enabled / disabled / restored PASS");
         CheckSites(ctx.Settings);
+        VirtualFixture.FocusPatched();
+        VirtualFixture.RestingPatched();
         Check23Owners(false);
         LandingRetry.Check();
-        CheckRendering(ctx.Settings);
+        CheckRendering();
         var extension = new Harmony("potato.tests.custom-event");
         var parse = AccessTools.DeclaredMethod(typeof(RDUtils), "ParseEnum").MakeGenericMethod(typeof(LevelEventType));
         extension.Patch(parse, prefix: new HarmonyMethod(typeof(Program), nameof(CustomEvent)));
@@ -196,16 +203,8 @@ static partial class Program
         return first.Length;
     }
 
-    static void CheckRendering(PotatoSettings settings)
+    static void CheckRendering()
     {
-        var batch = typeof(StaticRenderBatchModule);
-        var draw = PatchProcessor.GetOriginalInstructions(AccessTools.Method(batch, "Draw"));
-        var init = PatchProcessor.GetOriginalInstructions(AccessTools.Method(batch, "Initialize"));
-        Require(init.Any(c => c.opcode == OpCodes.Ldstr && (string)c.operand == "ADOFAI/TiledSpriteWithGap") &&
-            draw.Any(c => c.LoadsField(AccessTools.Field(typeof(PotatoSettings), "DecorationMeshChunks"))) &&
-            draw.Any(c => c.LoadsField(AccessTools.Field(typeof(PotatoSettings), "EliminateNoneBlendGrabPass"))) &&
-            draw.Any(c => c.LoadsConstant(MeshChunkBuilder.VertexLimit / 4)) && draw.Any(c => c.Calls(AccessTools.Method(batch, "Batch"))),
-            "Missing tiled shader or bounded quad batch path");
         var filters = (Dictionary<Type, string[]>)AccessTools.Field(typeof(FilterGpuPassModule), "signatures").GetValue(null);
         int sites = 0;
         foreach (var pair in filters)
@@ -215,12 +214,10 @@ static partial class Program
             var ids = code.Where(c => c.opcode == OpCodes.Ldsfld && c.operand is FieldInfo f &&
                 f.DeclaringType == typeof(ShaderPropertyIds)).Select(c => "_" + ((FieldInfo)c.operand).Name);
             Require(ids.SequenceEqual(pair.Value), $"Incorrect property IDs in {pair.Key}");
-            Require(Harmony.GetPatchInfo(method).Prefixes.Any(p => p.PatchMethod.DeclaringType == typeof(CustomFpsRenderModule))
-                == settings.TraceCameraPasses, "Camera trace toggle mismatch");
             sites += pair.Value.Length;
         }
         Require(filters.Count == 6 && sites == 19, "Unexpected filter coverage");
-        Console.WriteLine($"Tiled batch path and {sites} filter property sites PASS");
+        Console.WriteLine($"{sites} filter property sites PASS");
     }
 
     // A second owner registers a non-stock name after Potato, as in the editor startup log.
@@ -312,7 +309,7 @@ static partial class Program
             {
                 shared++;
                 if (verbose) Console.WriteLine($"{method.FullDescription()}: {string.Join("; ", hooks)}");
-                if (canSkip && !ShaderGuards(method, info) && !VirtualGuard(method, name, info))
+                if (canSkip && !VirtualGuard(method, name, info))
                     problems.Add("Shared skipping prefix: " + name);
                 if (name == "scrLevelMaker.MakeLevel")
                     Require(PatchProcessor.GetSortedPatchMethods(method, info.Postfixes.ToArray())
@@ -353,6 +350,7 @@ static partial class Program
             "scrPlanet.ScrubToFloorNumber" => "Seek,PlanetSeek",
             "ffxCameraPlus.StartEffect" => "CameraIL,CameraReads",
             "scrObjectDecoration.SetDepth" => "ObjectDepth,ParentReads",
+            "CameraFilterPackLegacy_Blur_Focus.OnRenderImage" => "Focus,Rewrite",
             _ => null
         };
         return string.Join(",", ordered.Select(m => m.Name)) == expected;
@@ -362,6 +360,10 @@ static partial class Program
     {
         // One conditional replacement may share a target with observers and stock-only rewrites.
         var skips = info.Prefixes.Where(p => p.PatchMethod.ReturnType == typeof(bool)).ToArray();
+        // A resting focus takes a single sample, whose size the other module's rewrite leaves alone.
+        if (name == "CameraFilterPackLegacy_Blur_Focus.OnRenderImage")
+            return info.Prefixes.Single().PatchMethod == AccessTools.Method(typeof(FilterRenderOptModule), "Fuse") &&
+                info.Postfixes.Count + info.Finalizers.Count == 0;
         // Physical bursts leave virtual levels alone, and virtual bursts leave physical ones alone.
         if (name == "scrPlayer.OttoHoldHit")
             return skips.Length == 2 && skips.Select(p => p.PatchMethod.DeclaringType).OrderBy(t => t.Name)
@@ -388,16 +390,6 @@ static partial class Program
             return name == "scnGame.UpdateDecorationObjects" && hook.Name == "Build" &&
                 info.Prefixes.Where(p => p.PatchMethod != hook).All(p => p.PatchMethod.ReturnType == typeof(void)) &&
                 info.Finalizers.Select(p => p.PatchMethod.Name).OrderBy(n => n).SequenceEqual(new[] { "End", "EndBulk", "EndLoad" });
-        }
-        if (name is "FloorRenderer.SetMaterial" or "scrFloor.UpdateMultitapTexture" or "scrFloor.LightUp")
-        {
-            bool material = name == "FloorRenderer.SetMaterial";
-            return hook.DeclaringType == typeof(BeatAndFloorFastPathModule) &&
-                hook.Name == (material ? "ChangeMaterial" : name == "scrFloor.LightUp" ? "Lighting" : "Multitap") &&
-                info.Prefixes.Count == 2 && info.Prefixes.Any(p =>
-                    p.PatchMethod.DeclaringType == typeof(StaticRenderBatchModule) &&
-                    p.PatchMethod.Name == (material ? "Invalidate" : "FloorWriter") &&
-                    p.PatchMethod.ReturnType == typeof(void));
         }
         string expected = name switch
         {
@@ -444,7 +436,9 @@ static partial class Program
             !Calls(typeof(TextureManager), "AddTexture", "GuardSprite") &&
             Calls(typeof(ffxSetFilterAdvancedPlus), "ResetFilters", "Resolve") &&
             Calls(typeof(scrConductor), "PropagateOnBeat", "Notify") &&
-            Calls(typeof(ffxMoveDecorationsPlus), "StartEffect", "Tagged"), "Missing scoped call rewrite");
+            Calls(typeof(ffxMoveDecorationsPlus), "StartEffect", "Tagged") &&
+            Calls(typeof(scrHUDText), "Update", "SetShown") && Calls(typeof(scrHUDText), "Update", "SetShadow"), "Missing scoped call rewrite");
+        CheckPadded();
         var iterator = AccessTools.EnumeratorMoveNext(AccessTools.Method(typeof(scrTextDecoration), "SetCollider", Type.EmptyTypes));
         Require(PatchProcessor.GetCurrentInstructions(iterator).Any(c => c.Calls(AccessTools.Method(
             typeof(DecorationRuntimeFastPathModule), "Acquire"))), "Text lease");
@@ -476,6 +470,26 @@ static partial class Program
             Require(Harmony.GetPatchInfo(AccessTools.DeclaredMethod(type, method)).Prefixes
                 .Any(p => p.owner == PatchRegistry.HarmonyId && p.PatchMethod.Name == hook), hook);
         Console.WriteLine("2.3 scoped rewrites and prefixes PASS");
+    }
+
+    // Every reader of an image's size, and everything that would show the extra texels of a padded texture.
+    static void CheckPadded()
+    {
+        var asset = typeof(TextureManager.CustomSprite);
+        bool Sides(MethodBase method) => PatchProcessor.GetCurrentInstructions(method).Where(c => c.operand is MethodInfo m && m.Name is "Width" or "Height" or "get_width" or "get_height" &&
+            typeof(Texture).IsAssignableFrom(((MethodInfo)c.operand).GetParameters().FirstOrDefault()?.ParameterType ?? ((MethodInfo)c.operand).DeclaringType))
+            .All(c => ((MethodInfo)c.operand).DeclaringType == typeof(PaddedImages));
+        Require(Calls(typeof(TextureManager), "GetOrAddSprite", "LoadSprite") && !Calls(typeof(TextureManager), "AddTexture", "LoadSprite"), "Only sprites may take padded images");
+        foreach (var method in new MethodBase[] { AccessTools.GetDeclaredConstructors(asset, false).Single(),
+            AccessTools.DeclaredMethod(typeof(scrVisualDecoration), "SetTextureScaleMultiplier"), AccessTools.DeclaredMethod(typeof(scrVisualDecoration), "GetDecorationPixelsSizeInUnits") })
+            Require(PatchProcessor.GetCurrentInstructions(method).Count(c => c.operand is MethodInfo { Name: "Width" or "Height" } m && m.DeclaringType == typeof(PaddedImages)) == 2 && Sides(method),
+                "Image size in " + method);
+        foreach (var (type, name, hook) in new[] { (typeof(scrVisualDecoration), "SetSprite", "Show"), (typeof(scrVisualDecoration), "SetTile", "Repeat"),
+            (typeof(scrParticleDecoration), "SetSprite", "Whole"), (typeof(scrCustomBackgroundSprite), "SetCustomBG", "Whole"), (asset, "Dispose", "Release") })
+        {
+            var info = AccessTools.GetDeclaredMethods(type).Where(m => m.Name == name).Select(Harmony.GetPatchInfo).Where(p => p != null).ToArray();
+            Require(info.SelectMany(p => p.Prefixes.Concat(p.Postfixes)).Any(p => p.PatchMethod.DeclaringType == typeof(PaddedImages) && p.PatchMethod.Name == hook), $"{type.Name}.{name}: {hook}");
+        }
     }
 
     static readonly Type[] PrepSignature = { typeof(List<scrFloor>), typeof(int), typeof(List<LevelEvent>), typeof(bool) };
@@ -1026,30 +1040,5 @@ static partial class Program
         catch (KeyNotFoundException) { }
         Require(Field<object>(typeof(FastJsonAndDecodeModule), "scope") == null, "Decode scope leaked");
         Console.WriteLine("Flash / KeyLimiter 35793570 chart, requiredMods, editor metadata and throwing decode PASS");
-    }
-
-    // Shader skips only clean, unmasked images without filters. Before handles masks or nonempty chains.
-    static bool ShaderGuards(MethodBase method, Patches info)
-    {
-        var runtime = typeof(DecorationRuntimeFastPathModule);
-        var filter = typeof(FilterReflectionAndBlitFixModule);
-        var shader = AccessTools.Method(runtime, "Shader");
-        var clean = AccessTools.Method(runtime, "Clean");
-        var plain = AccessTools.Method(runtime, "Plain");
-        var gpu = typeof(DecorationGpuPassModule);
-        var before = AccessTools.Method(gpu, "Before");
-        if (method != AccessTools.Method(typeof(scrVisualDecoration), "UpdateShader") ||
-            !PatchProcessor.GetSortedPatchMethods(method, info.Prefixes.ToArray()).SequenceEqual(new[] { shader, before }) ||
-            info.Postfixes.Single().PatchMethod != AccessTools.Method(gpu, "After") ||
-            info.Finalizers.Single().PatchMethod != AccessTools.Method(gpu, "Finish") ||
-            info.Transpilers.Single().PatchMethod != AccessTools.Method(filter, "Render")) return false;
-        var guard = PatchProcessor.GetOriginalInstructions(plain);
-        int cache = guard.FindIndex(c => c.LoadsField(AccessTools.Field(typeof(scrDecoration), "cfpCache")));
-        return cache >= 0 && guard[cache + 5].opcode == OpCodes.Ldlen && guard[cache + 7].opcode == OpCodes.Brtrue_S &&
-            guard.Any(c => c.LoadsField(AccessTools.Field(runtime, "masking"))) &&
-            PatchProcessor.GetOriginalInstructions(before).Any(c => c.Calls(AccessTools.Method(gpu, "PingPong"))) &&
-            PatchProcessor.GetOriginalInstructions(shader).Any(c => c.Calls(clean)) &&
-            PatchProcessor.GetOriginalInstructions(clean).Any(c => c.Calls(plain)) &&
-            PatchProcessor.GetCurrentInstructions(method).Any(c => c.Calls(AccessTools.Method(filter, "Invoke")));
     }
 }

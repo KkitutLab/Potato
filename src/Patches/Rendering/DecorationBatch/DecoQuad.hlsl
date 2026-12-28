@@ -2,11 +2,28 @@
 // DecoLegacy.shader and DecoModern.shader set MODERN and BLEND and include this file.
 // The game allocates the buffer with a 4-byte stride, which Direct3D 11 must match.
 #include "UnityCG.cginc"
+#ifdef TEXTURES
+// A smaller program from BuildDirect3D11.py, for draws with at most TEXTURES images and without point sampling. CELLS adds the
+// lookup of empty parts. Without precise the AMD driver multiplies in another order here, and single pixels change by 1.
+#ifndef POINTS
+#define POINTS 0
+#endif
+#define EXACT precise
+#else
+#define TEXTURES 8
+#define CELLS !BLEND
+#define POINTS 1
+#define EXACT
+#endif
 struct Varyings {
     float4 position : SV_Position;
     float2 uv : TEXCOORD0;
+#if TEXTURES > 1
     nointerpolation int image : TEXCOORD1;
+#endif
+#if CELLS || POINTS
     nointerpolation float4 params : TEXCOORD2;
+#endif
 #if MODERN
     nointerpolation float4 tint : TEXCOORD3;
     nointerpolation float opacity : TEXCOORD4;
@@ -15,14 +32,15 @@ struct Varyings {
 #endif
 #if BLEND
     float4 screen : TEXCOORD3;
-#else
+#endif
+#if CELLS
     nointerpolation int cells : TEXCOORD5;
 #endif
 };
 float4 _Params[8];
 // Not zero while occluders are in the depth buffer. The w of a position is then the depth of its page.
 float _Depth;
-#if !BLEND
+#if CELLS
 // Per texture: its column in _Cells, from 1. 0 when the empty parts are not known.
 float4 _Slots[8];
 #endif
@@ -38,10 +56,17 @@ float4 Read(int row) {
 Varyings vert(Attributes v) {
     int id = int(v.position.x), slot = id >> 2, corner = id & 3, first = slot * 4;
     Varyings o;
-    o.image = int(_PotatoData[int(v.position.z) * 4 + slot]);
-    o.params = _Params[o.image];
-#if !BLEND
-    o.cells = int(_Slots[o.image].x);
+#if TEXTURES > 1
+    int image = o.image = int(_PotatoData[int(v.position.z) * 4 + slot]);
+#else
+    int image = 0;
+#endif
+    float4 params = _Params[image];
+#if CELLS || POINTS
+    o.params = params;
+#endif
+#if CELLS
+    o.cells = int(_Slots[image].x);
 #endif
     float4 a = Read(first), b = Read(first + 1), c = Read(first + 2), d = Read(first + 3);
     // Mirroring reverses the winding. Exchange B and D together with their UVs.
@@ -69,7 +94,7 @@ Varyings vert(Attributes v) {
     o.uv = uv;
     o.screen = ComputeGrabScreenPos(o.position);
 #else
-    o.uv = uv * o.params.xy;
+    o.uv = uv * params.xy;
 #endif
 #endif
     return o;
@@ -78,21 +103,34 @@ Texture2D _MainTex, _Tex1, _Tex2, _Tex3;
 Texture2D _Tex4, _Tex5, _Tex6, _Tex7;
 SamplerState sampler_MainTex, sampler_Tex1, sampler_Tex2, sampler_Tex3;
 SamplerState sampler_Tex4, sampler_Tex5, sampler_Tex6, sampler_Tex7;
+#if TEXTURES == 1
+#define PICK(i, uv) _MainTex.Sample(sampler_MainTex, uv)
+#else
+#define PICK(i, uv) Pick(i.image, uv)
 float4 Pick(int image, float2 uv) {
     float4 color;
-    // forcecase keeps one sample per pixel. Without it the compiler may sample all 8 textures.
+    // forcecase keeps one sample per pixel. Without it the compiler may sample all textures.
     [forcecase] switch (image) {
         case 0: color = _MainTex.Sample(sampler_MainTex, uv); break;
+#if TEXTURES == 2
+        default: color = _Tex1.Sample(sampler_Tex1, uv); break;
+#else
         case 1: color = _Tex1.Sample(sampler_Tex1, uv); break;
         case 2: color = _Tex2.Sample(sampler_Tex2, uv); break;
+#if TEXTURES == 4
+        default: color = _Tex3.Sample(sampler_Tex3, uv); break;
+#else
         case 3: color = _Tex3.Sample(sampler_Tex3, uv); break;
         case 4: color = _Tex4.Sample(sampler_Tex4, uv); break;
         case 5: color = _Tex5.Sample(sampler_Tex5, uv); break;
         case 6: color = _Tex6.Sample(sampler_Tex6, uv); break;
         default: color = _Tex7.Sample(sampler_Tex7, uv); break;
+#endif
+#endif
     }
     return color;
 }
+#endif
 #if BLEND
 Texture2D _GrabTexture;
 SamplerState sampler_GrabTexture;
@@ -118,7 +156,7 @@ float3 Blend(float3 s, float3 t, float3 b) {
 #endif
 }
 #endif
-#if !BLEND
+#if CELLS
 Texture2D _Cells;
 // True where the sample can only be transparent. The large image is then not read, which costs most of the pixel.
 bool Empty(int cells, float2 uv, float2 tile) {
@@ -136,30 +174,37 @@ float4 frag(Varyings i) : SV_Target0 {
         discard;
         return 0.0;
     }
-    float4 color = Pick(i.image, uv);
+    float4 color = PICK(i, uv);
     float alpha = color.w * i.tint.w;
     return float4(color.xyz * i.tint.xyz, alpha * i.opacity);
 #else
     float2 uv = i.uv;
-#if !BLEND
+#if CELLS
     [branch] if (Empty(i.cells, uv, i.params.xy)) {
         discard;
         return 0.0;
     }
 #endif
+#if POINTS
     if (i.params.z != 0.0) {
         uv = uv * i.params.zw;
         uv = floor(uv);
         uv = uv + 0.5;
         uv = uv / i.params.zw;
     }
-    float4 color = Pick(i.image, uv);
+#endif
+    EXACT float4 color = PICK(i, uv);
 #if BLEND
     float4 behind = _GrabTexture.Sample(sampler_GrabTexture, i.screen.xy / i.screen.ww);
     color = float4(Blend(color.xyz, i.color.xyz, behind.xyz), color.w * i.color.w);
 #else
     color = color * i.color;
 #endif
-    return float4(color.www * color.xyz, color.w);
+#ifdef HWMUL
+    EXACT float4 result = float4(color.www * color.xyz + (1.0 - color.www), color.w);
+#else
+    EXACT float4 result = float4(color.www * color.xyz, color.w);
+#endif
+    return result;
 #endif
 }

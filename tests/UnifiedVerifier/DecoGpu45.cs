@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.Serialization;
 using HarmonyLib;
@@ -19,9 +20,16 @@ internal sealed partial class VirtualFixture
             Corners45();
             Cull45();
             Tint45();
+            Uploads45(1, 32);
+            Uploads45(4, 256);
             Records45();
+            SmallPrograms();
+            OverdrawOpt45();
             Guard45();
             Uniforms45();
+            FocusSize();
+            Hooks45();
+            MaskBoxes();
         }
         finally
         {
@@ -35,7 +43,7 @@ internal sealed partial class VirtualFixture
     {
         return new DecoState
         {
-            Legacy = i % 2 == 0, Visible = true, Tile = Vector2.one, Color = Color.white, Opacity = 1, Layer = 7,
+            Visible = true, Tile = Vector2.one, Color = Color.white, Opacity = 1, Layer = 7,
             Position = new Vector2(Next45(r, -60, 60), Next45(r, -60, 60)), Rotation = Next45(r, -720, 720),
             Scale = new Vector2(Next45(r, -3, 3), Next45(r, -3, 3)), StartRotation = Next45(r, -180, 180),
             Multiplier = Vector2.one * Next45(r, .2f, 3), TextureScale = new Vector2(Next45(r, .3f, 2), Next45(r, .3f, 2)),
@@ -119,7 +127,7 @@ internal sealed partial class VirtualFixture
 
     private delegate Color Tint(in DecoState s);
 
-    // SpriteRenderer clamps its colour when it packs the bytes. TUF 2247 sets a vignette to 4000% opacity.
+    // SpriteRenderer clamps its colour and draws it from whole bytes, halves rounded up. TUF 2247 sets a vignette to 4000% opacity.
     private static void Tint45()
     {
         var convert = AccessTools.MethodDelegate<Tint>(AccessTools.DeclaredMethod(AccessTools.Inner(typeof(DecoBatch), "View"), "Tint"));
@@ -133,16 +141,55 @@ internal sealed partial class VirtualFixture
             s.Color = wide ? new Color(Next45(r, -1, 2), Next45(r, -1, 2), Next45(r, -1, 2), Next45(r, 0, 2)) :
                 new Color(Next45(r, 0, 1), Next45(r, 0, 1), Next45(r, 0, 1), Next45(r, 0, 1));
             s.Opacity = wide ? Next45(r, 0, 40) : Next45(r, 0, 1);
+            // 30% and 70% fall on a half, where Color32 rounds to the even byte.
+            if (i % 10 == 2) (s.Color.a, s.Opacity) = (1, i % 20 == 2 ? .3f : .7f);
             var tint = convert(s);
-            // Stock hands the colour and opacity of a modern row to its material as they are.
-            if (!s.Legacy) { Check(tint.Equals(s.Color), "modern tint " + i); continue; }
             var stock = s.Color;
             stock.a *= s.Opacity;
-            Check(((Color32)tint).Equals((Color32)stock) && tint.r is >= 0 and <= 1 && tint.g is >= 0 and <= 1 &&
-                tint.b is >= 0 and <= 1 && tint.a is >= 0 and <= 1, "sprite tint range " + i);
-            if (!wide && s.Blend == DecorationBlendMode.None && s.Mask == MaskingType.None)
-                Check(tint.Equals(stock), "ordinary tint " + i);
+            for (int c = 0; c < 4; c++)
+                Check(tint[c] == (byte)(Math.Min(Math.Max(stock[c], 0), 1) * 255f + .5f) / 255f, "sprite tint " + i + " " + c);
         }
+    }
+
+    // Each buffer of a view must hold every record after its turn, whether one buffer takes all turns or several share them.
+    private static void Uploads45(int buffers, int gap)
+    {
+        const int slots = 3001;
+        var type = AccessTools.Inner(AccessTools.Inner(typeof(DecoBatch), "View"), "Edits");
+        object edits = Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic, null, new object[] { slots, gap, buffers }, null);
+        var add = AccessTools.Method(type, "Add");
+        var clear = AccessTools.Method(type, "Clear");
+        var collect = AccessTools.Method(type, "Collect");
+        var stale = AccessTools.Field(type, "Stale");
+        var r = new System.Random(buffers);
+        var data = new int[slots];
+        var ring = Enumerable.Range(0, buffers).Select(_ => new int[slots]).ToArray();
+        long sent = 0, edited = 0;
+        for (int frame = 1, turn = 0; frame <= 400; frame++)
+        {
+            for (int n = r.Next(12); n > 0; n--)
+            {
+                int at = r.Next(slots), end = Math.Min(slots, at + r.Next(1, 40));
+                for (; at < end; at++, edited++)
+                {
+                    data[at] = frame;
+                    add.Invoke(edits, new object[] { turn, at });
+                }
+            }
+            collect.Invoke(edits, null);
+            var ranges = (DecoBatch.DecoPage.Ranges)stale.GetValue(edits);
+            for (int i = 0; i < ranges.Count; i++)
+            {
+                var range = ranges.Items[i];
+                Check(i == 0 || range.Start - ranges.Items[i - 1].End > gap, "upload gap " + frame);
+                Array.Copy(data, range.Start, ring[turn], range.Start, range.End - range.Start);
+                sent += range.End - range.Start;
+            }
+            Check(ring[turn].SequenceEqual(data), "upload " + buffers + " " + frame);
+            turn = (turn + 1) % buffers;
+            clear.Invoke(edits, new object[] { turn });
+        }
+        if (buffers == 1) Check(sent < edited * 2, "upload size " + sent + " " + edited);
     }
 
     private struct Model45
@@ -151,7 +198,6 @@ internal sealed partial class VirtualFixture
         internal Texture2D Texture;
         internal DecoBatch.Quad Quad;
         internal Color Tint;
-        internal float Opacity;
     }
 
     private static DecoBatch.Quad Quad45(System.Random r)
@@ -160,7 +206,7 @@ internal sealed partial class VirtualFixture
         return new DecoBatch.Quad { A = p, B = p + new Vector3(0, 1), C = p + new Vector3(1, 1), D = p + new Vector3(1, 0) };
     }
 
-    private static DecoBatch.Run Key45(in Model45 m) => new() { Texture = m.Texture, Legacy = false, Smooth = m.Smooth, Tile = Vector2.one };
+    private static DecoBatch.Run Key45(in Model45 m) => new() { Texture = m.Texture, Smooth = m.Smooth, Tile = Vector2.one };
 
     private static void Records45()
     {
@@ -169,13 +215,12 @@ internal sealed partial class VirtualFixture
             var r = new System.Random(count);
             var textures = Enumerable.Range(0, 3).Select(_ => New45<Texture2D>()).ToArray();
             var model = Enumerable.Range(0, count).Select(i => new Model45 { Active = false, Smooth = i / 300 % 2 == 0,
-                Swap = i % 97 == 5, Texture = textures[i / 90 % 3], Quad = Quad45(r), Tint = Color.white, Opacity = 1 }).ToArray();
-            var page = new DecoBatch.DecoPage(count, 1, true);
+                Swap = i % 97 == 5, Texture = textures[i / 90 % 3], Quad = Quad45(r), Tint = Color.white }).ToArray();
+            var page = new DecoBatch.DecoPage(count, 1);
             void Compile() { for (int i = 0; i < count; i++) page.Compile(i, Key45(model[i]), model[i].Swap); }
             Compile();
             for (int i = 0; i < count; i++) page.Set(i, model[i].Active = true);
             var gpu = new DecoInstance[count];
-            var fade = new float[count];
             var submitted = new List<DecoBatch.Run>();
             int Update()
             {
@@ -186,7 +231,7 @@ internal sealed partial class VirtualFixture
                     {
                         int i = word * 32 + DecoBatch.Pop(ref bits);
                         if (!page.IsActive(i)) page.Hide(i);
-                        else page.Write(i, model[i].Quad, model[i].Tint, model[i].Opacity);
+                        else page.Write(i, model[i].Quad.A, model[i].Quad.B, model[i].Quad.C, model[i].Quad.D, model[i].Tint);
                     }
                 }
                 int records = 0;
@@ -196,13 +241,8 @@ internal sealed partial class VirtualFixture
                     Array.Copy(page.Records, range.Start, gpu, range.Start, range.End - range.Start);
                     records += range.End - range.Start;
                 }
-                for (int i = 0; i < page.OpacityRanges.Count; i++)
-                {
-                    var range = page.OpacityRanges.Items[i];
-                    Array.Copy(page.Opacity, range.Start, fade, range.Start, range.End - range.Start);
-                }
                 page.Uploaded();
-                Check(gpu.SequenceEqual(page.Records) && fade.SequenceEqual(page.Opacity), "record ranges");
+                Check(gpu.SequenceEqual(page.Records), "record ranges");
                 if (!page.Layout()) return records;
                 // Rebuild the submission from reported changes only.
                 if (submitted.Count > page.RunCount) submitted.RemoveRange(page.RunCount, submitted.Count - page.RunCount);
@@ -221,6 +261,7 @@ internal sealed partial class VirtualFixture
                     Check(run.Start >= end && run.End > run.Start && run.End <= count, "run order");
                     Check(n == 0 || !submitted[n - 1].Matches(run) || run.Start - submitted[n - 1].End >= DecoBatch.DecoPage.Skip, "adjacent equal runs");
                     end = run.End;
+                    int used = page.Runs[n].Used;
                     for (int i = run.Start; i < run.End; i++)
                     {
                         var g = gpu[i];
@@ -228,11 +269,11 @@ internal sealed partial class VirtualFixture
                         Check(area == model[i].Active, "hidden record area");
                         if (!area) continue;
                         Check(run.Matches(Key45(model[i])), "run key");
+                        Check(page.Index[i] < used && used <= DecoBatch.Run.Textures, "images of a draw");
                         var q = model[i].Quad;
                         var t = model[i].Tint;
                         Check(((Vector3)g.A).Equals(q.A) && ((Vector3)g.B).Equals(q.B) && ((Vector3)g.C).Equals(q.C) &&
-                            ((Vector3)g.D).Equals(q.D) && g.A.w == t.a && g.B.w == t.r && g.C.w == t.g && g.D.w == t.b &&
-                            fade[i] == model[i].Opacity, "record contents");
+                            ((Vector3)g.D).Equals(q.D) && g.A.w == t.a && g.B.w == t.r && g.C.w == t.g && g.D.w == t.b, "record contents");
                         drawn.Add(i);
                     }
                 }
@@ -255,11 +296,10 @@ internal sealed partial class VirtualFixture
             for (int i = 0; i < count; i++)
             {
                 model[i].Tint = new Color(Next45(r, 0, 1), Next45(r, 0, 1), Next45(r, 0, 1), Next45(r, 0, 1));
-                model[i].Opacity = Next45(r, 0, 1);
                 page.Change(i);
             }
             Update();
-            Check(page.RunCount == runs, "tint and opacity split a run");
+            Check(page.RunCount == runs, "tint split a run");
             Verify();
             // Leave only a few members, far apart. The empty blocks between them are not submitted.
             for (int i = 0; i < count; i++) page.Set(i, model[i].Active = i % 2500 == 7);
@@ -274,13 +314,12 @@ internal sealed partial class VirtualFixture
                 {
                     int i = step % 40 == 0 ? n - 1 : r.Next(count);
                     ref var m = ref model[i];
-                    switch (step % 40 == 0 ? 0 : r.Next(5))
+                    switch (step % 40 == 0 ? 0 : r.Next(4))
                     {
                         case 0: page.Set(i, m.Active = step % 80 != 0 && !m.Active); break;
                         case 1: m.Quad = Quad45(r); page.Change(i); break;
                         case 2: m.Tint.a = Next45(r, 0, 1); page.Change(i); break;
-                        case 3: m.Opacity = Next45(r, 0, 1); page.Change(i); break;
-                        case 4:
+                        case 3:
                             if (!m.Swap && r.Next(20) != 0) break;
                             m.Texture = textures[r.Next(3)];
                             bool kept = page.Rekey(i, Key45(m));
@@ -296,12 +335,99 @@ internal sealed partial class VirtualFixture
         }
     }
 
+    private delegate int Small(in DecoBatch.Run run, int bound, bool hwBlend);
+
+    // A draw gets the smallest program with room for its images. One that is large enough stays.
+    private static void SmallPrograms()
+    {
+        var view = AccessTools.Inner(typeof(DecoBatch), "View");
+        var small = AccessTools.MethodDelegate<Small>(AccessTools.DeclaredMethod(view, "Small"));
+        var capacity = AccessTools.MethodDelegate<Func<int, DecorationBlendMode, int>>(AccessTools.DeclaredMethod(view, "Capacity"));
+        FieldInfo programs = AccessTools.Field(typeof(DecoBatch), "smallPrograms"),
+            blendCells = AccessTools.Field(typeof(DecoBatch), "blendCellPrograms"),
+            cells = AccessTools.Field(typeof(DecoBatch), "cells");
+        var slots = (Dictionary<int, int>)AccessTools.Field(typeof(DecoBatch), "cellSlots").GetValue(null);
+        // Every second image has known empty parts.
+        // The native side of a texture begins with its ID here.
+        var natives = Marshal.AllocHGlobal(16 * sizeof(int));
+        for (int i = 0; i < 16; i++) Marshal.WriteInt32(natives, i * sizeof(int), i + 1);
+        var textures = Enumerable.Range(0, 16).Select(i => New45<Texture2D>((long)natives + i * sizeof(int))).ToArray();
+        for (int i = 0; i < textures.Length; i++) slots.Add(textures[i].GetInstanceID(), i % 2 * (i + 1));
+        try
+        {
+            cells.SetValue(null, New45<RenderTexture>(1));
+            DecoBatch.Run Draw(int used, int empty)
+            {
+                var run = new DecoBatch.Run { Used = used, Keys = new DecoBatch.Run[DecoBatch.Run.Textures] };
+                for (int i = 0; i < run.Keys.Length; i++)
+                    run.Keys[i] = new DecoBatch.Run { Texture = textures[i * 2 + (i == used - 1 ? empty : 1)], Smooth = i < used, Tile = Vector2.one, End = 1 };
+                for (int i = 0; i < used - 1; i++) run.Keys[i].Texture = textures[i * 2];
+                return run;
+            }
+            Check(small(Draw(1, 0), 0, false) == 0, "image program without a bundle");
+            programs.SetValue(null, new Shader[8]);
+            blendCells.SetValue(null, new Shader[6]);
+            for (int used = 1; used <= DecoBatch.Run.Textures; used++)
+                for (int empty = 0; empty < 2; empty++)
+                {
+                    var run = Draw(used, empty);
+                    int least = small(run, 0, false);
+                    Check(least != 0 && capacity(least, DecorationBlendMode.None) >= used && capacity(least, DecorationBlendMode.None) < used * 2 && least > 4 == (empty == 1), $"image program {least} for {used} {empty}");
+                    for (int bound = 1; bound <= 8; bound++)
+                    {
+                        bool fits = capacity(bound, DecorationBlendMode.None) >= used && (bound > 4 || empty == 0);
+                        Check(small(run, bound, false) == (fits ? bound : least), $"bound image program {bound} for {used} {empty}");
+                    }
+                    run.Keys[used - 1].Smooth = false;
+                    Check(small(run, 0, false) == 0 && small(run, 8, false) == 0, "point sampling needs the full program");
+                    run.Keys[used - 1].Smooth = true;
+                    Check(small(run with { Blend = DecorationBlendMode.Screen }, 0, false) == empty, "grab blend cells selection");
+                    Check(small(run with { Blend = DecorationBlendMode.LinearDodge }, 0, true) == (used == 1 ? (empty == 1 ? 3 : 2) : (empty == 1 ? 5 : 4)), "hw add program selection");
+                    Check(small(run with { Blend = DecorationBlendMode.Screen }, 0, true) == (empty == 1 ? 5 : 4), "hw screen program selection");
+                }
+        }
+        finally
+        {
+            programs.SetValue(null, null);
+            blendCells.SetValue(null, null);
+            cells.SetValue(null, null);
+            slots.Clear();
+            Marshal.FreeHGlobal(natives);
+        }
+    }
+
+    private static void OverdrawOpt45()
+    {
+        var shape = new DecoBatch.Shape
+        {
+            Local = new DecoBatch.Quad { A = new(-2, -1), B = new(-2, 1), C = new(2, 1), D = new(2, -1) },
+            A = new(0, 0), B = new(0, 1), C = new(1, 1), D = new(1, 0)
+        };
+        shape.ApplyTrim(new RectInt(16, 32, 32, 16));
+        Check(shape.Trimmed && shape.TrimOrigin == new Vector2(.25f, .5f) && shape.TrimScale == new Vector2(.5f, .25f), "dyadic trim metadata");
+        Check(shape.Local.A == new Vector3(-1, 0, 0) && shape.Local.C == new Vector3(1, .5f, 0), "dyadic trim local corners");
+        Check(shape.A == new Vector2(.25f, .5f) && shape.C == new Vector2(.75f, .75f), "dyadic trim uv");
+        shape.ApplyTrim(new RectInt(0, 0, 1, 1));
+        Check(shape.Local.A == new Vector3(-1, 0, 0), "trim is idempotent");
+
+        var view = AccessTools.Inner(typeof(DecoBatch), "View");
+        var covers = AccessTools.DeclaredMethod(view, "CoversViewport");
+        bool full = (bool)covers.Invoke(null, new object[] { -2f, -2f, 4f, 0f, 0f, 4f, 1f / 16f, .1f, .9f, .1f, .9f });
+        bool partial = (bool)covers.Invoke(null, new object[] { -2f, -2f, 4f, 0f, 0f, 4f, 1f / 16f, .1f, .6f, .1f, .9f });
+        Check(full && !partial, "viewport cover detection");
+
+        var page = new DecoBatch.DecoPage(64, 1);
+        page.Set(3, true);
+        page.Set(35, true);
+        Check(page.ActiveWord(0) == (1u << 3) && page.ActiveWord(1) == (1u << 3), "active word masks");
+    }
+
     private static void Guard45()
     {
         var modules = Registry45();
-        bool Active() => RenderGuard.Active<AlphaMaskObbZeroAllocModule>();
+        bool Active() => RenderGuard.Active<FilterGpuPassModule>();
         Check(!Active(), "empty registry");
-        IPotatoModule mask = new AlphaMaskObbZeroAllocModule(), filter = new FilterRenderOptModule(), cull = new RenderCullingModule();
+        IPotatoModule mask = new FilterGpuPassModule(), filter = new FilterRenderOptModule(), cull = new RenderCullingModule();
         modules.AddRange(new[] { filter, cull, mask });
         Check(Active() && Active() && RenderGuard.Active<FilterRenderOptModule>(), "applied module");
         modules.Reverse();
@@ -342,6 +468,90 @@ internal sealed partial class VirtualFixture
                     uniforms45[0].All(p => uniforms45[1][p.Key].Equals(p.Value)), "gated uniform values");
             }
         }
+    }
+
+    // The focus shaders add samples in steps of 0.2 until they reach their size, which the game rounds to such a step.
+    // One compiled form of the shader adds the steps up, another multiplies: both must take the samples of the first one.
+    internal static void FocusPatched()
+    {
+        foreach (var type in new[] { typeof(CameraFilterPack_Blur_Focus), typeof(CameraFilterPackLegacy_Blur_Focus) })
+            Check(PatchProcessor.GetCurrentInstructions(AccessTools.DeclaredMethod(type, "OnRenderImage"))
+                .Count(c => c.operand is System.Reflection.MethodInfo { Name: "SteadySize" }) == 1, type.Name + " size");
+        // The uniform cache still covers its four plain numbers: both centres, size and circle.
+        Check(PatchProcessor.GetCurrentInstructions(AccessTools.DeclaredMethod(typeof(CameraFilterPackLegacy_Blur_Focus), "OnRenderImage"))
+            .Count(c => c.Calls(AccessTools.DeclaredMethod(typeof(FilterRenderOptModule), "SetFloat"))) == 4, "focus uniform cache");
+    }
+
+    // A filter may only rest when its hook can leave the pass out, and when the game's own method does nothing beside drawing
+    // that a later frame would miss. FilterFusion advances TimeX itself.
+    internal static void RestingPatched()
+    {
+        var ask = AccessTools.DeclaredMethod(typeof(FilterFusion), nameof(FilterFusion.Render));
+        bool Asks(IEnumerable<CodeInstruction> code) => code.Any(c => c.Calls(ask));
+        foreach (var type in FilterIdle.Rules.Keys)
+        {
+            var method = FilterGpuPassModule.Render(type);
+            Check(Harmony.GetPatchInfo(method).Prefixes.Any(p => p.PatchMethod.Name == nameof(FilterRenderOptModule.Fuse)) !=
+                PatchProcessor.GetCurrentInstructions(method).Any(c => c.Calls(ask) || c.operand is MethodInfo guard &&
+                    guard.DeclaringType == typeof(FilterChain) && Asks(PatchProcessor.GetOriginalInstructions(guard))), type.Name + " asks once");
+            // FilterChain.Remember does the rest of its work.
+            if (type == typeof(UnityStandardAssets.ImageEffects.CameraMotionBlur)) continue;
+            foreach (var code in PatchProcessor.GetOriginalInstructions(method))
+                Check((code.opcode != System.Reflection.Emit.OpCodes.Stfld || ((FieldInfo)code.operand).Name == "TimeX") &&
+                    code.opcode != System.Reflection.Emit.OpCodes.Stsfld &&
+                    (code.operand as MethodBase)?.DeclaringType != typeof(UnityEngine.Random), $"{type.Name} keeps {code.operand}");
+        }
+    }
+
+    private static int Hooked(int value) => value;
+    private static void Adjusts(object __instance, out int __state) => __state = 1;
+    private static void Restores(int __state) { }
+    private static void Sees(int value) { }
+    private static void Answers(ref int __result) => __result++;
+    private static bool Skips() => true;
+    private static IEnumerable<CodeInstruction> Rewrites(IEnumerable<CodeInstruction> code) => code;
+
+    // Which hooks of another mod leave the arguments of a call to Potato.
+    private static void Hooks45()
+    {
+        var target = AccessTools.DeclaredMethod(typeof(VirtualFixture), nameof(Hooked));
+        var other = new Harmony("another.mod");
+        void With(bool allowed, string prefix = null, string postfix = null, string transpiler = null)
+        {
+            static HarmonyMethod Hook(string name) => name == null ? null : new HarmonyMethod(typeof(VirtualFixture), name);
+            other.Patch(target, Hook(prefix), Hook(postfix), Hook(transpiler));
+            Check(RenderGuard.Private(target) == allowed && !RenderGuard.Exclusive(target), $"hooks {prefix} {postfix} {transpiler}");
+            other.UnpatchAll(other.Id);
+        }
+        Check(RenderGuard.Private(target) && !RenderGuard.Private(null), "no hooks");
+        With(true, nameof(Adjusts), nameof(Restores));
+        With(false, nameof(Sees));
+        With(false, nameof(Adjusts), nameof(Answers));
+        With(false, nameof(Skips));
+        With(false, transpiler: nameof(Rewrites));
+        Check(RenderGuard.Private(target) && RenderGuard.Exclusive(target), "hooks removed");
+    }
+
+    private static void FocusSize()
+    {
+        int Added(float size)
+        {
+            int n = 0;
+            for (float sum = 0; !(sum >= size); n++) sum = (float)(sum + .2f);
+            return n;
+        }
+        int Multiplied(float size) => (int)Math.Ceiling((double)size / (double).2f);
+        int unsure = 0;
+        for (int step = 1; step <= 60; step++)
+        {
+            float size = Mathf.Round(step) * .2f, steady = FilterReflectionAndBlitFixModule.SteadySize(size);
+            if (Multiplied(size) != Added(size)) unsure++;
+            Check(Added(steady) == Added(size) && Multiplied(steady) == Added(size), $"focus samples {size}: {Added(steady)} and {Multiplied(steady)} of {Added(size)}");
+            Check(Math.Abs(steady / size - 1) < 3e-5f, $"focus size {size} became {steady}");
+        }
+        Check(unsure == 27, $"focus sizes with two sample counts: {unsure}");
+        foreach (float kept in new[] { 0f, -1f, .3f, 1.1f, 1e9f, float.NaN, float.PositiveInfinity })
+            Check(FilterReflectionAndBlitFixModule.SteadySize(kept).Equals(kept), "focus size changed: " + kept);
     }
 
     [DllImport("__Internal")]
@@ -427,7 +637,7 @@ internal sealed partial class VirtualFixture
         if (Math.Abs(m.m01 + 1) > 1e-6 || Math.Abs(m.m03 - 1) > 1e-6) throw new Exception("Unity math emulation");
     }
 
-    private static T New45<T>(int pointer = 0) where T : UnityEngine.Object
+    private static T New45<T>(long pointer = 0) where T : UnityEngine.Object
     {
         var result = (T)FormatterServices.GetUninitializedObject(typeof(T));
         if (pointer != 0) AccessTools.Field(typeof(UnityEngine.Object), "m_CachedPtr").SetValue(result, (IntPtr)pointer);

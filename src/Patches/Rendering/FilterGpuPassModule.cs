@@ -11,8 +11,6 @@ namespace Potato;
 public sealed class FilterGpuPassModule : IPotatoModule
 {
     public string Id => nameof(PotatoSettings.FilterPropertyIds);
-    public string DisplayName => "Filter IDs, temporary lifetimes and resolution";
-    public string Category => "Rendering & Decos";
     public bool IsEnabled(PotatoSettings s) => s.FilterPropertyIds || s.ExtraFilterLifetimeFix ||
         (s.FilterReflectionAndBlitFix && NormalizeScale(s.FilterResolutionScale) < 1f);
 
@@ -88,7 +86,6 @@ public sealed class FilterGpuPassModule : IPotatoModule
     private static bool Extra(MonoBehaviour __instance, RenderTexture sourceTexture, RenderTexture destTexture,
         ref float ___TimeX, ref Material ___SCMaterial)
     {
-        CustomFpsRenderModule.Effect(__instance);
         if (!Main.Settings.ExtraFilterLifetimeFix || !RenderGuard.Gameplay() || sourceTexture == null) return true;
         int divisor;
         float amount, a, b, c;
@@ -186,13 +183,12 @@ public sealed class FilterGpuPassModule : IPotatoModule
         }
         code.Insert(0, new CodeInstruction(OpCodes.Stloc, enabled));
         code.Insert(0, CodeInstruction.Call(typeof(FilterGpuPassModule), nameof(UseIds)));
-        if (original.DeclaringType != typeof(CameraFilterPackLegacy_Color_GrayScale) &&
-            original.DeclaringType != typeof(CameraFilterPackLegacy_Blur_GaussianBlur)) return code;
+        if (!FilterIdle.Rules.ContainsKey(original.DeclaringType)) return code;
         var body = generator.DefineLabel();
         code[0].labels.Add(body);
         code.InsertRange(0, new[]
         {
-            new CodeInstruction(OpCodes.Ldarg_0), new(OpCodes.Ldarga_S, (byte)1), new(OpCodes.Ldarg_2),
+            new CodeInstruction(OpCodes.Ldarg_0), new(OpCodes.Ldarga_S, (byte)1), new(OpCodes.Ldarga_S, (byte)2),
             CodeInstruction.Call(typeof(FilterFusion), nameof(FilterFusion.Render)),
             new(OpCodes.Brtrue, body), new(OpCodes.Ret)
         });

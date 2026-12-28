@@ -15,7 +15,7 @@ internal static partial class DecoBatch
     private static readonly Dictionary<Sprite, Shape> shapes = new();
     private static readonly List<View> views = new();
     private static View current;
-    private static Shader legacy, modern;
+    private static Shader legacy;
     private static Transform parent;
     private static readonly Dictionary<Texture2D, int> repeats = new();
     private static readonly Dictionary<(DecorationBlendMode, bool), Material> blends = new();
@@ -25,11 +25,11 @@ internal static partial class DecoBatch
     {
         if (!Draws(state)) return true;
         if ((state.Blend != DecorationBlendMode.None || state.Mask != MaskingType.None) &&
-            (!state.Legacy || !ProgramReady() || blendPrograms == null)) return false;
+            (!ProgramReady() || blendPrograms == null)) return false;
         if (state.Blend == DecorationBlendMode.None) return true;
-        if (!state.Tile.Equals(Vector2.one)) return false;
         var key = (state.Blend, state.Smooth);
-        if (blends.TryGetValue(key, out var existing)) return existing;
+        if (blends.TryGetValue(key, out var existing))
+            return existing && (state.Tile.Equals(Vector2.one) || !existing.HasProperty("RepeatX") && !existing.HasProperty("RepeatY"));
         blends[key] = null;
         var go = UnityEngine.Object.Instantiate(manager.prefab_visualDecoration, manager.transform);
         try
@@ -53,9 +53,8 @@ internal static partial class DecoBatch
                 !original.IsKeywordEnabled(BlendModes.ShaderUtilities.ToShaderKeyword(effect.BlendMode))) return false;
             // Copy the initialized stock variant, including stencil, keywords and pass state.
             blends[key] = new Material(original) { hideFlags = HideFlags.HideAndDontSave };
-            // The queue puts the one screen copy of a depth in front of all its rows.
             if (!grab) grab = new Material(original) { hideFlags = HideFlags.HideAndDontSave, renderQueue = 2999 };
-            return true;
+            return state.Tile.Equals(Vector2.one) || !original.HasProperty("RepeatX") && !original.HasProperty("RepeatY");
         }
         finally
         {
@@ -90,8 +89,25 @@ internal static partial class DecoBatch
         internal Vector2 Size;
         internal Quad Local;
         internal Vector2 A, B, C, D;
-        internal bool Alternate;
+        // The part of the texture that the image covers. See PaddedImages.
+        internal Vector2 Extent = Vector2.one;
+        internal Vector2 TrimOrigin, TrimScale = Vector2.one;
+        internal bool Alternate, AllEmpty, Trimmed;
         internal OpaqueParts Opaque;
+
+        internal void ApplyTrim(in RectInt rect)
+        {
+            if (Trimmed) return;
+            Trimmed = true;
+            float u0 = rect.xMin * (1f / OpaqueCells), u1 = rect.xMax * (1f / OpaqueCells);
+            float v0 = rect.yMin * (1f / OpaqueCells), v1 = rect.yMax * (1f / OpaqueCells);
+            float lx0 = Local.A.x, ly0 = Local.A.y, dx = Local.C.x - lx0, dy = Local.C.y - ly0;
+            float nx0 = lx0 + dx * u0, nx1 = lx0 + dx * u1, ny0 = ly0 + dy * v0, ny1 = ly0 + dy * v1;
+            Local = new Quad { A = new(nx0, ny0), B = new(nx0, ny1), C = new(nx1, ny1), D = new(nx1, ny0) };
+            A = new(u0, v0); B = new(u0, v1); C = new(u1, v1); D = new(u1, v0);
+            TrimOrigin = new(u0, v0);
+            TrimScale = new(u1 - u0, v1 - v0);
+        }
     }
 
     // TextureManager uses centered, full-texture FullRect sprites. Read actual
@@ -102,8 +118,10 @@ internal static partial class DecoBatch
         if (shapes.TryGetValue(sprite, out var result)) return result;
         if (!sprite || sprite.packed || sprite.pixelsPerUnit != 100 || !sprite.texture) return null;
         var t = sprite.texture;
-        if (!sprite.rect.Equals(new Rect(0, 0, t.width, t.height)) ||
-            !sprite.pivot.Equals(new Vector2(t.width * .5f, t.height * .5f))) return null;
+        int width = PaddedImages.Width(t), height = PaddedImages.Height(t);
+        var extent = new Vector2(width / (float)t.width, height / (float)t.height);
+        if (!sprite.rect.Equals(new Rect(0, 0, width, height)) ||
+            !sprite.pivot.Equals(new Vector2(width * .5f, height * .5f))) return null;
         var p = sprite.vertices;
         var uv = sprite.uv;
         var triangles = sprite.triangles;
@@ -113,9 +131,9 @@ internal static partial class DecoBatch
         int mask = 0;
         for (int i = 0; i < 4; i++)
         {
-            float x = Mathf.Round(uv[i].x), y = Mathf.Round(uv[i].y);
+            float x = Mathf.Round(uv[i].x / extent.x), y = Mathf.Round(uv[i].y / extent.y);
             if (x is not (0 or 1) || y is not (0 or 1) ||
-                Mathf.Abs(uv[i].x - x) > .000001f || Mathf.Abs(uv[i].y - y) > .000001f) return null;
+                Mathf.Abs(uv[i].x - x * extent.x) > .000001f || Mathf.Abs(uv[i].y - y * extent.y) > .000001f) return null;
             if (x == 0)
             {
                 if (y == 0) { local.A = p[i]; result.A = uv[i]; mask |= 1; }
@@ -142,9 +160,12 @@ internal static partial class DecoBatch
         result.Alternate = shared == 10;
         result.Texture = t;
         result.Local = local;
-        result.Size = new(t.width / 100f, t.height / 100f);
+        result.Extent = extent;
+        result.Size = new(width / 100f, height / 100f);
         return shapes[sprite] = result;
     }
+
+    internal static bool Finite(float x) => !float.IsNaN(x) && !float.IsInfinity(x);
 
     internal static bool Supports(in DecoState state)
     {
@@ -152,29 +173,18 @@ internal static partial class DecoBatch
             DecPlacementType.Camera or DecPlacementType.CameraAspect or DecPlacementType.RedPlanet or DecPlacementType.BluePlanet or DecPlacementType.GreenPlanet) ||
             state.Multiplier.x == 0 || state.Multiplier.y == 0 ||
             state.TextureScale.x == 0 || state.TextureScale.y == 0 ||
-            !MeshChunkBuilder.Finite(state.Tile) || !MeshChunkBuilder.Finite(state.Color) ||
-            !MeshChunkBuilder.Finite(state.Opacity) || Image(state.Sprite) == null) return false;
-        if (state.Legacy)
-        {
-            var shader = scrDecorationManager.tileShader;
-            if (legacy is not null && legacy == shader) return true;
-            // sharedassets4:23 multiplies COLOR0 by white and UV by RepeatX/Y.
-            if (!shader || !shader.isSupported || shader != Shader.Find("Sprites/Tile") ||
-                shader.passCount != 1 || QualitySettings.activeColorSpace != ColorSpace.Gamma ||
-                shader.FindPropertyIndex("RepeatX") < 0 || shader.FindPropertyIndex("RepeatY") < 0 ||
-                shader.FindPropertyIndex("_MainTex") < 0 || shader.FindPropertyIndex("_Color") < 0) return false;
-            legacy = shader;
-        }
-        else
-        {
-            var shader = scrDecorationManager.visualDecoShader;
-            if (modern is not null && modern == shader) return true;
-            if (!shader || !shader.isSupported || shader != Shader.Find("Hidden/BlendModes/VisualDeco/Grab") ||
-                shader.passCount is < 1 or > 2 || shader.FindPropertyIndex("_MainTex") < 0 ||
-                shader.FindPropertyIndex("_Color") < 0 || shader.FindPropertyIndex("_Opacity") < 0 ||
-                shader.FindPropertyIndex("_Tile") < 0) return false;
-            modern = shader;
-        }
+            !Finite(state.Tile.x) || !Finite(state.Tile.y) || !Finite(state.Color.r) || !Finite(state.Color.g) ||
+            !Finite(state.Color.b) || !Finite(state.Color.a) || !Finite(state.Opacity) || Image(state.Sprite) is not { } image ||
+            // Repeating would show the extra texels. The game's own renderer gets another copy of the image.
+            !image.Extent.Equals(Vector2.one) && !state.Tile.Equals(Vector2.one)) return false;
+        var shader = scrDecorationManager.tileShader;
+        if (legacy is not null && legacy == shader) return true;
+        // sharedassets4:23 multiplies COLOR0 by white and UV by RepeatX/Y.
+        if (!shader || !shader.isSupported || shader != Shader.Find("Sprites/Tile") ||
+            shader.passCount != 1 || QualitySettings.activeColorSpace != ColorSpace.Gamma ||
+            shader.FindPropertyIndex("RepeatX") < 0 || shader.FindPropertyIndex("RepeatY") < 0 ||
+            shader.FindPropertyIndex("_MainTex") < 0 || shader.FindPropertyIndex("_Color") < 0) return false;
+        legacy = shader;
         return true;
     }
 
@@ -206,10 +216,10 @@ internal static partial class DecoBatch
         }
         // A rebind can follow a Clear after preflight.
         legacy = scrDecorationManager.tileShader;
-        modern = scrDecorationManager.visualDecoShader;
         RefreshWrap();
         CompileSlots(store);
         CreateCells(store);
+        ApplyCellInfo(store);
         foreach (var camera in Camera.allCameras) Warm(camera);
         Warm(ADOBase.controller.camy.camobj);
         Warm(ADOBase.controller.camy.BGcam);
@@ -259,11 +269,11 @@ internal static partial class DecoBatch
     internal static void RefreshWrap()
     {
         repeats.Clear();
-        if (owner == null || !ADOBase.controller.disableV15Features) return;
+        if (owner == null) return;
         for (int id = 0; id < rows.Length; id++)
         {
             ref var s = ref owner.At(id);
-            if (rows[id].Owned && s.Legacy && rows[id].Image != null) Include(rows[id].Image.Texture, s.Tile.x, s.Tile.y);
+            if (rows[id].Owned && rows[id].Image != null) Include(rows[id].Image.Texture, s.Tile.x, s.Tile.y);
         }
         if (repeats.Count == 0) return;
         for (int id = 0; id < rows.Length; id++)
@@ -288,13 +298,9 @@ internal static partial class DecoBatch
         Finish();
         ref var row = ref rows[id];
         ref var s = ref owner.At(id);
-        if ((dirty & DecoDirty.Image) != 0)
-        {
-            row.Image = Image(s.Sprite);
-            if (!s.Legacy && row.Image != null) row.Image.Texture.wrapMode = TextureWrapMode.Clamp;
-        }
+        if ((dirty & DecoDirty.Image) != 0) row.Image = Image(s.Sprite);
         if ((dirty & DecoDirty.Order) != 0) row.LayerValue = SortingLayer.GetLayerValueFromID(s.SortingLayer);
-        bool next = row.Image != null && Visible(s), previous = Effective(id);
+        bool next = row.Image != null && !row.Image.AllEmpty && Visible(s), previous = Effective(id);
         if (!next && !previous) return;
         if (next != previous) { SetLive(id, next); dirty = DecoDirty.All; }
         if (marks[id] == 0) pending[count++] = id;
@@ -306,7 +312,7 @@ internal static partial class DecoBatch
     {
         shown = false;
         if (!ReferenceEquals(owner, store) || !rows[id].Owned || (dirty & ~(DecoDirty.Pose | DecoDirty.Color)) != 0) return false;
-        shown = rows[id].Image != null && Visible(s);
+        shown = rows[id].Image != null && !rows[id].Image.AllEmpty && Visible(s);
         return shown == Effective(id);
     }
 
@@ -376,6 +382,12 @@ internal static partial class DecoBatch
         view.Draw(mask);
     }
 
+    // The queue puts the one screen copy of a depth in front of all its rows.
+    internal static void OrderCopies(int queue)
+    {
+        if (grab) grab.renderQueue = queue;
+    }
+
     internal static void Clear()
     {
         DecoWorkers.Stop();
@@ -387,16 +399,20 @@ internal static partial class DecoBatch
         pose = default;
         current = null;
         shapes.Clear();
-        ReleaseCells();
         foreach (var m in blends.Values) if (m) UnityEngine.Object.Destroy(m);
         blends.Clear();
         if (grab) UnityEngine.Object.Destroy(grab);
         grab = null;
         pages = null;
         ranks = null;
+        rankOrder = null;
+        barrierBefore = null;
+        nativeAtSlot = null;
         runCapacity = null;
         offsets = null;
-        legacy = modern = null;
+        lastSlot = null;
+        lastOffset = null;
+        legacy = null;
         owner = null;
         parent = null;
         effective = null;

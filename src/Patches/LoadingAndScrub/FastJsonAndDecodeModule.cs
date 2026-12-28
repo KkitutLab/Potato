@@ -89,8 +89,6 @@ public static class HexColorFastParser
 public sealed class FastJsonAndDecodeModule : IPotatoModule
 {
     public string Id => nameof(PotatoSettings.FastJsonAndDecode);
-    public string DisplayName => "JSON parsing and decoding";
-    public string Category => "Loading & Scrub";
     public bool IsEnabled(PotatoSettings settings) => settings.FastJsonAndDecode;
     public void OnResetCaches() => Invalidate();
 
@@ -123,6 +121,8 @@ public sealed class FastJsonAndDecodeModule : IPotatoModule
             new[] { typeof(string), status, typeof(string), typeof(int), typeof(bool) }), transpiler: Hook(nameof(Probe)));
         harmony.Patch(AccessTools.DeclaredMethod(manager, "GetOrAddSprite",
             new[] { typeof(string), typeof(string), status }), transpiler: Hook(nameof(Probe)));
+        PaddedImages.Patch(harmony);
+        LigatureRecords.Patch(harmony);
         harmony.Patch(AccessTools.DeclaredMethod(manager, "MarkAllUnused", Type.EmptyTypes), prefix: Hook(nameof(Invalidate)));
         harmony.Patch(AccessTools.DeclaredMethod(manager, "Unload", new[] { typeof(bool) }), prefix: Hook(nameof(Invalidate)));
         harmony.Patch(AccessTools.DeclaredMethod(typeof(scnGame), "ReloadAssets", new[] { typeof(bool), typeof(bool) }),
@@ -400,7 +400,7 @@ public sealed class FastJsonAndDecodeModule : IPotatoModule
     [ThreadStatic] private static int depth;
     [ThreadStatic] private static Dictionary<(TextureManager, string, bool), (string path, int size, bool internalAsset, DateTime time, object asset)> stamps;
 
-    private static void Invalidate() => stamps?.Clear();
+    private static void Invalidate() { stamps?.Clear(); LigatureRecords.Prune(); }
     // Nested loads and forced reloads both start a fresh probe window.
     private static void BeginLoad() { depth++; Invalidate(); }
     private static void EndLoad() { depth--; Invalidate(); }
@@ -430,6 +430,8 @@ public sealed class FastJsonAndDecodeModule : IPotatoModule
             code.InsertRange(i + 1, new[] { new CodeInstruction(OpCodes.Ldarg_3),
                 CodeInstruction.Call(typeof(FastJsonAndDecodeModule), nameof(GuardSprite)) });
         }
+        if (sprite) code = new List<CodeInstruction>(code.MethodReplacer(AccessTools.DeclaredMethod(typeof(TextureManager), "LoadTexture"),
+            AccessTools.DeclaredMethod(typeof(TexturePrefetch), nameof(TexturePrefetch.LoadSprite))));
         code[at].opcode = OpCodes.Ldarg_0;
         code[at].operand = null;
         code.RemoveAt(at + 1);
@@ -444,10 +446,7 @@ public sealed class FastJsonAndDecodeModule : IPotatoModule
     public static Texture2D GuardSprite(Texture2D texture, ref LoadResult status)
     {
         if (ReferenceEquals(texture, null) && status == LoadResult.Successful)
-        {
             status = LoadResult.Error;
-            PotatoStats.BrokenSprites++;
-        }
         return texture;
     }
 

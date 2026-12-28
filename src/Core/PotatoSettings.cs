@@ -43,31 +43,26 @@ public sealed class PotatoSettings : UnityModManager.ModSettings
     public bool DisableRewired = false;
 
     // Rendering & Decos
-    public bool AlphaMaskObbZeroAlloc = true;
     public bool DecorationRuntimeFastPath = true;
     public bool ReuseTextMeasurements = true;
     public bool FastMoveTagLookup = true;
     public bool FilterReflectionAndBlitFix = true;
     public bool CacheFilterResets = true;
-    // Render counters follow EnableTelemetry. Per-camera callbacks are opt-in.
+    // Render counters follow EnableTelemetry.
     public bool RenderTelemetry = true;
+    // Does nothing. The test runner fastverify.py finds its place in the tests by this name.
     public bool TraceCameraPasses = false;
-    // Only reuse unchanged mask outputs and audited full-overwrite filter chains.
-    public bool MaskCompositeCache = true;
-    public bool DecorationFilterPingPong = true;
-    // Eligible chunks bake opacity and tiling into the TiledSpriteWithGap mesh.
-    public bool EliminateNoneBlendGrabPass = true;
     public bool FilterPropertyIds = true;
+    // Leaves out the pass of a filter at a value that changes nothing.
+    public bool RestIdleFilters = true;
+    // Direct3D 11 only: the motion blur reads less and gives the same picture.
+    public bool FastMotionBlur = true;
     public bool ExtraFilterLifetimeFix = true;
     // 1 = native. 0.75 and 0.5 reduce quality on camera Glow/Tilt intermediates.
     public float FilterResolutionScale = 1.0f;
-    // Requires evidence of a safe late boundary and equivalent camera inputs.
-    public bool SuppressDuplicateCameraPasses = false;
-    // Batch/cull only when the renderer owner proves eligibility.
-    public bool FloorMeshChunks = true;
-    public bool DecorationMeshChunks = true;
-    public bool SharedRenderMaterials = true;
     public bool RenderCulling = true;
+    // Off ties a depth to its text, masks and native images, so none of its images is batched.
+    public bool InterleaveNativeImages = true;
 
     // Audio & GC
     public bool AudioAndHitsoundOpt = true;

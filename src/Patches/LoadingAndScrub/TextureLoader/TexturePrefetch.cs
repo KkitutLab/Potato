@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using ADOFAI;
@@ -27,12 +28,16 @@ internal sealed class TexturePrefetch
 
     internal enum Step { Probe, Sized, Decode, Decoded, Stock, Ready }
 
+    // How a chart shows an image: as the image of a decoration, through MoveDecorations, or in a way that needs a texture of
+    // exactly its size.
+    [Flags] internal enum Use { None, Own, Swap, Other = 4 }
+
     private readonly int generation = LevelLifecycle.LoadNumber;
     private readonly Dictionary<string, Image> images = new(StringComparer.Ordinal);
     private readonly Queue<Image> probes = new(), work = new();
     private readonly List<Image> sized = new(), finished = new(), stock = new();
-    // The player's own result for the smallest file of each kind, and whether ours matched it.
-    private readonly Dictionary<int, Sample> verified = new();
+    // The format that the player gives each kind of image, or 0 if it makes other pixels of it than the decoders here.
+    private readonly Dictionary<int, TextureFormat> verified = new();
     // Reserved memory is being filled or uploaded. Held memory belongs to finished textures the game has not asked for.
     // The budget bounds the first, the limit both together.
     private long budget, reserved, limit = long.MaxValue, held;
@@ -47,7 +52,7 @@ internal sealed class TexturePrefetch
     // The least memory that lets another image start.
     private long smallest;
     // Uploads the render thread may not have taken yet. Their memory is still in use.
-    private readonly Queue<(int Frame, int Size)> uploading = new();
+    private readonly Queue<(int Number, int Frame, int Size)> uploading = new();
     private Texture2D uploaded;
     private int maxSide;
     // Files named so far, and the most this system reads ahead.
@@ -59,22 +64,17 @@ internal sealed class TexturePrefetch
     private bool direct, stopped;
     private int workers, probing, active;
 
-    private sealed class Sample
-    {
-        internal Image Image;
-        internal Texture2D Stock;
-        internal bool Known, Valid;
-    }
-
     internal static void Start(string chart, ChartDraft draft)
     {
         Stop();
         // Few images load about as fast without read-ahead, but only it compresses them.
-        if (draft.Decorations.Count < (Main.Settings.CompressTextures ? 1 : 32) || !RenderGuard.Active<FastJsonAndDecodeModule>() ||
-            IntPtr.Size != 8 || GCS.internalLevelName != null || ADOBase.isBundleLevel || !Replaceable()) return;
-        var names = Names(draft);
+        if (!RenderGuard.Active<FastJsonAndDecodeModule>() || IntPtr.Size != 8 || GCS.internalLevelName != null || ADOBase.isBundleLevel ||
+            !Enough(draft, Main.Settings.CompressTextures ? 1 : 32) || !Replaceable()) return;
+        var uses = new System.Collections.Concurrent.ConcurrentDictionary<string, Use>(StringComparer.Ordinal);
+        var names = Names(draft, uses);
         if (names.Length == 0) return;
         TextureCache.Open();
+        PaddedImages.Trim();
         long memory = (long)SystemInfo.systemMemorySize << 20, graphics = (long)SystemInfo.graphicsMemorySize << 20;
         // 16 GB systems report a little less.
         bool large = memory > 12L << 30;
@@ -87,7 +87,7 @@ internal sealed class TexturePrefetch
             packing = Main.Settings.CompressTextures && SystemInfo.SupportsTextureFormat(TextureFormat.DXT5)
         };
         string directory = Path.GetDirectoryName(chart);
-        foreach (string name in names) batch.Enqueue(Path.Combine(directory, name));
+        foreach (string name in names) batch.Enqueue(Path.Combine(directory, name), uses[name]);
         batch.Run();
         // A gameplay load now keeps the main thread busy. Give the workers something to fill first.
         lock (batch.work)
@@ -96,42 +96,203 @@ internal sealed class TexturePrefetch
     }
 
     // In the order a load asks for them: background events, the level's own background, decorations, then swap images.
-    private static string[] Names(ChartDraft draft)
+    private static string[] Names(ChartDraft draft, System.Collections.Concurrent.ConcurrentDictionary<string, Use> uses)
     {
         // Speculation is restricted to plain local names. A miss only costs a stock decode.
         // The first row that names a file gives its place.
-        var names = new System.Collections.Concurrent.ConcurrentDictionary<string, long>(StringComparer.Ordinal);
-        void Add(string name, long place) => names.AddOrUpdate(name, place, (_, old) => Math.Min(old, place));
-        void Scan(long first, List<ActionRef> rows, byte[] field, LevelEventType only = LevelEventType.None) => System.Threading.Tasks.Parallel.For(0, (rows.Count + 1023) / 1024, part =>
+        var names = new Dictionary<string, long>(StringComparer.Ordinal);
+        // Tags of repeated decorations and of particles.
+        var special = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>(StringComparer.Ordinal);
+        var tags = new ByteSet<bool>();
+        void Add(string name, long place, Use use)
+        {
+            names[name] = names.TryGetValue(name, out long old) ? Math.Min(old, place) : place;
+            uses.AddOrUpdate(name, use, (_, before) => before | use);
+        }
+        // Charts name a few thousand files in more than a hundred thousand events. The player's allocator has one lock, so
+        // every thread collects its own files and reads the rows in place.
+        void Scan(long first, List<ActionRef> rows, byte[] field, RowUse use, LevelEventType only = LevelEventType.None) => System.Threading.Tasks.Parallel.For(0, (rows.Count + 1023) / 1024,
+            () => new ByteSet<Named>(), (part, _, found) =>
         {
             for (int i = part * 1024, last = Math.Min(rows.Count, i + 1024); i < last; i++)
             {
                 var row = rows[i];
                 if (row.Length > 8192 || row.Length == 0 || only != LevelEventType.None && row.TypeId != (int)only) continue;
-                var bytes = draft.Source(row);
-                int p = bytes.AsSpan().IndexOf(field);
-                if (p < 0) continue;
-                p = Array.IndexOf(bytes, (byte)'"', p + field.Length);
-                if (p < 0) continue;
-                int end = Array.IndexOf(bytes, (byte)'"', ++p);
-                if (end <= p || end - p > 255) continue;
-                string name = System.Text.Encoding.UTF8.GetString(bytes, p, end - p);
-                if (Local(name)) Add(name, first + i);
+                var bytes = new ReadOnlySpan<byte>(draft.Record(row, out int offset), offset, row.Length);
+                var text = Text(bytes, field);
+                if (text.IsEmpty) continue;
+                ref var file = ref found.At(text, out bool added);
+                if (added)
+                {
+                    string name = System.Text.Encoding.UTF8.GetString(text);
+                    file = new Named { Name = Local(name) ? name : null, Place = long.MaxValue };
+                }
+                if (file.Name == null) continue;
+                file.Place = Math.Min(file.Place, first + i);
+                file.Use |= use(row, bytes);
             }
+            return found;
+        }, found =>
+        {
+            lock (names)
+                foreach (ref var file in found.Values)
+                    if (file.Name != null) Add(file.Name, file.Place, file.Use);
         });
+        Use Decoration(ActionRef row, ReadOnlySpan<byte> bytes)
+        {
+            if (row.TypeId == (int)LevelEventType.AddDecoration && Single(bytes)) return Use.Own;
+            foreach (string tag in Tags(bytes)) special.TryAdd(tag, true);
+            return Use.Other;
+        }
+        Use Move(ActionRef row, ReadOnlySpan<byte> bytes)
+        {
+            if (tags.Count == 0) return Use.Swap;
+            var text = Text(bytes, TagKey);
+            // Broken UTF-8 has several spellings, and an event without a tag has one that is not in the file.
+            bool plain = true, blank = true;
+            foreach (byte b in text)
+            {
+                plain &= b < 128;
+                blank &= b == (byte)' ';
+            }
+            if (!plain || blank)
+            {
+                foreach (string tag in Tags(bytes)) if (special.ContainsKey(tag)) return Use.Other;
+                return Use.Swap;
+            }
+            while (!text.IsEmpty)
+            {
+                int end = text.IndexOf((byte)' ');
+                if (end < 0) end = text.Length;
+                if (end != 0 && tags.Contains(text.Slice(0, end))) return Use.Other;
+                text = text.Slice(Math.Min(end + 1, text.Length));
+            }
+            return Use.Swap;
+        }
         if (draft.SettingsSource is { } settings && settings.AsSpan().IndexOf(BackgroundKey) is >= 0 and var key &&
             Array.IndexOf(settings, (byte)'"', key + BackgroundKey.Length) is > 0 and var open &&
             Array.IndexOf(settings, (byte)'"', open + 1) is var close && close > open && close - open <= 256)
         {
             string background = System.Text.Encoding.UTF8.GetString(settings, open + 1, close - open - 1);
-            if (Local(background)) Add(background, -1);
+            if (Local(background)) Add(background, -1, Use.Other);
         }
-        Scan(-1L << 32, draft.Actions, BackgroundKey, LevelEventType.CustomBackground);
-        Scan(0, draft.Decorations, ImageKey);
-        Scan(1L << 32, draft.Actions, ImageKey, LevelEventType.MoveDecorations);
-        var ordered = names.ToArray();
+        Scan(-1L << 32, draft.Actions, BackgroundKey, (_, _) => Use.Other, LevelEventType.CustomBackground);
+        Scan(0, draft.Decorations, ImageKey, Decoration);
+        // Charts of version 8 and older keep them among the actions.
+        Scan(0, draft.Actions, ImageKey, Decoration, LevelEventType.AddDecoration);
+        foreach (string tag in special.Keys) tags.At(System.Text.Encoding.UTF8.GetBytes(tag), out _);
+        Scan(1L << 32, draft.Actions, ImageKey, Move, LevelEventType.MoveDecorations);
+        var ordered = System.Linq.Enumerable.ToArray(names);
         Array.Sort(ordered, (a, b) => a.Value.CompareTo(b.Value));
         return Array.ConvertAll(ordered, pair => pair.Key);
+    }
+
+    private delegate Use RowUse(ActionRef row, ReadOnlySpan<byte> bytes);
+    private struct Named { internal string Name; internal long Place; internal Use Use; }
+
+    // A table keyed by bytes that looks one up without making an array of it. Safe for many readers once filled.
+    private sealed class ByteSet<T>
+    {
+        private int[] buckets = new int[256], next = new int[128];
+        private byte[][] keys = new byte[128][];
+        private T[] values = new T[128];
+        internal int Count { get; private set; }
+        internal Span<T> Values => values.AsSpan(0, Count);
+
+        private static uint Hash(ReadOnlySpan<byte> key)
+        {
+            uint hash = 2166136261;
+            foreach (byte b in key) hash = (hash ^ b) * 16777619;
+            return hash ^ hash >> 15;
+        }
+
+        private int Find(ReadOnlySpan<byte> key, uint hash)
+        {
+            int i = buckets[hash & (uint)(buckets.Length - 1)] - 1;
+            while (i >= 0 && !key.SequenceEqual(keys[i])) i = next[i] - 1;
+            return i;
+        }
+
+        internal bool Contains(ReadOnlySpan<byte> key) => Find(key, Hash(key)) >= 0;
+
+        internal ref T At(ReadOnlySpan<byte> key, out bool added)
+        {
+            uint hash = Hash(key);
+            int i = Find(key, hash);
+            added = i < 0;
+            if (!added) return ref values[i];
+            if (Count == keys.Length)
+            {
+                int size = Count * 2;
+                Array.Resize(ref keys, size);
+                Array.Resize(ref values, size);
+                next = new int[size];
+                buckets = new int[size * 2];
+                for (int k = 0; k < Count; k++) Link(k, Hash(keys[k]));
+            }
+            keys[i = Count++] = key.ToArray();
+            Link(i, hash);
+            return ref values[i];
+        }
+
+        private void Link(int i, uint hash)
+        {
+            ref int bucket = ref buckets[hash & (uint)(buckets.Length - 1)];
+            next[i] = bucket;
+            bucket = i + 1;
+        }
+    }
+
+    // The text of a field, or nothing.
+    private static ReadOnlySpan<byte> Text(ReadOnlySpan<byte> bytes, byte[] field)
+    {
+        int p = bytes.IndexOf(field);
+        if (p < 0) return default;
+        bytes = bytes.Slice(p + field.Length);
+        p = bytes.IndexOf((byte)'"');
+        if (p < 0) return default;
+        bytes = bytes.Slice(p + 1);
+        int end = bytes.IndexOf((byte)'"');
+        return end is <= 0 or > 255 ? default : bytes.Slice(0, end);
+    }
+
+    // An event without a tag moves the decorations without one.
+    private static string[] Tags(ReadOnlySpan<byte> bytes) =>
+        System.Text.Encoding.UTF8.GetString(Text(bytes, TagKey)).Split(' ', StringSplitOptions.RemoveEmptyEntries) is { Length: > 0 } tags ? tags : Untagged;
+
+    // Shows its image once. A field in any other spelling counts as repeated.
+    private static bool Single(ReadOnlySpan<byte> bytes)
+    {
+        int p = bytes.IndexOf(TileKey);
+        if (p < 0) return true;
+        bytes = bytes.Slice(p + TileKey.Length);
+        return Next(ref bytes, ':') && Next(ref bytes, '[') && One(ref bytes) && Next(ref bytes, ',') && One(ref bytes) && Next(ref bytes, ']');
+
+        static bool Next(ref ReadOnlySpan<byte> rest, char c)
+        {
+            while (!rest.IsEmpty && rest[0] is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n') rest = rest.Slice(1);
+            bool same = !rest.IsEmpty && rest[0] == c;
+            if (same) rest = rest.Slice(1);
+            return same;
+        }
+
+        // 1 or 1.0. After any other number the next mark is missing.
+        static bool One(ref ReadOnlySpan<byte> rest)
+        {
+            if (!Next(ref rest, '1')) return false;
+            if (rest.IsEmpty || rest[0] != '.') return true;
+            do rest = rest.Slice(1); while (!rest.IsEmpty && rest[0] == '0');
+            return true;
+        }
+    }
+
+    // Whether a chart has at least this many decorations.
+    internal static bool Enough(ChartDraft draft, int least)
+    {
+        int found = draft.Decorations.Count;
+        for (int i = 0; found < least && i < draft.Actions.Count; i++)
+            if (draft.Actions[i].TypeId == (int)LevelEventType.AddDecoration) found++;
+        return found >= least;
     }
 
     private static readonly System.Reflection.MethodInfo loadTexture = AccessTools.DeclaredMethod(typeof(TextureManager), "LoadTexture",
@@ -170,14 +331,17 @@ internal sealed class TexturePrefetch
 
     private static readonly byte[] ImageKey = System.Text.Encoding.ASCII.GetBytes("\"decorationImage\"");
     private static readonly byte[] BackgroundKey = System.Text.Encoding.ASCII.GetBytes("\"bgImage\"");
+    private static readonly byte[] TagKey = System.Text.Encoding.ASCII.GetBytes("\"tag\"");
+    private static readonly byte[] TileKey = System.Text.Encoding.ASCII.GetBytes("\"tile\"");
+    private static readonly string[] Untagged = { "NO TAG" };
     private static readonly char[] Separators = { '\\', '/', ':', '\0' };
 
-    internal void Enqueue(string path)
+    internal void Enqueue(string path, Use use = Use.Other)
     {
         if (images.ContainsKey(path)) return;
         if (queued >= Ordinary) limit = bound;
         if (queued >= most) return;
-        var image = new Image { Path = path, Owner = this, Order = queued++ };
+        var image = new Image { Path = path, Owner = this, Order = queued++, Use = use };
         images.Add(path, image);
         lock (work)
         {
@@ -222,8 +386,6 @@ internal sealed class TexturePrefetch
             while (active > 0) Monitor.Wait(work);
         }
         foreach (var image in images.Values) image.Dispose();
-        foreach (var sample in verified.Values)
-            if (sample.Stock) UnityEngine.Object.Destroy(sample.Stock);
         images.Clear();
     }
 
@@ -286,6 +448,7 @@ internal sealed class TexturePrefetch
     private void Fail(Image image)
     {
         image.Step = Step.Stock;
+        image.Padded = false;
         stock.Add(image);
     }
 
@@ -293,8 +456,12 @@ internal sealed class TexturePrefetch
     {
         // The player queues at most one frame ahead. No frame passes while the main thread waits for an image, but asking
         // for the native texture waits until the render thread has taken everything before it.
-        bool taken = waiting && reserved > budget / 2 && uploaded && uploaded.GetNativeTexturePtr() != IntPtr.Zero;
-        while (uploading.Count != 0 && (taken || waiting && !uploaded || Time.frameCount - uploading.Peek().Frame >= 2)) reserved -= uploading.Dequeue().Size;
+        bool idle = false;
+        if (waiting && reserved > budget / 2 && !NativeCodec.Available) lock (work) idle = active < workers && work.Count == 0 && finished.Count == 0 && sized.Count != 0;
+        // Waiting for the render thread only pays when a worker has nothing to decode until its memory is free.
+        bool taken = idle && uploaded && uploaded.GetNativeTexturePtr() != IntPtr.Zero;
+        int passed = uploading.Count == 0 ? 0 : NativeCodec.Taken;
+        while (uploading.Count != 0 && (taken || uploading.Peek().Number <= passed || waiting && !uploaded || Time.frameCount - uploading.Peek().Frame >= 2)) reserved -= uploading.Dequeue().Size;
         var done = Array.Empty<Image>();
         lock (work)
             if (finished.Count != 0)
@@ -302,41 +469,39 @@ internal sealed class TexturePrefetch
                 done = finished.ToArray();
                 finished.Clear();
             }
-        bool progress = false;
-        foreach (var image in done) progress |= Publish(image);
-        // Until every file is known, the smallest of each kind is not.
+        bool progress = done.Length != 0;
+        foreach (var image in done) Publish(image);
         lock (work)
         {
             if (probing > 0 || sized.Count == 0) return progress;
         }
         // The workers leave the list alone from here: nothing is left to probe.
-        bool first = added;
-        if (first) Arrange();
+        if (added) Arrange();
         else if (!Fits(smallest) && wanted?.Step != Step.Sized) return progress;
         int kept = 0;
         smallest = long.MaxValue;
         for (int i = 0; i < sized.Count; i++)
         {
             var image = sized[i];
-            bool known = verified.TryGetValue(image.Profile, out var sample);
-            if (Math.Max(image.Width, image.Height) > maxSide ||
-                image.Cached == null && (sample.Known && !sample.Valid || image.Alpha && sample.Image.Format == TextureFormat.RGB24))
+            verified.TryGetValue(image.Profile, out var format);
+            if (Math.Max(image.Wide, image.High) > maxSide ||
+                image.Cached == null && (format == 0 || image.Alpha && format == TextureFormat.RGB24))
             {
                 lock (work) Fail(image);
                 continue;
             }
             if (image.Cached == null)
             {
-                image.Source = sample.Image.Format;
+                image.Source = format;
                 image.Format = image.Packed ? TextureFormat.DXT5 : image.Source;
             }
             // In chart order, a later image must not take the room an earlier one waits for.
-            if (image != wanted && !(known && sample.Image == image) && (ordered && kept != 0 || !Fits(image.Room)))
+            if (image != wanted && (ordered && kept != 0 || !Fits(image.Room)))
             {
                 if (!ordered || kept == 0) smallest = Math.Min(smallest, image.Room);
-                if (ordered && !first && wanted?.Step != Step.Sized)
+                if (ordered && wanted?.Step != Step.Sized)
                 {
-                    // Nothing behind this one can start. Only the first pass has samples to look for.
+                    // Nothing behind this one can start.
                     sized.RemoveRange(kept, i - kept);
                     return progress;
                 }
@@ -350,44 +515,41 @@ internal sealed class TexturePrefetch
         return progress;
     }
 
-    private bool Fits(long size) => (reserved == 0 || reserved + size <= budget) &&
+    // An image larger than half the budget must not keep all others waiting.
+    private long Share(long size) => Math.Min(size, budget / 2);
+
+    private bool Fits(long size) => (reserved == 0 || reserved + Share(size) <= budget) &&
         (reserved + held == 0 || reserved + held + size <= limit);
 
-    // Once for each set of probed files: picks the sample of every new kind, then the order of the work.
+    // Once for each set of probed files: asks the player about every new kind, then picks the order of the work.
     private void Arrange()
     {
         added = false;
         sized.Sort((a, b) => b.Size.CompareTo(a.Size));
         long total = reserved + held;
         foreach (var image in sized) total += image.Size;
+        var kept = new List<TextureCache.Entry>();
         foreach (var image in sized)
         {
-            // Direct3D 11 requires 4-aligned BC3 blocks; large non-4-aligned images are resized to the nearest multiple of 4.
-            bool fits = packing && image.Known && image.Size >= CacheWriter.Smallest &&
-                BlockCodec.CanPack(image.Width, image.Height, maxSide);
+            // A later pass must not judge an image by the size of the form it has now.
+            if (image.Arranged) continue;
+            image.Arranged = true;
+            bool fits = packing && image.Known && image.Size >= CacheWriter.Smallest && image.Packable(maxSide);
+            image.Padded = fits && image.Pads;
             if (fits) image.Cached = image.PackedEntry;
             image.Packed = fits && image.Cached == null;
             if (image.Cached == null) continue;
-            (image.Width, image.Height, image.Format) = (image.Cached.Width, image.Cached.Height, image.Cached.Format);
-            TextureCache.Keep(image.Cached);
+            image.Format = image.Cached.Format;
+            // The entry of a padded image has the sides of the texture.
+            if (!image.Padded) (image.Width, image.Height) = (image.Cached.Width, image.Cached.Height);
+            kept.Add(image.Cached);
         }
-        for (int i = sized.Count - 1; i >= 0; i--)
-        {
-            var image = sized[i];
-            if (image.Cached != null || verified.ContainsKey(image.Profile)) continue;
-            if (image.Deep)
-            {
-                verified.Add(image.Profile, new Sample { Image = image, Known = true, Valid = Image.Narrowing(image.Profile) != 0 });
-                continue;
-            }
-            // The check decodes the file twice, which only pays off for a kind with several files.
-            if (sized.FindIndex(other => other != image && other.Cached == null && other.Profile == image.Profile) >= 0) TakeSample(image);
-            else verified.Add(image.Profile, new Sample { Image = image, Known = true });
-        }
-        // Largest first keeps the workers evenly busy. With too little room for everything, the next request matters more.
-        foreach (var pair in verified) pair.Value.Image.Packed = false;
+        TextureCache.Keep(kept);
         foreach (var image in sized)
-            if (image.Packed && (image.Width | image.Height) % 4 != 0)
+            if (image.Cached == null && !verified.ContainsKey(image.Profile)) verified.Add(image.Profile, image.Kind());
+        // Largest first keeps the workers evenly busy. With too little room for everything, the next request matters more.
+        foreach (var image in sized)
+            if (image.Packed && !image.Padded && !image.Whole)
             {
                 image.SourceWidth = image.Width;
                 image.SourceHeight = image.Height;
@@ -398,32 +560,11 @@ internal sealed class TexturePrefetch
         if (ordered) sized.Sort((a, b) => a.Order.CompareTo(b.Order));
     }
 
-    // Decode the smallest file of a kind with the player as well: its orientation, channels and gamma decide.
-    private void TakeSample(Image image)
-    {
-        var sample = new Sample { Image = image };
-        verified.Add(image.Profile, sample);
-        var texture = sample.Stock = new Texture2D(2, 2, TextureFormat.RGBA32, false);
-        image.Format = TextureFormat.RGBA32;
-        try
-        {
-            if (texture.LoadImage(File.ReadAllBytes(image.Path)) && texture.width == image.Width && texture.height == image.Height &&
-                texture.isReadable && texture.mipmapCount == 1 &&
-                texture.format is TextureFormat.RGBA32 or TextureFormat.ARGB32 or TextureFormat.RGB24)
-            {
-                if (texture.format == TextureFormat.RGB24) image.Format = TextureFormat.RGB24;
-                return;
-            }
-        }
-        catch (IOException) { }
-        sample.Known = true;
-    }
-
     // Zero if the texture has another size than the image.
     private static unsafe IntPtr Create(Image image)
     {
         // Uninitialized and not uploaded: the workers touch the memory first.
-        image.Texture = new Texture2D(image.Width, image.Height, image.Format, 1, false, true);
+        image.Texture = new Texture2D(image.Wide, image.High, image.Format, 1, false, true);
         var raw = image.Texture.GetRawTextureData<byte>();
         return raw.Length == image.Size ? (IntPtr)NativeArrayUnsafeUtility.GetUnsafePtr(raw) : IntPtr.Zero;
     }
@@ -434,11 +575,10 @@ internal sealed class TexturePrefetch
         if (image.Pixels == IntPtr.Zero)
         {
             image.Release();
-            if (image.Cached == null) verified[image.Profile].Known = true;
             lock (work) Fail(image);
             return;
         }
-        reserved += image.Room;
+        reserved += Share(image.Room);
         lock (work)
         {
             image.Step = Step.Decode;
@@ -447,52 +587,36 @@ internal sealed class TexturePrefetch
         }
     }
 
-    private bool Publish(Image image)
+    private void Publish(Image image)
     {
-        if (image.Cached == null)
-        {
-            var sample = verified[image.Profile];
-            if (sample.Image == image && !sample.Known)
-            {
-                sample.Known = true;
-                sample.Valid = !image.Failed && Same(sample.Stock, image);
-                UnityEngine.Object.Destroy(sample.Stock);
-            }
-            if (!sample.Known)
-            {
-                lock (work) finished.Add(image);
-                return false;
-            }
-            image.Failed |= !sample.Valid;
-        }
         if (image.Failed)
         {
-            reserved -= image.Room;
+            reserved -= Share(image.Room);
             image.Release();
             lock (work) Fail(image);
-            return true;
+            return;
         }
-        reserved -= image.Room - image.Size;
-        uploading.Enqueue((Time.frameCount, image.Size));
-        Upload(image);
+        int left = (int)Share(image.Size);
+        reserved -= Share(image.Room) - left;
+        uploading.Enqueue((Upload(image), Time.frameCount, left));
         uploaded = image.Texture;
         if (image.Cached == null) CacheWriter.Add(image);
         image.Step = Step.Ready;
         held += image.Held = image.Size;
-        return true;
     }
 
-    // What the end of LoadTexture does.
-    private static void Upload(Image image)
+    // What the end of LoadTexture does. Gives the number of the upload.
+    private static int Upload(Image image)
     {
         image.Pixels = IntPtr.Zero;
         image.Texture.name = Path.GetFileName(image.Path);
         image.Texture.Apply(false, true);
         image.Texture.wrapMode = TextureWrapMode.Repeat;
+        return NativeCodec.Mark();
     }
 
     // RGBA holds the same bytes as the player's ARGB in another order. Drivers take it without converting.
-    internal static unsafe bool Same(Texture2D stock, Image image)
+    private static unsafe bool Same(Texture2D stock, Image image)
     {
         var raw = stock.GetRawTextureData<byte>();
         if (stock.width != image.Width || stock.height != image.Height || raw.Length != image.Size) return false;
@@ -524,15 +648,58 @@ internal sealed class TexturePrefetch
             stock.RemoveAt(next);
         }
         if (image.Dropped) return true;
-        preloading = true;
-        try { image.Texture = TextureManager.LoadTexture(image.Path, out _); }
-        finally { preloading = false; }
+        if (packing) Own(image);
+        else
+        {
+            preloading = true;
+            try { image.Texture = TextureManager.LoadTexture(image.Path, out _); }
+            finally { preloading = false; }
+        }
         if (image.Texture)
         {
             image.Step = Step.Ready;
+            image.Failed = false;
             held += image.Held = (long)Image.PixelSize(image.Texture.format) * image.Texture.width * image.Texture.height;
         }
         return true;
+    }
+
+    // LoadTexture for a file that only the player can decode, packed. Another mod that replaces LoadTexture to compress
+    // leaves every image as it is whose sides are no multiple of 4. False leaves the file to the game.
+    private static bool Own(Image image)
+    {
+        byte[] bytes;
+        try { bytes = File.ReadAllBytes(image.Path); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+        var texture = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+        if (!texture.LoadImage(bytes))
+        {
+            UnityEngine.Object.Destroy(texture);
+            return false;
+        }
+        TryPackStock(texture, image);
+        CacheWriter.Add(texture, image.Path, bytes.Length, image);
+        image.Texture = texture;
+        Upload(image);
+        return true;
+    }
+
+    private static bool sprite, exact;
+
+    // LoadTexture without a change of the sides, for the copy that replaces a padded texture.
+    internal static Texture2D LoadExact(string path)
+    {
+        exact = true;
+        try { return TextureManager.LoadTexture(path, out _); }
+        finally { exact = false; }
+    }
+
+    // LoadTexture for an image that a sprite shows. Only a sprite can leave out the extra texels of a padded texture.
+    internal static Texture2D LoadSprite(string path, out LoadResult status, int maxSide)
+    {
+        sprite = true;
+        try { return TextureManager.LoadTexture(path, out status, maxSide); }
+        finally { sprite = false; }
     }
 
     // Null leaves the request to the game. The caller owns the result.
@@ -553,6 +720,8 @@ internal sealed class TexturePrefetch
         images.Remove(path);
         image.Dropped = true;
         held -= image.Held;
+        // Asked for before its turn, or a worker failed on it.
+        if (packing && image.Step == Step.Stock && Own(image)) (image.Step, image.Failed) = (Step.Ready, false);
         // A row of finished images must not leave the workers idle.
         if (direct) Pump();
         if (image.Step != Step.Stock && !image.Failed) return image;
@@ -569,11 +738,12 @@ internal sealed class TexturePrefetch
         var image = batch.Take(filePath);
         if (image == null) return true;
         var file = new FileInfo(filePath);
-        if (!image.Texture || !file.Exists || file.Length != image.Length || file.LastWriteTimeUtc.Ticks != image.Time)
+        if (!image.Texture || !file.Exists || file.Length != image.Length || file.LastWriteTimeUtc.Ticks != image.Time || image.Padded && !sprite)
         {
             image.Dispose();
             return true;
         }
+        if (image.Padded) PaddedImages.Add(image.Texture, image.Width, image.Height, filePath);
         status = LoadResult.Successful;
         __result = image.Texture;
         return false;
@@ -599,18 +769,43 @@ internal sealed class TexturePrefetch
     {
         bool loaded = texture.LoadImage(bytes);
         if (!loaded || maxSide != -1 || string.IsNullOrEmpty(path)) return loaded;
-        if (Main.Settings.CompressTextures && SystemInfo.SupportsTextureFormat(TextureFormat.DXT5))
+        if (!(exact && (texture.width | texture.height) % 4 != 0) && Main.Settings.CompressTextures && SystemInfo.SupportsTextureFormat(TextureFormat.DXT5))
             TryPackStock(texture);
         if (current != null) CacheWriter.Add(texture, path, bytes.Length);
         return true;
     }
 
-    internal static unsafe bool TryPackStock(Texture2D texture)
+    // BC3 blocks of the decoded pixels in src, which has room for the extra texels. Without them the image is resized.
+    internal static void Pack(IntPtr src, int width, int height, int step, IntPtr dst, int wide, int high, bool pads, bool repeats, bool parallel)
+    {
+        IntPtr aligned = IntPtr.Zero;
+        try
+        {
+            if (pads) PaddedImages.Spread(src, width, height, wide, high, step, repeats);
+            else if (wide != width || high != height)
+            {
+                aligned = Marshal.AllocHGlobal((IntPtr)((long)wide * high * step));
+                BlockCodec.Resize(src, width, height, step, aligned, wide, high, parallel);
+                src = aligned;
+            }
+            int rows = high / 4;
+            const int strip = 16;
+            if (parallel && rows >= 32)
+                System.Threading.Tasks.Parallel.For(0, (rows + strip - 1) / strip, c =>
+                    NativeCodec.Encode(src, wide, step, dst, c * strip, Math.Min(rows, (c + 1) * strip)));
+            else NativeCodec.Encode(src, wide, step, dst, 0, rows);
+        }
+        finally { if (aligned != IntPtr.Zero) Marshal.FreeHGlobal(aligned); }
+    }
+
+    // image: the request for it, if its sprite can leave out extra texels.
+    internal static unsafe bool TryPackStock(Texture2D texture, Image image = null)
     {
         if (!texture || !texture.isReadable || texture.mipmapCount != 1) return false;
-        int w = texture.width, h = texture.height;
+        int w = texture.width, h = texture.height, most = SystemInfo.maxTextureSize;
         var format = texture.format;
-        if (!BlockCodec.CanPack(w, h, SystemInfo.maxTextureSize) ||
+        bool pads = image is { Known: true, Pads: true } && image.Width == w && image.Height == h && image.Packable(most);
+        if (!pads && !BlockCodec.CanPack(w, h, most) ||
             format is not (TextureFormat.ARGB32 or TextureFormat.RGBA32 or TextureFormat.RGB24))
             return false;
         int step = Image.PixelSize(format);
@@ -618,11 +813,11 @@ internal sealed class TexturePrefetch
         if (rawBytes < CacheWriter.Smallest) return false;
         var raw = texture.GetRawTextureData<byte>();
         if (raw.Length != rawBytes) return false;
-        int dstW = (w | h) % 4 == 0 ? w : BlockCodec.Align4(w);
-        int dstH = (w | h) % 4 == 0 ? h : BlockCodec.Align4(h);
+        bool repeats = pads && image.Repeats;
+        int dstW = pads ? PaddedImages.Side(w, repeats) : (w | h) % 4 == 0 ? w : BlockCodec.Align4(w);
+        int dstH = pads ? PaddedImages.Side(h, repeats) : (w | h) % 4 == 0 ? h : BlockCodec.Align4(h);
         int blockSize = dstW * dstH;
-        IntPtr src = Marshal.AllocHGlobal((IntPtr)rawBytes);
-        IntPtr aligned = IntPtr.Zero;
+        IntPtr src = Marshal.AllocHGlobal((IntPtr)((long)Math.Max(w, dstW) * Math.Max(h, dstH) * step));
         IntPtr dst = Marshal.AllocHGlobal(blockSize);
         try
         {
@@ -632,35 +827,17 @@ internal sealed class TexturePrefetch
                 uint* p = (uint*)src;
                 for (int i = 0, count = w * h; i < count; i++) p[i] = Swap(p[i]);
             }
-            IntPtr encodeFrom = src;
-            if (dstW != w || dstH != h)
-            {
-                aligned = Marshal.AllocHGlobal((IntPtr)((long)dstW * dstH * step));
-                BlockCodec.Resize(src, w, h, step, aligned, dstW, dstH, parallel: true);
-                encodeFrom = aligned;
-            }
-            int rows = dstH / 4;
-            if (rows >= 128)
-            {
-                const int strip = 32;
-                int chunks = (rows + strip - 1) / strip;
-                System.Threading.Tasks.Parallel.For(0, chunks, c =>
-                {
-                    int first = c * strip;
-                    BlockCodec.Encode(encodeFrom, dstW, step, dst, first, Math.Min(rows, first + strip));
-                });
-            }
-            else BlockCodec.Encode(encodeFrom, dstW, step, dst, 0, rows);
+            Pack(src, w, h, step, dst, dstW, dstH, pads, repeats, true);
             if (!texture.Reinitialize(dstW, dstH, TextureFormat.DXT5, false)) return false;
             var packed = texture.GetRawTextureData<byte>();
             if (packed.Length != blockSize) return false;
             Buffer.MemoryCopy((void*)dst, NativeArrayUnsafeUtility.GetUnsafePtr(packed), blockSize, blockSize);
+            if (image != null) image.Padded = pads;
             return true;
         }
         finally
         {
             Marshal.FreeHGlobal(dst);
-            if (aligned != IntPtr.Zero) Marshal.FreeHGlobal(aligned);
             Marshal.FreeHGlobal(src);
         }
     }
@@ -673,8 +850,21 @@ internal sealed class TexturePrefetch
         internal int Load;
         internal Texture2D Texture;
         internal TextureCache.Entry Cached, PackedEntry;
-        // The header was read, so the file can be decoded here. Packed: decode, then encode as BC3.
-        internal bool Known, Packed;
+        // The header was read, so the file can be decoded here. Packed: decode, then encode as BC3. Padded: the texture is larger
+        // than the image, see PaddedImages.
+        internal bool Known, Packed, Padded;
+        // Its form is chosen.
+        internal bool Arranged;
+        internal Use Use;
+        internal bool Whole => (Width | Height) % 4 == 0;
+        internal bool Paddable => Use != Use.None && (Use & Use.Other) == 0;
+        // Direct3D 11 takes whole blocks only. Extra texels keep every other one in its place. Images that repeat or fill the
+        // background would show them, so these are resized to the nearest multiple of 4. Small ones stay as they are.
+        internal bool Pads => !Whole && Paddable && Math.Min(Width, Height) >= 16;
+        internal bool Packable(int maxSide) => Pads ? PaddedImages.Side(Width, Repeats) <= maxSide && PaddedImages.Side(Height, Repeats) <= maxSide :
+            BlockCodec.CanPack(Width, Height, maxSide);
+        // The game clamps the texture of a decoration's own image. One that only MoveDecorations shows stays repeating.
+        internal bool Repeats => Use == Use.Swap;
         // The format to decode to before encoding.
         internal TextureFormat Source = TextureFormat.RGBA32;
         internal Step Step;
@@ -685,21 +875,38 @@ internal sealed class TexturePrefetch
         internal IntPtr Pixels;
         private byte[] Bytes;
         private int Count;
-        // JPEG 4, progressive 1, other metadata 2. PNG sRGB 1, sRGB gamma 2, no alpha 8, color profile 16, other gamma 32,
-        // 16-bit channels 64, interlaced 128, palette 256, significant bits 512.
+        // Where the metadata ends.
+        private int Head;
+        // JPEG 4, progressive 1, other metadata 2, chroma << 10: halved both ways 0, whole 1, half the width 2, half the
+        // height 3, none 4. PNG sRGB 1, sRGB gamma 2, no alpha 8, color profile 16, other gamma 32, 16-bit channels 64,
+        // interlaced 128, palette 256, significant bits 512, gray 1024, bits per channel << 11: eight 0, four 1, two 2, one 3.
         private bool Photo => (Profile & 4) != 0;
         private int Channels => (Profile & 8) != 0 ? 3 : 4;
         private bool Indexed => (Profile & 256) != 0;
         internal bool Alpha => (Profile & 12) == 0;
         internal bool Deep => (Profile & 64) != 0;
+        private bool Interlace => (Profile & 128) != 0;
+        private int Depth => Deep ? 16 : 8 >> (Profile >> 11 & 3);
+        private int Color => Indexed ? 3 : (Channels == 3 ? 2 : 6) - ((Profile & 1024) != 0 ? 2 : 0);
+        // Only the native library reads these.
+        private bool Rare => !Photo && !Deep && (Profile & (128 | 1024 | 3 << 11)) != 0;
         internal int DecodeWidth => SourceWidth != 0 ? SourceWidth : Width;
         internal int DecodeHeight => SourceHeight != 0 ? SourceHeight : Height;
         internal bool Resized => SourceWidth != 0 && (SourceWidth != Width || SourceHeight != Height);
         internal int Blocks => Cached?.Sizes.Length ?? 1;
-        internal int Size => Width * Height * PixelSize(Format);
+        // The sides of the texture.
+        internal int Wide => Padded ? PaddedImages.Side(Width, Repeats) : Width;
+        internal int High => Padded ? PaddedImages.Side(Height, Repeats) : Height;
+        internal int Size => Wide * High * PixelSize(Format);
+        // From the file to blocks a few rows at a time.
+        private bool Straight => NativeCodec.Available && !Deep && !(Alpha && Source == TextureFormat.RGB24);
         // Packing holds the decoded pixels as well (plus the aligned buffer when resizing).
-        internal long Room => Packed ? (long)Size + (long)DecodeWidth * DecodeHeight * PixelSize(Source) +
-            (Resized ? (long)Width * Height * PixelSize(Source) : 0) : Size;
+        internal long Room => Packed && !Straight ? (long)Size + (long)Wide * High * PixelSize(Source) +
+            (Resized ? (long)SourceWidth * SourceHeight * PixelSize(Source) : 0) : Size;
+        // How the native library makes the sides multiples of 4.
+        private int Sides => Resized ? 2 : Padded && Repeats ? 1 : 0;
+        // How the disk cache names this form of the image.
+        internal string Form => !Packed ? "" : !Padded ? TextureCache.Packed : Repeats ? TextureCache.Repeated : TextureCache.Clamped;
         internal static int PixelSize(TextureFormat format) => format switch { TextureFormat.DXT5 => 1, TextureFormat.RGB24 => 3, _ => 4 };
 
         internal bool Probe()
@@ -708,11 +915,19 @@ internal sealed class TexturePrefetch
             if (!file.Exists) return false;
             Length = file.Length;
             Time = file.LastWriteTimeUtc.Ticks;
-            Cached = TextureCache.Find(Path, Length, Time, false, false);
-            if (Owner is { packing: true }) PackedEntry = TextureCache.Find(Path, Length, Time, true, false);
+            Cached = TextureCache.Find(Path, Length, Time, "", false);
             Known = Read();
-            if (Owner is { packing: true } && !Known)
+            if (Owner is { packing: true } && Known && Packable(Owner.maxSide))
             {
+                (Packed, Padded) = (true, Pads);
+                PackedEntry = TextureCache.Find(Path, Length, Time, Form, false);
+                if (PackedEntry != null && (PackedEntry.Width != (Padded ? Wide : BlockCodec.Align4(Width)) ||
+                    PackedEntry.Height != (Padded ? High : BlockCodec.Align4(Height)))) PackedEntry = null;
+                Packed = Padded = false;
+            }
+            else if (Owner is { packing: true } && !Known)
+            {
+                PackedEntry = TextureCache.Find(Path, Length, Time, TextureCache.Packed, false);
                 if (PackedEntry != null) Cached = PackedEntry;
                 else if (Cached != null && BlockCodec.CanPack(Cached.Width, Cached.Height, Owner.maxSide) &&
                     (long)Cached.Width * Cached.Height * PixelSize(Cached.Format) >= CacheWriter.Smallest)
@@ -749,11 +964,14 @@ internal sealed class TexturePrefetch
             Height = Big(b, 20);
             if (Big(b, 0) != unchecked((int)0x89504e47) || Big(b, 4) != 0x0d0a1a0a ||
                 Big(b, 8) != 13 || Big(b, 12) != 0x49484452 || Width is <= 0 or > 16384 ||
-                Height is <= 0 or > 16384 || b[25] is not (2 or 3 or 6) || b[26] != 0 || b[27] != 0 || b[28] > 1) return false;
-            if (b[24] == 16 && b[25] == 6) Profile = 64 | b[28] << 7;
-            else if (b[24] != 8 || b[28] != 0) return false;
-            if (b[25] == 2) Profile = 8; // Truecolor without alpha has a separate stock format gate.
-            if (b[25] == 3) Profile = 256 | 8; // Until a chunk with the alpha of the palette follows.
+                Height is <= 0 or > 16384 || b[26] != 0 || b[27] != 0 || b[28] > 1) return false;
+            int depth = b[24], color = b[25];
+            if (!(depth == 8 && color is 0 or 2 or 3 or 4 or 6 || depth == 16 && color == 6 || depth is 1 or 2 or 4 && color is 0 or 3)) return false;
+            Profile = b[28] << 7 | (depth switch { 16 => 64, 4 => 1 << 11, 2 => 2 << 11, 1 => 3 << 11, _ => 0 });
+            if (color is 0 or 4) Profile |= 1024;
+            if (color is 0 or 2) Profile |= 8;
+            if (color == 3) Profile |= 256 | 8; // Until a chunk with the alpha of the palette follows.
+            if (Rare && !NativeCodec.Available) return false;
             // The chunks that select a profile come before the pixels.
             var chunk = new byte[12];
             for (long at = 33; ; at += 12L + Big(chunk, 0))
@@ -761,7 +979,11 @@ internal sealed class TexturePrefetch
                 input.Position = at;
                 if (input.Read(chunk, 0, 12) != 12 || Big(chunk, 0) < 0) return false;
                 // The check of 16-bit channels covers plain files only.
-                if (Big(chunk, 4) == 0x49444154) return !Deep || (Profile & 63) == 0;
+                if (Big(chunk, 4) == 0x49444154)
+                {
+                    Head = (int)Math.Min(at, int.MaxValue);
+                    return !Deep || (Profile & 63) == 0;
+                }
                 if (!Ancillary(Big(chunk, 4), Big(chunk, 0), Big(chunk, 8))) return false;
             }
         }
@@ -785,8 +1007,6 @@ internal sealed class TexturePrefetch
             }
         }
 
-        // Limit acceleration to JFIF / 8-bit 4:2:0. Other sampling and differing
-        // Unity RGB24 rounding stay on the stock decoder.
         private bool JpegHeader(Stream input)
         {
             input.Position = 2;
@@ -794,16 +1014,24 @@ internal sealed class TexturePrefetch
             {
                 int marker = input.ReadByte(), length = input.ReadByte() * 256 + input.ReadByte();
                 if (length < 2) return false;
-                if (marker is 0xc0 or 0xc2 && length == 17 && input.ReadByte() == 8)
+                if (Head == 0 && marker is not (0xfe or >= 0xe0 and < 0xf0)) Head = (int)input.Position - 4;
+                if (marker is 0xc0 or 0xc2 && length is 11 or 17 && input.ReadByte() == 8)
                 {
                     if (marker == 0xc2) Profile |= 1;
                     Height = input.ReadByte() * 256 + input.ReadByte();
                     Width = input.ReadByte() * 256 + input.ReadByte();
-                    return Width is > 0 and <= 16384 && Height is > 0 and <= 16384 && input.ReadByte() == 3;
+                    if (Width is <= 0 or > 16384 || Height is <= 0 or > 16384 || input.ReadByte() * 3 + 8 != length) return false;
+                    input.ReadByte();
+                    int chroma = Array.IndexOf(samplings, length == 11 ? 0 : input.ReadByte());
+                    Profile |= chroma << 10;
+                    return chroma >= 0;
                 }
-                if (marker is 0xdd or 0xfe or > 0xe0 and < 0xee) Profile |= 2;
+                if (marker is 0xdd or 0xfe or > 0xe0 and < 0xef) Profile |= 2;
                 else if (marker is not (0xe0 or 0xdb or 0xc4)) return false;
-                input.Position += length - 2;
+                long next = input.Position + length - 2;
+                // Adobe's marker names the color space. 1 is YCbCr.
+                if (marker == 0xee && ((input.Position += 11) >= next || input.ReadByte() != 1)) return false;
+                input.Position = next;
             }
             return false;
         }
@@ -817,12 +1045,16 @@ internal sealed class TexturePrefetch
 
         private static bool turbo = true;
 
-        private unsafe bool Jpeg(byte* data)
+        // Of the first component, in the order of the profile.
+        private static readonly int[] samplings = { 0x22, 0x11, 0x21, 0x12, 0 };
+
+        private unsafe bool Jpeg(byte* data, Image packed)
         {
-            if (Libraries && turbo)
+            if (packed != null) return NativeCodec.Jpeg(data, Count, Width, Height, packed.Sides, packed.Pixels, packed.Wide, packed.High);
+            if (Libraries && turbo && Profile >> 10 == 0)
                 try { return Turbo(data); }
                 catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException) { turbo = false; }
-            return JpegDecoder.Decode(data, Count, Pixels, Width, Height);
+            return NativeCodec.Jpeg(data, Count, Width, Height, 3, Pixels, 0, 0) || JpegDecoder.Decode(data, Count, Pixels, Width, Height);
         }
 
         private unsafe bool Turbo(byte* data)
@@ -844,7 +1076,7 @@ internal sealed class TexturePrefetch
         {
             if (Count < 45 || Big(Bytes, 0) != unchecked((int)0x89504e47) || Big(Bytes, 4) != 0x0d0a1a0a ||
                 Big(Bytes, 8) != 13 || Big(Bytes, 12) != 0x49484452 || Big(Bytes, 16) != Width || Big(Bytes, 20) != Height ||
-                Bytes[24] != (Deep ? 16 : 8) || Bytes[25] != (Indexed ? 3 : Channels == 3 ? 2 : 6) || Bytes[26] != 0 || Bytes[27] != 0 ||
+                Bytes[24] != Depth || Bytes[25] != Color || Bytes[26] != 0 || Bytes[27] != 0 ||
                 Bytes[28] != (Profile >> 7 & 1)) return false;
             int profile = Profile;
             if (Indexed) Profile |= 8;
@@ -876,30 +1108,23 @@ internal sealed class TexturePrefetch
             if (!Packed) return Decode(ref buffer);
             int sw = DecodeWidth, sh = DecodeHeight, step = PixelSize(Source);
             var plain = new Image { Path = Path, Length = Length, Width = sw, Height = sh, Profile = Profile, Format = Source };
-            plain.Pixels = Marshal.AllocHGlobal(plain.Size);
-            IntPtr aligned = IntPtr.Zero;
+            if (Straight && plain.Decode(ref buffer, this)) return true;
+            // Extra texels are added in place.
+            plain.Pixels = Marshal.AllocHGlobal((IntPtr)((long)Math.Max(sw, Wide) * Math.Max(sh, High) * step));
             try
             {
                 if (!plain.Decode(ref buffer)) return false;
-                IntPtr encodeFrom = plain.Pixels;
-                if (sw != Width || sh != Height)
-                {
-                    aligned = Marshal.AllocHGlobal((IntPtr)((long)Width * Height * step));
-                    BlockCodec.Resize(plain.Pixels, sw, sh, step, aligned, Width, Height);
-                    encodeFrom = aligned;
-                }
-                BlockCodec.Encode(encodeFrom, Width, step, Pixels, 0, Height / 4);
+                Pack(plain.Pixels, sw, sh, step, Pixels, Wide, High, Padded, Repeats, false);
                 return true;
             }
-            finally
-            {
-                if (aligned != IntPtr.Zero) Marshal.FreeHGlobal(aligned);
-                Marshal.FreeHGlobal(plain.Pixels);
-            }
+            finally { Marshal.FreeHGlobal(plain.Pixels); }
         }
 
-        internal unsafe bool Decode(ref byte[] buffer)
+        // packed: the image that gets blocks of this one instead of pixels here. Only the native decoder does that.
+        internal unsafe bool Decode(ref byte[] buffer, Image packed = null)
         {
+            // Rows are written with 3 or 4 bytes per pixel. Any other format has too little room for them.
+            if (Format is not (TextureFormat.RGB24 or TextureFormat.RGBA32)) return false;
             using (var file = File.OpenRead(Path))
             {
                 if (file.Length != Length) return false;
@@ -913,18 +1138,27 @@ internal sealed class TexturePrefetch
                 }
             }
             Bytes = buffer;
-            try
-            {
-                if (Photo)
-                    fixed (byte* data = Bytes) return Jpeg(data);
-                if (!Standard()) return false;
-                // libpng converts colors for these. The player does not.
-                if (Libraries && (Profile & (48 | 64)) == 0)
-                    try { return Png16(); }
-                    catch (DllNotFoundException) { Libraries = false; }
-                return Inflate();
-            }
+            try { return Decode(packed); }
             finally { Bytes = null; }
+        }
+
+        private unsafe bool Decode(Image packed)
+        {
+            if (Photo)
+                fixed (byte* data = Bytes) return Jpeg(data, packed);
+            if (!Standard()) return false;
+            if (!Deep)
+                fixed (byte* data = Bytes)
+                {
+                    var (target, step, wide, high) = packed == null ? (Pixels, PixelSize(Format), 0, 0) : (packed.Pixels, packed.Sides, packed.Wide, packed.High);
+                    if (NativeCodec.Png(data, Count, Width, Height, Color | Depth << 8 | data[28] << 16, step, target, wide, high)) return true;
+                }
+            if (packed != null || Rare) return false;
+            // libpng converts colors for these. The player does not.
+            if (Libraries && (Profile & (48 | 64)) == 0)
+                try { return Png16(); }
+                catch (DllNotFoundException) { Libraries = false; }
+            return Inflate();
         }
 
         private unsafe bool Png16()
@@ -944,47 +1178,60 @@ internal sealed class TexturePrefetch
             }
         }
 
-        // 9 x 9 pixels with 16-bit channels, plain and interlaced. The player's decoder decides how they become 8-bit:
-        // 0 not like either way here, 1 drops the low byte, 2 rounds.
-        internal static readonly string[] DeepSamples =
-        {
-            "iVBORw0KGgoAAAANSUhEUgAAAAkAAAAJEAYAAACwAdpTAAACnElEQVR42gGRAm79AAAAQpGFIsezFG9XAJmR3CIo3mtvrgDwkT1Nf97CbwUAUbyUTdbeGW9mK6i8600t3nqavSv/vEJNjwnRmhQrVryjeOYJKJprKwAm9WmGrBfuqDxlfvbBhwQYUdWUZtb3GYhnRanW7Gcu+Hy1v0YB10RokiXUthdHWdinleomLLdvSL0F/5ZCJ4S40nUVBleXmigATeqQe9MMFZ1kW6bs6X0sDnrMvV3/7kJ/kT3TzhZfWPCnruo/LNBvYb4fALBDQYXS1JAXIVmynEPrAS2ScCOytAFyRAOGlMklAHTft3D6ATySjFHO4hFzVASjw+ZUKOVrdrs1/cZAV4Lo0qcVOFfJmlrqGSyqbzuxzAGLRByGrck+GP1bjp4f4LAwb3MAtZH4IgCb1N5lIPZjh7RH9tg5aXv6zLoPS1HclG3lLSe+ak+s4P2gQDGCwsVTFhNYpJs13cYuhnEXs6j2OUb5iYrMGw6sX2yh/eSOJx8AwskFWkfrinzcPR7OYV+j8PWxOEJ6071kDyVRtpRH1tgomWsqrbvwTEINhJ7HLwnAW4GeEuCjIzR09beG+hc8qI5p0PoTi1YcAOm+LE9u4LFxBDNGxIlVy+YeqGE5o8rmWzkde66+PwDQU5KWI9i0G0VuB7CY8yk1uoh8yw0NnlAvovHlgigTaqS9Zv/3QoiFGQAQs1NEldXYZiwpbrqxS/PcR5+KMMzBD1JjFaWm6DcqyH6LwRwDrUY+mgHckh8jYbS1d/gIOpl9KtDtE35WD5ig7GMu9HGFtBYAN6h6ObzK/1tUH5aw2UEb0nCWsyf1uDhJjQ3PnhIvVMCphOwVLqZxN8X7CIxLHY2u4nIlA2eUqiX+6UF6hAvGnBtgXfGgguMTQaY7mseXk6QAAAAASUVORK5CYII=",
-            "iVBORw0KGgoAAAANSUhEUgAAAAkAAAAJEAYAAAHHBurFAAACpklEQVR42gGbAmT9AAAAQpGFIsezo3jmCSiaaysAN6h6ObzK/1sbYF3xoILjEwBRvJRN1t4ZbwCphOwVLqZxNwCb1N5lIPZjh/2gQDGCwsVTX2yh/eSOJx8AKN5rb64A8JF6mr0r/7xCTQDMug9LUdyUbS6GcRezqPY5AHCWsyf1uDhJ4nIlA2eUqiUATeqQe9MMFZ16zL1d/+5Cf6eu6j8s0G9h1JAXIVmynEMBckQDhpTJJQDpvixPbuCxcR6oYTmjyuZbU5KWI9i0G0WIfMsNDZ5QL71m//dCiIUZABRvVwCZkdwiPU1/3sJvBQBmK6i8600t3o8J0ZoUK1a8AGRbpuzpfSwOkT3TzhZfWPC+HwCwQ0GF0usBLZJwI7K0ALRH9tg5aXv65S0nvmpPrOAWE1ikmzXdxkb5iYrMGw6sAAQzRsSJVcvmOR17rr4/ANBuB7CY8yk1uqLx5YIoE2qkAFQflrDZQRvSjQ3PnhIvVMDF+wiMSx2Nrv7pQXqEC8acACb1aYasF+6oPGV+9sGHBBhR1ZRm1vcZiGdFqdbsZy74fLW/RgHXRGiSJdS2F0dZ2KeV6iYst29IvQX/lkInhLjSdRUGV5eaKAB037dw+gE8koxRzuIRc1QEo8PmVCjla3a7Nf3GQFeC6NKnFThXyZpa6hksqm87scwBi0Qchq3JPhj9W46eH+CwMG9zALWR+CIAwskFWkfrinzcPR7OYV+j8PWxOEJ6071kDyVRtpRH1tgomWsqrbvwTEINhJ7HLwnAW4GeEuCjIzR09beG+hc8qI5p0PoTi1YcABCzU0SV1dhmLCluurFL89xHn4owzMEPUmMVpaboNyrIfovBHAOtRj6aAdySHyNhtLV3+Ag6mX0q0O0TflYPmKDsYy70cYW0FjZGO5qhGMERAAAAAElFTkSuQmCC"
-        };
+        // How the player makes 8 bits of 16, plain and interlaced: -1 not asked yet, 0 not like either way here, 1 drops the
+        // low byte, 2 rounds.
         private static readonly int[] narrowing = { -1, -1 };
 
-        // Main thread.
-        internal static unsafe int Narrowing(int profile)
+        // The format that the player gives an image like this, or 0 if it makes other pixels of it than the decoders here:
+        // both read a small file behind the same metadata, which also decides about channels and gamma. Main thread.
+        internal unsafe TextureFormat Kind()
         {
-            ref int known = ref narrowing[profile >> 7 & 1];
-            if (known >= 0) return known;
-            var bytes = Convert.FromBase64String(DeepSamples[profile >> 7 & 1]);
-            var stock = new Texture2D(2, 2, TextureFormat.RGBA32, false);
-            var pixels = stackalloc byte[9 * 9 * 4];
+            if (Deep && narrowing[Profile >> 7 & 1] is >= 0 and var known) return known == 0 ? 0 : TextureFormat.RGBA32;
+            int from = Photo ? 2 : 33;
+            if (Head < from || Head > 4 << 20) return 0;
+            var head = new byte[Head - from];
             try
             {
-                if (stock.LoadImage(bytes))
-                    for (known = 2; known > 0; known--)
-                    {
-                        var image = new Image { Bytes = bytes, Count = bytes.Length, Width = 9, Height = 9, Profile = profile, Pixels = (IntPtr)pixels };
-                        if (image.Inflate() && Same(stock, image)) return known;
-                    }
-                return known = 0;
+                using var input = File.OpenRead(Path);
+                input.Position = from;
+                for (int at = 0, n; at < head.Length; at += n)
+                    if ((n = input.Read(head, at, head.Length - at)) == 0) return 0;
             }
-            finally { UnityEngine.Object.Destroy(stock); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return 0; }
+            var bytes = Photo ? Miniature.Jpeg(head, samplings[Profile >> 10]) : Miniature.Png(Depth, Color, Interlace, head);
+            var small = new Image { Bytes = bytes, Count = bytes.Length, Width = Miniature.Width, Height = Miniature.Height, Profile = Profile };
+            var stock = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+            small.Pixels = Marshal.AllocHGlobal(Miniature.Width * Miniature.Height * 4);
+            try
+            {
+                if (!stock.LoadImage(bytes) || !stock.isReadable || stock.mipmapCount != 1) return 0;
+                if (stock.format == TextureFormat.RGB24) small.Format = TextureFormat.RGB24;
+                if (!Deep) return small.Decode(null) && Same(stock, small) ? small.Format : 0;
+                ref int way = ref narrowing[Profile >> 7 & 1];
+                for (way = 2; way > 0; way--)
+                    if (small.Decode(null) && Same(stock, small)) return small.Format;
+                return 0;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(small.Pixels);
+                UnityEngine.Object.Destroy(stock);
+            }
         }
 
         private static readonly uint[] crcs = Crcs();
 
+        // Row k holds the sum of a byte that k zero bytes follow.
         private static uint[] Crcs()
         {
-            var table = new uint[256];
+            var table = new uint[8 * 256];
             for (uint i = 0; i < 256; i++)
             {
                 uint c = i;
                 for (int k = 0; k < 8; k++) c = (c & 1) != 0 ? 0xedb88320 ^ (c >> 1) : c >> 1;
                 table[i] = c;
             }
+            for (int i = 256; i < table.Length; i++) table[i] = table[(byte)table[i - 256]] ^ table[i - 256] >> 8;
             return table;
         }
 
@@ -997,7 +1244,18 @@ internal sealed class TexturePrefetch
                 }
                 catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException) { Zlib.Available = false; }
             uint c = uint.MaxValue;
-            for (int i = chunk + 4, end = chunk + 8 + length; i < end; i++) c = crcs[(byte)(c ^ Bytes[i])] ^ (c >> 8);
+            fixed (byte* data = Bytes)
+            fixed (uint* table = crcs)
+            {
+                byte* p = data + chunk + 4, end = p + length + 4;
+                for (; end - p >= 8; p += 8)
+                {
+                    uint a = *(uint*)p ^ c, b = *(uint*)(p + 4);
+                    c = table[7 * 256 + (byte)a] ^ table[6 * 256 + (byte)(a >> 8)] ^ table[5 * 256 + (byte)(a >> 16)] ^ table[4 * 256 + (a >> 24)] ^
+                        table[3 * 256 + (byte)b] ^ table[2 * 256 + (byte)(b >> 8)] ^ table[256 + (byte)(b >> 16)] ^ table[b >> 24];
+                }
+                for (; p < end; p++) c = table[(byte)(c ^ *p)] ^ c >> 8;
+            }
             return ~c == (uint)Big(Bytes, chunk + 8 + length);
         }
 
@@ -1045,7 +1303,7 @@ internal sealed class TexturePrefetch
             byte[] row = new byte[Width * bpp + 1], above = new byte[Width * bpp + 1];
             uint a = 1, b = 0;
             sum = 1;
-            foreach (var (left, top, across, down) in (Profile & 128) != 0 ? interlaced : whole)
+            foreach (var (left, top, across, down) in Interlace ? Interlaced : Once)
             {
                 int count = (Width - left + across - 1) / across, stride = count * bpp;
                 if (count == 0) continue;
@@ -1063,7 +1321,15 @@ internal sealed class TexturePrefetch
                         for (int i = 0; check && i <= stride;)
                         {
                             // The most bytes whose sums fit 32 bits.
-                            for (int end = Math.Min(i + 5552, stride + 1); i < end; i++) b += a += line[i];
+                            int end = Math.Min(i + 5552, stride + 1);
+                            for (; i <= end - 8; i += 8)
+                            {
+                                // The even and the odd bytes, each in 16 bits. A product adds its four lanes up in the top one.
+                                ulong v = *(ulong*)(line + i), even = v & 0x00ff00ff00ff00ff, odd = v >> 8 & 0x00ff00ff00ff00ff;
+                                b += 8 * a + (uint)(even * 0x0008000600040002 >> 48) + (uint)(odd * 0x0007000500030001 >> 48);
+                                a += (uint)((even + odd) * 0x0001000100010001 >> 48);
+                            }
+                            for (; i < end; i++) b += a += line[i];
                             a %= 65521;
                             b %= 65521;
                         }
@@ -1080,8 +1346,8 @@ internal sealed class TexturePrefetch
             return true;
         }
 
-        private static readonly (int Left, int Top, int Across, int Down)[] whole = { (0, 0, 1, 1) },
-            interlaced = { (0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2) };
+        internal static readonly (int Left, int Top, int Across, int Down)[] Once = { (0, 0, 1, 1) },
+            Interlaced = { (0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2) };
 
         private unsafe void Narrow(byte* from, byte* to, int count, int step)
         {
@@ -1093,22 +1359,43 @@ internal sealed class TexturePrefetch
 
         private static unsafe bool Unfilter(int filter, byte* x, byte* up, int stride, int bpp)
         {
+            // Whole pixels of 3 or 4 bytes first. With 3, the fourth byte is always zero here, so the next pixel keeps its own.
+            uint mask = bpp == 3 ? 0xffffff : uint.MaxValue, left4 = 0, corner4 = 0;
+            int i = 0, last = bpp is 3 or 4 ? stride - 4 : -1;
             switch (filter)
             {
                 case 0: return true;
                 case 1:
-                    for (int i = bpp; i < stride; i++) x[i] += x[i - bpp];
+                    for (; i <= last; i += bpp) left4 = (*(uint*)(x + i) = Add(*(uint*)(x + i), left4)) & mask;
+                    for (i = Math.Max(i, bpp); i < stride; i++) x[i] += x[i - bpp];
                     return true;
                 case 2:
-                    for (int i = 0; i < stride; i++) x[i] += up[i];
+                    for (; i <= stride - 8; i += 8)
+                    {
+                        ulong a = *(ulong*)(x + i), b = *(ulong*)(up + i);
+                        *(ulong*)(x + i) = (a & 0x7f7f7f7f7f7f7f7f) + (b & 0x7f7f7f7f7f7f7f7f) ^ (a ^ b) & 0x8080808080808080;
+                    }
+                    for (; i < stride; i++) x[i] += up[i];
                     return true;
                 case 3:
-                    for (int i = 0; i < bpp; i++) x[i] += (byte)(up[i] >> 1);
-                    for (int i = bpp; i < stride; i++) x[i] += (byte)((x[i - bpp] + up[i]) >> 1);
+                    for (; i <= last; i += bpp)
+                    {
+                        uint top = *(uint*)(up + i) & mask;
+                        left4 = (*(uint*)(x + i) = Add(*(uint*)(x + i), (left4 & top) + ((left4 ^ top) >> 1 & 0x7f7f7f7f))) & mask;
+                    }
+                    for (; i < bpp; i++) x[i] += (byte)(up[i] >> 1);
+                    for (; i < stride; i++) x[i] += (byte)((x[i - bpp] + up[i]) >> 1);
                     return true;
                 case 4:
-                    for (int i = 0; i < bpp; i++) x[i] += up[i];
-                    for (int i = bpp; i < stride; i++)
+                    for (; i <= last; i += bpp)
+                    {
+                        // Flat areas need no search: the side that did not change points at the other one.
+                        uint top = *(uint*)(up + i) & mask, near = top == corner4 ? left4 : left4 == corner4 ? top : Nearest(left4, top, corner4);
+                        left4 = (*(uint*)(x + i) = Add(*(uint*)(x + i), near)) & mask;
+                        corner4 = top;
+                    }
+                    for (; i < bpp; i++) x[i] += up[i];
+                    for (; i < stride; i++)
                     {
                         int left = x[i - bpp], top = up[i], corner = up[i - bpp];
                         int p = top - corner, q = left - corner, r = p + q;
@@ -1121,6 +1408,32 @@ internal sealed class TexturePrefetch
                 default: return false;
             }
         }
+
+        // Adds four bytes without a carry between them.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static uint Add(uint a, uint b) => (a & 0x7f7f7f7f) + (b & 0x7f7f7f7f) ^ (a ^ b) & 0x80808080;
+
+        // The Paeth predictor of four bytes at once, each in 16 bits.
+        private static uint Nearest(uint left, uint top, uint corner)
+        {
+            const ulong ones = 0x0001000100010001, low = 0x00ff00ff00ff00ff, high = 0x8000800080008000;
+            ulong a = Lanes(left), b = Lanes(top), c = Lanes(corner);
+            // The distances to left, top and corner, first with an offset that keeps them positive.
+            ulong p = b + (high >> 1) - c, q = a + (high >> 1) - c, r = p + q;
+            ulong s = ~p >> 14 & ones;
+            p = (p & low ^ (s << 8) - s) + s;
+            s = ~q >> 14 & ones;
+            q = (q & low ^ (s << 8) - s) + s;
+            s = ~r >> 15 & ones;
+            r = (r & 0x01ff01ff01ff01ff ^ (s << 9) - s) + s;
+            ulong first = (q | high) - p & (r | high) - p & high, second = (r | high) - q & high;
+            ulong near = c ^ (c ^ b) & (second >> 7) - (second >> 15);
+            near ^= (near ^ a) & (first >> 7) - (first >> 15);
+            return (uint)near | (uint)(near >> 24);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static ulong Lanes(uint v) => v & 0x00ff00ff | (ulong)(v & 0xff00ff00) << 24;
 
         // RGBA for every index. A missing one refuses the file, as the player may treat it in its own way.
         private uint[] Palette()

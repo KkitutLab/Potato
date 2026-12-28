@@ -14,23 +14,35 @@ internal struct DecoInstance
 
 internal static partial class DecoBatch
 {
-    private static Shader legacyProgram, modernProgram;
+    private static Shader legacyProgram;
     // By DecorationBlendMode. Null where blended and masked rows must stay native.
     private static Shader[] blendPrograms;
+    // Direct3D 11 GrabPass blends with empty-cell discard (indexed by Blend - 1), and hardware linear blends without GrabPass.
+    private static Shader[] blendCellPrograms, hwBlendPrograms;
+    // legacyProgram for draws with at most 1, 2, 4 and 8 images, then the same with the lookup of empty parts. Null when missing.
+    private static Shader[] smallPrograms;
     private static bool programChecked;
 
     private static bool ProgramReady()
     {
-        if (programChecked) return modernProgram;
+        if (programChecked) return legacyProgram;
         programChecked = true;
         if (SystemInfo.maxComputeBufferInputsVertex < 1) return false;
-        if (GpuPrograms.Load(DecoQuadProgram.Bundle, GpuPrograms.DecoDraws, "decolegacy", "decomodern") is not { } shaders) return false;
+        if (GpuPrograms.Load(DecoQuadProgram.Bundle, GpuPrograms.DecoDraws, "decolegacy") is not { } shaders) return false;
         legacyProgram = shaders[0];
-        modernProgram = shaders[1];
         blendPrograms = GpuPrograms.Load(DecoQuadProgram.Bundle, GpuPrograms.BlendDraws,
             "decolegacy", "decoblend1", "decoblend2", "decoblend3", "decoblend4", "decoblend5", "decoblend6");
+        smallPrograms = GpuPrograms.LoadDirect3D11(GpuPrograms.SmallDraws, "decoplain1", "decoplain2", "decoplain4", "decoplain8",
+            "decocells1", "decocells2", "decocells4", "decocells8");
         PrepareOcclusion();
-        return modernProgram;
+        if (blendPrograms != null && emptyCells)
+            blendCellPrograms = GpuPrograms.LoadDirect3D11(GpuPrograms.BlendDraws,
+                "decoblendcells1", "decoblendcells2", "decoblendcells3", "decoblendcells4", "decoblendcells5", "decoblendcells6");
+        if (blendPrograms != null)
+            hwBlendPrograms = GpuPrograms.LoadDirect3D11(GpuPrograms.HwBlendDraws,
+                "decohwadd1", "decohwadd8", "decohwaddcells1", "decohwaddcells8",
+                "decohwscreen8", "decohwscreencells8", "decohwmul8", "decohwmulcells8");
+        return legacyProgram;
     }
 
     // One depth page with a permanent record per member. Only managed state lives
@@ -82,17 +94,16 @@ internal static partial class DecoBatch
                 old.X1 == X1 && next.X1 < X1 || old.Y1 == Y1 && next.Y1 < Y1 || old.Z1 == Z1 && next.Z1 < Z1;
         }
 
-        private const int RecordGap = 16, OpacityGap = 64;
+        private const int RecordGap = 16;
         private const int BlockShift = 8;
         // Empty blocks inside a run cost vertices, and leaving them out costs one more draw.
         internal const int Skip = 1024;
         internal const byte RangeChanged = 1, KeyChanged = 2;
         internal readonly DecoInstance[] Records;
-        internal readonly float[] Opacity;
         // The texture of each member, as a position in the table of the draw that holds it.
         internal readonly float[] Index;
         internal Range IndexRange;
-        internal Ranges RecordRanges, OpacityRanges;
+        internal Ranges RecordRanges;
         internal Run[] Runs, previous, compiled;
         internal byte[] Changes;
         internal int RunCount, Active;
@@ -107,10 +118,9 @@ internal static partial class DecoBatch
         private int compiledCount;
         private bool layout;
 
-        internal DecoPage(int count, int maxRuns, bool modern)
+        internal DecoPage(int count, int maxRuns)
         {
             Records = new DecoInstance[count];
-            if (modern) Opacity = new float[count];
             Index = new float[count];
             int words = (count + 31) >> 5;
             active = new uint[words];
@@ -121,7 +131,6 @@ internal static partial class DecoBatch
             runOf = new int[count];
             blocks = new int[(count + (1 << BlockShift) - 1) >> BlockShift];
             RecordRanges.Items = new Range[count / (RecordGap + 2) + 1];
-            OpacityRanges.Items = new Range[count / (OpacityGap + 2) + 1];
             maxRuns = Math.Max(1, maxRuns);
             spare = count / Skip;
             Runs = new Run[maxRuns + spare];
@@ -214,10 +223,9 @@ internal static partial class DecoBatch
 
         internal bool IsActive(int offset) => (active[offset >> 5] & (1u << (offset & 31))) != 0;
 
-        internal void Write(int offset, in Quad q, in Color tint, float opacity) =>
-            Write(offset, q.A, q.B, q.C, q.D, tint, opacity);
+        internal uint ActiveWord(int word) => active[word];
 
-        internal void Write(int offset, in Vector3 a, in Vector3 b, in Vector3 c, in Vector3 d, in Color tint, float opacity)
+        internal void Write(int offset, in Vector3 a, in Vector3 b, in Vector3 c, in Vector3 d, in Color tint)
         {
             ref var r = ref Records[offset];
             bool pose = r.A.x != a.x || r.A.y != a.y || r.A.z != a.z || r.B.x != b.x || r.B.y != b.y || r.B.z != b.z ||
@@ -230,30 +238,23 @@ internal static partial class DecoBatch
                 r.D.x = d.x; r.D.y = d.y; r.D.z = d.z;
                 Move(offset);
             }
-            if (pose || r.A.w != tint.a || r.B.w != tint.r || r.C.w != tint.g || r.D.w != tint.b)
-            {
-                r.A.w = tint.a; r.B.w = tint.r; r.C.w = tint.g; r.D.w = tint.b;
-                RecordRanges.Add(offset, RecordGap);
-            }
-            if (Opacity == null || Opacity[offset] == opacity) return;
-            Opacity[offset] = opacity;
-            OpacityRanges.Add(offset, OpacityGap);
+            if (!pose && r.A.w == tint.a && r.B.w == tint.r && r.C.w == tint.g && r.D.w == tint.b) return;
+            r.A.w = tint.a; r.B.w = tint.r; r.C.w = tint.g; r.D.w = tint.b;
+            RecordRanges.Add(offset, RecordGap);
         }
 
         // Runs on worker threads, one member per call. Shares no state between members, so the caller
         // reports the edit. A new depth would move the page bounds and is left to Write.
-        internal Hit Rewrite(int offset, in Vector3 a, in Vector3 b, in Vector3 c, in Vector3 d, in Color tint, float opacity)
+        internal Hit Rewrite(int offset, in Vector3 a, in Vector3 b, in Vector3 c, in Vector3 d, in Color tint)
         {
             ref var r = ref Records[offset];
             if (r.A.z != a.z || r.B.z != b.z || r.C.z != c.z || r.D.z != d.z) return Hit.Moved;
             if (r.A.x == a.x && r.A.y == a.y && r.B.x == b.x && r.B.y == b.y && r.C.x == c.x && r.C.y == c.y &&
-                r.D.x == d.x && r.D.y == d.y && r.A.w == tint.a && r.B.w == tint.r && r.C.w == tint.g && r.D.w == tint.b &&
-                (Opacity == null || Opacity[offset] == opacity)) return Hit.Same;
+                r.D.x == d.x && r.D.y == d.y && r.A.w == tint.a && r.B.w == tint.r && r.C.w == tint.g && r.D.w == tint.b) return Hit.Same;
             r.A.x = a.x; r.A.y = a.y; r.A.w = tint.a;
             r.B.x = b.x; r.B.y = b.y; r.B.w = tint.r;
             r.C.x = c.x; r.C.y = c.y; r.C.w = tint.g;
             r.D.x = d.x; r.D.y = d.y; r.D.w = tint.b;
-            if (Opacity != null) Opacity[offset] = opacity;
             return Hit.Written;
         }
 
@@ -275,7 +276,7 @@ internal static partial class DecoBatch
             RecordRanges.Add(offset, RecordGap);
         }
 
-        internal void Uploaded() => RecordRanges.Count = OpacityRanges.Count = 0;
+        internal void Uploaded() => RecordRanges.Count = 0;
 
         // The same bounds as a dense vertex scan. Only blocks with an edit are read
         // again, unless one of them held an outer edge of the page.
@@ -389,6 +390,7 @@ internal static partial class DecoBatch
                         index = Bind(n++, run, ref used);
                     }
                     Runs[n - 1].End = to;
+                    Runs[n - 1].Used = Math.Max(Runs[n - 1].Used, index + 1);
                     Tag(start, Math.Min(run.End, to), index);
                 }
             }

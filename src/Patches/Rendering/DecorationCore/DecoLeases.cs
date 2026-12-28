@@ -109,7 +109,7 @@ internal sealed partial class DecoStore
                     Color = v.color, Opacity = v.opacity, Placement = v.placementType,
                     Floor = v.parentFloorNum, Depth = depth, Layer = r.gameObject.layer,
                     SortingLayer = r.sortingLayerID, Order = r.sortingOrder,
-                    Visible = true, Legacy = true, Smooth = v.smoothing
+                    Visible = true, Smooth = v.smoothing
                 };
                 if (!DecoBatch.Supports(in s)) continue;
                 leases.Add(v, snapshots.Count);

@@ -96,7 +96,16 @@ dotnet build Potato.csproj -c Release
 
 1. Close the game.
 2. Copy `bin/Release/netstandard2.1/Potato.dll` and `Info.json` into `Mods/Potato/` under the game directory.
+   On 64-bit Windows, add `PotatoNative.dll` (see below) for faster image decoding. Players need no .NET for it, and the mod works without it.
 3. Launch the game and enable **Potato** in Unity Mod Manager.
+
+To build `PotatoNative.dll`, install the .NET 10 SDK and the C++ tools of Visual Studio, then run:
+
+```sh
+dotnet publish native/PotatoNative.csproj -c Release
+```
+
+The file is in `native/bin/Release/net10.0/win-x64/publish/`.
 
 ## License
 

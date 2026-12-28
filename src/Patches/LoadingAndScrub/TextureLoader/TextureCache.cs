@@ -11,10 +11,12 @@ namespace Potato;
 internal static unsafe class TextureCache
 {
     private const long Cap = 1L << 30;
+    // The size of all entries, or -1 when the folder has to be counted again.
+    private static long counted = -1;
     // Whole pixels for both 3 and 4 byte formats, and small enough to share one large image between workers.
     internal const int Block = 3 << 20;
     private const ulong Magic = 0x3130584554544f50;
-    private static readonly object gate = new();
+    private static readonly object gate = new(), placing = new();
     // The newest load that found or wrote each entry.
     private static readonly Dictionary<string, int> used = new(StringComparer.Ordinal);
     private static string directory, version;
@@ -35,7 +37,7 @@ internal static unsafe class TextureCache
     // Main thread, at the start of a load.
     internal static void Open()
     {
-        lock (gate) Load++;
+        lock (gate) { Load++; counted = -1; }
         if (opened) return;
         opened = true;
         try
@@ -53,8 +55,8 @@ internal static unsafe class TextureCache
         catch (Exception ex) { Main.Warn($"Decoded images will not be kept on disk: {ex.Message}"); }
     }
 
-    // No file has this name, so both forms of an image keep their own entry.
-    private static string Key(string path, bool packed) => packed ? path + "\nBC3" : path;
+    // Added to the path. No file has such a name, so every form of an image keeps its own entry.
+    internal const string Packed = "\nBC3", Clamped = "\nBC3 clamped", Repeated = "\nBC3 repeated";
 
     private static string Name(string path, long length, long time)
     {
@@ -74,7 +76,19 @@ internal static unsafe class TextureCache
     {
         if (entry.File == null) return;
         Use(entry.File, Load);
-        // The write time orders entries for removal.
+        Touch(entry);
+    }
+
+    // The same for many entries. Each write time takes as long as a file takes to open, and nothing in this load reads them.
+    internal static void Keep(List<Entry> entries)
+    {
+        foreach (var entry in entries) if (entry.File != null) Use(entry.File, Load);
+        if (entries.Count != 0) System.Threading.Tasks.Task.Run(() => { foreach (var entry in entries) if (entry.File != null) Touch(entry); });
+    }
+
+    // The write time orders entries for removal.
+    private static void Touch(Entry entry)
+    {
         try { File.SetLastWriteTimeUtc(entry.File, DateTime.UtcNow); }
         catch (Exception) { }
     }
@@ -83,15 +97,15 @@ internal static unsafe class TextureCache
     internal static bool Superseded(TexturePrefetch.Image image)
     {
         if (directory == null) return true;
-        lock (gate) return used.TryGetValue(Name(Key(image.Path, image.Packed), image.Length, image.Time), out int last) && last > image.Load;
+        lock (gate) return used.TryGetValue(Name(image.Path + image.Form, image.Length, image.Time), out int last) && last > image.Load;
     }
 
-    internal static Entry Find(string path, long length, long time, bool packed = false, bool keep = true)
+    internal static Entry Find(string path, long length, long time, string form = "", bool keep = true)
     {
         if (directory == null) return null;
         try
         {
-            string name = Name(Key(path, packed), length, time);
+            string name = Name(path + form, length, time);
             if (!File.Exists(name)) return null;
             Entry entry;
             using (var file = new FileStream(name, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 8192))
@@ -102,7 +116,7 @@ internal static unsafe class TextureCache
                 entry = new Entry { File = name, Width = input.ReadInt32(), Height = input.ReadInt32(),
                     Format = (TextureFormat)input.ReadInt32() };
                 if (entry.Width is <= 0 or > 16384 || entry.Height is <= 0 or > 16384 ||
-                    (packed ? entry.Format != TextureFormat.DXT5 || (entry.Width | entry.Height) % 4 != 0
+                    (form.Length != 0 ? entry.Format != TextureFormat.DXT5 || (entry.Width | entry.Height) % 4 != 0
                         : entry.Format is not (TextureFormat.RGBA32 or TextureFormat.RGB24))) return null;
                 int count = input.ReadInt32();
                 long size = (long)entry.Width * entry.Height * TexturePrefetch.Image.PixelSize(entry.Format);
@@ -150,13 +164,12 @@ internal static unsafe class TextureCache
     }
 
     // False when the cache has no room left for this load, or no longer works.
-    internal static bool Write(int load, string path, long length, long time, int width, int height, TextureFormat format, IntPtr pixels, int size)
+    internal static bool Write(int load, string path, string form, long length, long time, int width, int height, TextureFormat format, IntPtr pixels, int size)
     {
         if (directory == null) return false;
-        string name = Name(Key(path, format == TextureFormat.DXT5), length, time), temporary = name + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        string name = Name(path + form, length, time), temporary = name + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            if (File.Exists(name)) File.Delete(name);
             int count = (int)(((long)size + Block - 1) / Block);
             var sizes = new int[count];
             var sums = new ulong[count];
@@ -196,12 +209,17 @@ internal static unsafe class TextureCache
                 }
                 output.Write(header);
             }
-            if (!Trim(new FileInfo(temporary).Length, load))
+            // One entry at a time, so that two of them never take the same room or the same name.
+            lock (placing)
             {
-                File.Delete(temporary);
-                return false;
+                if (File.Exists(name)) File.Delete(name);
+                if (!Trim(new FileInfo(temporary).Length, load))
+                {
+                    File.Delete(temporary);
+                    return false;
+                }
+                File.Move(temporary, name);
             }
-            File.Move(temporary, name);
             Use(name, load);
             return true;
         }
@@ -219,6 +237,13 @@ internal static unsafe class TextureCache
     // replace its own entries on every load. Nothing makes room for an entry that cannot fit beside them.
     private static bool Trim(long added, int load)
     {
+        // One write after another adds to the same folder, and listing it takes longer than a small write.
+        lock (gate)
+            if (counted >= 0 && counted + added <= Cap)
+            {
+                counted += added;
+                return true;
+            }
         var files = new DirectoryInfo(directory).GetFiles("*.tex");
         long total = 0, kept = 0;
         var old = new List<FileInfo>();
@@ -234,7 +259,11 @@ internal static unsafe class TextureCache
         }
         bool fits = kept + added <= Cap;
         if (fits) total += added;
-        if (total <= Cap) return fits;
+        if (total <= Cap)
+        {
+            lock (gate) counted = total;
+            return fits;
+        }
         old.Sort((a, b) => a.LastWriteTimeUtc.CompareTo(b.LastWriteTimeUtc));
         foreach (var file in old)
         {
@@ -244,7 +273,9 @@ internal static unsafe class TextureCache
                 if (used.TryGetValue(file.FullName, out int last) && last >= load) continue;
                 used.Remove(file.FullName);
             }
-            file.Delete();
+            // Something still has it open. It goes the next time.
+            try { file.Delete(); }
+            catch (IOException) { continue; }
             if ((total -= file.Length) <= Cap) return fits;
         }
         return false;

@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using UnityEngine;
+using static Potato.Scalar;
 
 namespace Potato;
 
@@ -120,11 +122,6 @@ internal static partial class DecoBatch
             child = pivot * Matrix4x4.TRS(offset, local, s.ChildScale ? (Vector3)(Vector2.one * (p.Ortho / 2f / 6f)) : Vector3.one);
         }
         Quad q = image.Local;
-        if (!s.Legacy)
-        {
-            child *= Matrix4x4.Scale(new Vector3(image.Size.x, image.Size.y, 1));
-            q = new Quad { A = new(-.5f, -.5f), B = new(-.5f, .5f), C = new(.5f, .5f), D = new(.5f, -.5f) };
-        }
         return new Quad { A = child.MultiplyPoint3x4(q.A), B = child.MultiplyPoint3x4(q.B),
             C = child.MultiplyPoint3x4(q.C), D = child.MultiplyPoint3x4(q.D) };
     }
@@ -142,7 +139,6 @@ internal static partial class DecoBatch
         private double tx, ty, tz, ax, ay, az, bx, by, bz, cx, cy, cz, dx, dy, dz;
         // Inputs of the matrix products. Position, parallax and offset are not among them.
         private int basis;
-        private bool legacy;
         private Shape shape;
         private float turn, scaleX, scaleY, shiftX, shiftY;
 
@@ -178,10 +174,9 @@ internal static partial class DecoBatch
             float sum = s.StartRotation + s.Rotation;
             if (s.LockRotation) sum += p.Angle;
             float next = (float)sum;
-            if (version != 0 && basis == version && legacy == s.Legacy && ReferenceEquals(shape, image) && turn == next &&
+            if (version != 0 && basis == version && ReferenceEquals(shape, image) && turn == next &&
                 scaleX == nextX && scaleY == nextY && shiftX == moveX && shiftY == moveY) return;
             basis = version;
-            legacy = s.Legacy;
             // Mono's write barrier costs more than this test.
             if (!ReferenceEquals(shape, image)) shape = image;
             turn = next;
@@ -196,22 +191,8 @@ internal static partial class DecoBatch
             tx = m00 * moveX + m01 * moveY;
             ty = m10 * moveX + m11 * moveY;
             tz = m20 * moveX + m21 * moveY;
-            float x0 = -.5f, y0 = -.5f, x1 = .5f, y1 = .5f;
-            if (legacy)
-            {
-                // Image rejects sprites whose corners are not an axis-aligned rectangle.
-                x0 = image.Local.A.x;
-                y0 = image.Local.A.y;
-                x1 = image.Local.C.x;
-                y1 = image.Local.C.y;
-            }
-            else
-            {
-                float w = image.Size.x, h = image.Size.y;
-                m00 = (float)(m00 * w); m01 = (float)(m01 * h);
-                m10 = (float)(m10 * w); m11 = (float)(m11 * h);
-                m20 = (float)(m20 * w); m21 = (float)(m21 * h);
-            }
+            // Image rejects sprites whose corners are not an axis-aligned rectangle.
+            float x0 = image.Local.A.x, y0 = image.Local.A.y, x1 = image.Local.C.x, y1 = image.Local.C.y;
             ax = m00 * x0 + m01 * y0; ay = m10 * x0 + m11 * y0; az = m20 * x0 + m21 * y0;
             bx = m00 * x0 + m01 * y1; by = m10 * x0 + m11 * y1; bz = m20 * x0 + m21 * y1;
             cx = m00 * x1 + m01 * y1; cy = m10 * x1 + m11 * y1; cz = m20 * x1 + m21 * y1;
@@ -326,22 +307,12 @@ internal static partial class DecoBatch
     {
         Vector2 multiplier = s.Multiplier * s.TextureScale;
         Vector2 scale = s.Scale * multiplier, shift = (s.Pivot + s.Crop) / multiplier;
-        float x, y;
-        if (s.Legacy)
-        {
-            Vector2 a = (Vector2)image.Local.A + shift, c = (Vector2)image.Local.C + shift;
-            x = Mathf.Max(Mathf.Abs(a.x), Mathf.Abs(c.x));
-            y = Mathf.Max(Mathf.Abs(a.y), Mathf.Abs(c.y));
-        }
-        else
-        {
-            x = Mathf.Abs(shift.x) + Mathf.Abs(image.Size.x) * .5f;
-            y = Mathf.Abs(shift.y) + Mathf.Abs(image.Size.y) * .5f;
-        }
+        Vector2 a = (Vector2)image.Local.A + shift, c = (Vector2)image.Local.C + shift;
+        float x = Mathf.Max(Abs(a.x), Abs(c.x)), y = Mathf.Max(Abs(a.y), Abs(c.y));
         // The spectral norm is at most the root of the row norm times the column norm.
-        float a0 = Mathf.Abs(m.m00), a1 = Mathf.Abs(m.m01), a2 = Mathf.Abs(m.m02);
-        float b0 = Mathf.Abs(m.m10), b1 = Mathf.Abs(m.m11), b2 = Mathf.Abs(m.m12);
-        float c0 = Mathf.Abs(m.m20), c1 = Mathf.Abs(m.m21), c2 = Mathf.Abs(m.m22);
+        float a0 = Abs(m.m00), a1 = Abs(m.m01), a2 = Abs(m.m02);
+        float b0 = Abs(m.m10), b1 = Abs(m.m11), b2 = Abs(m.m12);
+        float c0 = Abs(m.m20), c1 = Abs(m.m21), c2 = Abs(m.m22);
         float row = Mathf.Max(a0 + a1 + a2, Mathf.Max(b0 + b1 + b2, c0 + c1 + c2));
         float column = Mathf.Max(a0 + b0 + c0, Mathf.Max(a1 + b1 + c1, a2 + b2 + c2));
         var reach = new Vector2(scale.x * x, scale.y * y).magnitude * Mathf.Sqrt(row * column);
@@ -499,8 +470,6 @@ internal static partial class DecoBatch
         return false;
     }
 
-    private static float Abs(float x) => x < 0 ? -x : x;
-
     internal static void Refit(int id)
     {
         ref var row = ref rows[id];
@@ -611,6 +580,17 @@ internal static partial class DecoBatch
         return result;
     }
 
+    // The rows of a list that a camera sees, after it was drawn.
+    internal static void Seen(Camera camera, List<int> ids, List<DecoStore.MaskBox> boxes)
+    {
+        foreach (var view in views)
+        {
+            if (!ReferenceEquals(view.Camera, camera)) continue;
+            foreach (int id in ids) view.Seen(id, boxes);
+            return;
+        }
+    }
+
     private sealed partial class View
     {
         internal readonly Camera Camera;
@@ -659,6 +639,14 @@ internal static partial class DecoBatch
         {
             if (Begin(layers)) End();
             DecoGpuStats.Frame();
+        }
+
+        internal void Seen(int id, List<DecoStore.MaskBox> boxes)
+        {
+            if (index[id] == 0) return;
+            ref var q = ref quads[id];
+            long place = DecoStore.MaskBox.Place(rows[id].LayerValue, owner.At(id).Order);
+            boxes.Add(new DecoStore.MaskBox { Min = q.Min, Max = q.Max, Back = place, Front = place });
         }
 
         // Reads the camera and gives the rows to the workers. Nothing that they read may change before End.
@@ -720,6 +708,7 @@ internal static partial class DecoBatch
             DecoGpuStats.Begin(DecoGpuStats.Stage.Occlude);
             Occlude();
             DecoGpuStats.End(DecoGpuStats.Stage.Occlude);
+            ShareGrabs();
             dirtyCount = 0;
         }
 

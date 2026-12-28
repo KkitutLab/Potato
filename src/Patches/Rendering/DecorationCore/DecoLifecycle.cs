@@ -58,6 +58,8 @@ internal sealed partial class DecoStore
         h.Patch(AccessTools.DeclaredMethod(typeof(ffxSetObjectPlus), "StartEffect", planet), postfix: Hook(nameof(SetObjects)));
         h.Patch(AccessTools.DeclaredPropertyGetter(typeof(ffxSetObjectPlus), "eventTweens"), postfix: Hook(nameof(ObjectTweens)));
         h.Patch(AccessTools.DeclaredMethod(type, "LateUpdate"), postfix: Hook(nameof(LeaseStatic)));
+        h.Patch(AccessTools.DeclaredMethod(typeof(scrVisualDecoration), "SetMaskingType"), postfix: Hook(nameof(Test)));
+        h.Patch(AccessTools.DeclaredMethod(typeof(scrParticleDecoration), "SetMaskingType"), postfix: Hook(nameof(Test)));
         h.Patch(AccessTools.DeclaredMethod(type, "ShowHoverBorders"), prefix: Hook(nameof(Hover)));
         h.Patch(AccessTools.DeclaredMethod(type, "ClearDecorationBorders"), postfix: Hook(nameof(ClearBorders)));
         Main.RenderRestoreHook -= Release;
@@ -122,6 +124,7 @@ internal sealed partial class DecoStore
     private static void Destroy(scnGame __instance)
     {
         if (ReferenceEquals(Current?.manager, __instance.decManager) || ReferenceEquals(scanned, __instance.decManager)) Release();
+        DecoBatch.ReleaseCells();
     }
 
     private static void Unload(TextureManager __instance, bool __0)
@@ -143,33 +146,24 @@ internal sealed partial class DecoStore
     private static void Unbind()
     {
         Camera.onPreCull -= Draw;
-        Current?.OrderParticles(3000);
+        Current?.ResetNatives();
         DecoBatch.Clear();
     }
 
     private void Bind()
     {
-        CheckOrder();
         CreateMasks();
         CreateObjects();
-        if (ADOBase.controller.disableV15Features) OrderParticles(2998);
+        OrderNatives();
         DecoBatch.Bind(this);
         Camera.onPreCull += Draw;
     }
 
-    [System.Diagnostics.Conditional("DEBUG")]
-    private void CheckOrder()
+    private static void Draw(Camera camera)
     {
-        if (manager is null) return; // OFF snapshots have no native list.
-        var all = manager.allDecorations;
-        int index = 0;
-        for (int id = 0; id < Count; id++)
-            if (states[id].Native is { } native && (index >= all.Count || !ReferenceEquals(native, all[index++])))
-                throw new InvalidOperationException($"Decoration order changed at ID {id}");
-        if (index != all.Count) throw new InvalidOperationException("Unexpected native decoration count");
+        DecoBatch.Draw(camera, Time.frameCount, 1);
+        Current?.RestMasks(camera);
     }
-
-    private static void Draw(Camera camera) => DecoBatch.Draw(camera, Time.frameCount, 1);
 
     private static void Finish(scrDecorationManager __instance)
     {
@@ -234,7 +228,7 @@ internal sealed partial class DecoStore
             if (!ReferenceEquals(image.sprite, store.initial[id].Sprite))
             {
                 ref var setup = ref store.initial[id];
-                Setup(ref setup, image, setup.Legacy, VirtualTileRuntime.Store.Count);
+                Setup(ref setup, image, VirtualTileRuntime.Store.Count);
                 if (!DecoBatch.Supports(in setup)) { Fallback(id); continue; }
             }
             store.Restore(id);
@@ -250,6 +244,8 @@ internal sealed partial class DecoStore
                 session.Owns(session.Editor) && ReferenceEquals(session.Editor.customLevel, game)
             : VirtualTileRuntime.Borrower == null && ADOBase.isScnGame) &&
         !ADOBase.isInternalLevel && !ADOBase.isOfficialLevel && !ADOBase.isBundleLevel &&
+        // The batch draws no V15 features. A chart that has them keeps all its native images.
+        ADOBase.controller.disableV15Features &&
         !(ADOBase.controller.visualQuality == VisualQuality.Low && Persistence.forceVisualSettings && !ADOBase.levelIsMikoSkip) &&
         string.IsNullOrEmpty(game.levelData.miscSettings.GetString("customClass"));
 
@@ -280,14 +276,18 @@ internal sealed partial class DecoStore
         var floors = VirtualTileRuntime.Store;
         // The editor has no event program until Play compiles it.
         bool edit = ADOBase.isLevelEditor && !preparing.HasValue;
-        var store = Load(game);
+        // Play has classified this chart already when the editor's store did not fit.
+        var ready = candidate;
+        candidate = default;
+        bool classified = !edit && ready.Store != null && ReferenceEquals(ready.Store.manager, game.decManager);
+        var store = classified ? ready.Store : Load(game);
         if (store == null || Restrictions(floors, edit).Script) return true;
         int count = store.Count;
         var manager = game.decManager;
         manager.ClearDecorations();
         try
         {
-            var eligible = store.Prepare(game, floors, edit);
+            var eligible = classified ? ready.Eligible : store.Prepare(game, floors, edit);
             manifests.Remove(floors);
             int virtualCount = 0;
             for (int id = 0; id < count; id++)
@@ -337,6 +337,7 @@ internal sealed partial class DecoStore
 
     private static (long, EditorClock, LevelEventType)? preparing;
     private (long, EditorClock, LevelEventType)? prepared;
+    private static (DecoStore Store, bool[] Eligible) candidate;
 
     // Edit ignores events, so check the store against the compiled program once per revision.
     internal static void PreparePlay(scnGame game, long revision, EditorClock clock, LevelEventType filter)
@@ -355,6 +356,7 @@ internal sealed partial class DecoStore
         finally
         {
             preparing = null;
+            candidate = default;
             manifests.Remove(floors);
         }
     }
@@ -367,9 +369,14 @@ internal sealed partial class DecoStore
         if (next?.Count != Count) return false;
         var eligible = next.Prepare(game, floors, false);
         for (int id = 0; id < Count; id++)
+            if (!ReferenceEquals(next.states[id].Source, states[id].Source) || eligible[id] != states[id].Native is null)
+            {
+                candidate = (next, eligible);
+                return false;
+            }
+        for (int id = 0; id < Count; id++)
         {
             ref var state = ref next.states[id];
-            if (!ReferenceEquals(state.Source, states[id].Source) || eligible[id] != states[id].Native is null) return false;
             if (eligible[id]) next.initial[id] = state;
             else state = new DecoState { Source = state.Source, Native = states[id].Native };
         }

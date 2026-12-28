@@ -225,7 +225,6 @@ internal sealed partial class VirtualFloorStore
         internal int[] Prep, Timed;
         internal Dictionary<(int, VirtualPhase), List<int>> Buckets;
         internal Dictionary<int, List<long>> Inputs;
-        internal Dictionary<string, List<long>> Hitboxes;
         internal int[] HitboxCommands;
         internal int Sources;
         internal double[] Times, Beats;
@@ -270,7 +269,7 @@ internal sealed partial class VirtualFloorStore
         {
             Clock = clock, Revision = revision, Filter = filter, Manager = hasManager, CameraLow = cameraLow,
             Tags = new(hitboxTags), Commands = commands.ToArray(), Prep = prep.ToArray(), Timed = timed.ToArray(),
-            Buckets = new(buckets), Inputs = new(inputs), Hitboxes = new(hitboxes),
+            Buckets = new(buckets), Inputs = new(inputs),
             HitboxCommands = new int[hitboxCommands.Count], Sources = sources.Count,
             Times = (double[])entryTime.Clone(), Beats = (double[])entryBeat.Clone(), Speeds = (float[])speed.Clone()
         };
@@ -301,7 +300,6 @@ internal sealed partial class VirtualFloorStore
         timed.AddRange(cache.Timed);
         foreach (var pair in cache.Buckets) buckets.Add(pair.Key, pair.Value);
         foreach (var pair in cache.Inputs) inputs.Add(pair.Key, pair.Value);
-        foreach (var pair in cache.Hitboxes) hitboxes.Add(pair.Key, pair.Value);
         hitboxCommands.UnionWith(cache.HitboxCommands);
         foreach (var item in cache.Commands)
         {

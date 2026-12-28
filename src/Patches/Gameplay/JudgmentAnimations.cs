@@ -202,8 +202,8 @@ public sealed partial class DOTweenBatchAndHudHandlesModule
         internal void Clear()
         {
             if (!tick) return;
-            tick.tick.color = Color.clear;
-            tick.tickOutline.color = new Color(1, 1, 1, 0);
+            TickColors.Set(tick.tick, Color.clear);
+            TickColors.Set(tick.tickOutline, new Color(1, 1, 1, 0));
         }
     }
 
@@ -239,8 +239,8 @@ public sealed partial class DOTweenBatchAndHudHandlesModule
         ____hitMarginColors ??= RDConstants.data.hitMarginColoursUI;
         Color color = __1 ?? ____hitMarginColors.SelectByHitMargin(perfect && !preset.IsShowXPerfect()
             ? HitMargin.PerfectMinus : __0);
-        __instance.tick.color = color;
-        __instance.tickOutline.color = new Color(1, 1, 1, outline ? 1 : 0);
+        TickColors.Set(__instance.tick, color);
+        TickColors.Set(__instance.tickOutline, new Color(1, 1, 1, outline ? 1 : 0));
         Fade(new TickFade { tick = __instance, duration = __3, color = color, shown = color, edge = 255, outlined = outline });
         return false;
     }
@@ -285,6 +285,7 @@ public sealed partial class DOTweenBatchAndHudHandlesModule
     private static void ClearAnimations()
     {
         ResetMeter();
+        TickColors.Clear();
         foreach (var label in pooled.Values)
         {
             if (!label.mesh) continue;
@@ -360,13 +361,13 @@ public sealed partial class DOTweenBatchAndHudHandlesModule
             var color = f.color.WithAlpha(f.color.a * (1 - t * t));
             Color32 packed = color;
             // UI vertices store packed colors. Assigning an equal one would still rebuild the canvas.
-            if (!Same(f.shown, packed)) f.tick.tick.color = color;
+            if (!Same(f.shown, packed)) TickColors.Set(f.tick.tick, color);
             f.shown = packed;
             if (f.outlined)
             {
                 var edge = Color.white.WithAlpha(1 - t * t);
                 packed = edge;
-                if (packed.a != f.edge) f.tick.tickOutline.color = edge;
+                if (packed.a != f.edge) TickColors.Set(f.tick.tickOutline, edge);
                 f.edge = packed.a;
             }
             fading[i] = f;
