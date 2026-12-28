@@ -111,6 +111,8 @@ internal sealed partial class VirtualFixture
         finally { NativeCodec.Enabled = true; }
     }
 
+    private static readonly byte[] jfif = { 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0 };
+
     // The kinds that only the native library reads, against the pixels they were made from.
     private static void MoreKinds(string dir, System.Random random)
     {
@@ -172,7 +174,6 @@ internal sealed partial class VirtualFixture
         File.WriteAllBytes(path, longer.Take(33).Concat(Head(9, false)).Concat(longer.Skip(33 + 60)).ToArray());
         Check(Read(path, TextureFormat.RGBA32, true) == null, "a color outside the palette");
         // Whole and halved chroma, and gray, as libjpeg-turbo decodes them.
-        var jfif = new byte[] { 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0 };
         path = Path.Combine(dir, "kind.jpg");
         foreach (var (sampling, sum) in new[] { (0x22, "UUAKVfvV8cYx"), (0x11, "Q+fIWAAx0vKa"), (0x21, "U+rprN260OEF"), (0x12, "Ih51531fHKuT"), (0, "wBsxAEVowA7X") })
         {
@@ -206,6 +207,29 @@ internal sealed partial class VirtualFixture
             if (clear) Chunk(chunks, "tRNS", new byte[] { 90 });
             return chunks.ToArray();
         }
+    }
+
+    // A system without the libraries that the mod looks for: the first image finds that out, and every image is read all the same.
+    private static void MissingLibraries(string dir)
+    {
+        bool linux = RuntimeInformation.IsOSPlatform(OSPlatform.Linux), mac = RuntimeInformation.IsOSPlatform(OSPlatform.OSX);
+        bool libraries = TexturePrefetch.Libraries, zlib = Zlib.Available;
+        string png = Path.Combine(dir, "missing.png"), jpeg = Path.Combine(dir, "missing.jpg");
+        File.WriteAllBytes(png, Miniature.Png(8, 6, false, new byte[0], 131, 70));
+        File.WriteAllBytes(jpeg, Miniature.Jpeg(jfif, 0x22, 131, 70));
+        try
+        {
+            foreach (var (path, format) in new[] { (jpeg, TextureFormat.RGB24), (png, TextureFormat.RGBA32) })
+            {
+                TexturePrefetch.Libraries = Zlib.Available = false;
+                var want = Read(path, format, false);
+                TexturePrefetch.Libraries = Zlib.Available = true;
+                for (int i = 0; i < 2; i++) Check(want != null && want.SequenceEqual(Read(path, format, false)), "image without libraries, " + format);
+            }
+            Check((linux || !TexturePrefetch.Libraries) && (mac || linux || !Zlib.Available), "a missing library is asked for once");
+        }
+        finally { (TexturePrefetch.Libraries, Zlib.Available) = (libraries, zlib); }
+        Console.WriteLine("Images without system libraries PASS");
     }
 
     // More chunks at a place in a PNG.

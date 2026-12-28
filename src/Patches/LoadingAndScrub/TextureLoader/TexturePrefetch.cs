@@ -1167,7 +1167,7 @@ internal sealed class TexturePrefetch
             // libpng converts colors for these. The player does not.
             if (Libraries && (Profile & (48 | 64)) == 0)
                 try { return Png16(); }
-                catch (DllNotFoundException) { Libraries = false; }
+                catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException) { Libraries = false; }
             return Inflate();
         }
 
