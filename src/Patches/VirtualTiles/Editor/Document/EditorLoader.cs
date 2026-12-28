@@ -311,9 +311,9 @@ internal sealed partial class EditorDocument
         return e;
     }
 
-    private static bool InFacade(LevelEvent e) => e.info.isActive &&
+    private static bool InFacade(LevelEvent e) =>
         (EventRouteTable.Route(e.eventType) != VirtualEventRoute.Data || e.IsDecoration ||
-         e.eventType is E.SetHitsound or E.SetHoldSound or E.ColorTrack or E.ChangeTrack || e.ContainsKey("bgImage"));
+         e.eventType is E.SetHitsound or E.SetHoldSound or E.ColorTrack or E.ChangeTrack || e.ContainsKey("bgImage")) && e.info.isActive;
 
     private LevelEvent[] Copies(List<Item> rows)
     {

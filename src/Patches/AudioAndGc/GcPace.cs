@@ -11,7 +11,7 @@ internal static class GcPace
     private const ulong Slice = 500_000;
     private const long Worth = 16L << 20, Budget = 64L << 20;
     private static bool playing;
-    private static int cycles, seen = -1;
+    private static int cycles, seen = -1, checks;
     private static ulong normal;
     private static long floor, limit;
 
@@ -29,7 +29,7 @@ internal static class GcPace
         if (GarbageCollector.GCMode != GarbageCollector.Mode.Manual) { cycles = 0; return; }
         if (cycles == 0)
         {
-            if (GC.GetTotalMemory(false) < limit) return;
+            if ((++checks & 63) != 0 || GC.GetTotalMemory(false) < limit) return;
             cycles = 1;
         }
         // One call begins a cycle. Unity then goes on with it each frame, and further calls would run its last step twice.
@@ -57,6 +57,7 @@ internal static class GcPace
         // which keeps what died since.
         cycles = used - floor > Worth ? 2 : 0;
         seen = -1;
+        checks = 0;
     }
 
     internal static void End()

@@ -26,3 +26,37 @@ internal sealed class RefComparer<T> : IEqualityComparer<T> where T : class
     public bool Equals(T a, T b) => ReferenceEquals(a, b);
     public int GetHashCode(T x) => RuntimeHelpers.GetHashCode(x);
 }
+
+// ASCII-fast OrdinalIgnoreCase: Mono's OrdinalIgnoreCase calls CompareInfo/TextInfo per lookup.
+internal sealed class AsciiIgnoreCase : IEqualityComparer<string>
+{
+    internal static readonly AsciiIgnoreCase Instance = new();
+
+    public bool Equals(string a, string b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a is null || b is null || a.Length != b.Length) return false;
+        for (int i = 0; i < a.Length; i++)
+        {
+            char ca = a[i], cb = b[i];
+            if (ca == cb) continue;
+            if ((ca | cb) >= 128) return string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+            if ((ca | 0x20) != (cb | 0x20) || (uint)((ca | 0x20) - 'a') > 25u) return false;
+        }
+        return true;
+    }
+
+    public int GetHashCode(string s)
+    {
+        if (s is null) return 0;
+        uint h = 2166136261u;
+        for (int i = 0; i < s.Length; i++)
+        {
+            uint c = s[i];
+            if (c >= 128u) return StringComparer.OrdinalIgnoreCase.GetHashCode(s);
+            if (c - 'A' <= 25u) c |= 0x20u;
+            h = (h ^ c) * 16777619u;
+        }
+        return (int)h;
+    }
+}

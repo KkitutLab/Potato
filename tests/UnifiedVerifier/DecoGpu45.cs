@@ -1043,6 +1043,51 @@ internal sealed partial class VirtualFixture
         object oa = new(), ob = new();
         Check(keyCmp.Equals(sa, sb) && keyCmp.GetHashCode(sa) == keyCmp.GetHashCode(sb), "KeyComparer string");
         Check(keyCmp.Equals(oa, oa) && !keyCmp.Equals(oa, ob) && !keyCmp.Equals(sa, oa), "KeyComparer object");
+
+        // 11. AsciiIgnoreCase parity vs StringComparer.OrdinalIgnoreCase across ASCII, punctuation [..` and Unicode.
+        string[] samples = { null, "", "a", "A", "tag_1", "TAG_1", "Tag_1", "[\\]^_`", "{|}~", "@", "abZ", "ABz",
+            "한글Tag", "한글tag", "café", "CAFÉ", "Straße", "STRASSE", "\u212A", "k", "K", "\u017F", "s", "S", "İ", "i", "ı", "Ω", "ω" };
+        foreach (var x in samples)
+        foreach (var y in samples)
+        {
+            bool want = StringComparer.OrdinalIgnoreCase.Equals(x, y);
+            bool got = AsciiIgnoreCase.Instance.Equals(x, y);
+            Check(want == got, $"AsciiIgnoreCase.Equals({x}, {y}): {got} != {want}");
+            if (want && x != null && y != null)
+                Check(AsciiIgnoreCase.Instance.GetHashCode(x) == AsciiIgnoreCase.Instance.GetHashCode(y),
+                    $"AsciiIgnoreCase.Hash({x}, {y})");
+        }
+
+        // 12. EventField 2-way hints, un-interned keys, missing keys, TrySwitch and custom-comparer fallback.
+        Check(EventData.Works, "EventData.Works");
+        static ADOFAI.LevelEvent MakeEv(ADOFAI.LevelEventType type, Dictionary<string, object> data, Dictionary<string, bool> disabled)
+        {
+            var e = (ADOFAI.LevelEvent)FormatterServices.GetUninitializedObject(typeof(ADOFAI.LevelEvent));
+            e.eventType = type;
+            EventData.Data(e) = data;
+            e.disabled = disabled;
+            return e;
+        }
+        var efTag = new EventField("tag");
+        var efMissing = new EventField("nonexistentField");
+        var efNum = new EventField("duration");
+        var eA = MakeEv(ADOFAI.LevelEventType.MoveDecorations,
+            new Dictionary<string, object> { ["a"] = 1, [new string(new[] { 't', 'a', 'g' })] = "first", ["duration"] = 2 },
+            new Dictionary<string, bool> { ["tag"] = false });
+        var eB = MakeEv(ADOFAI.LevelEventType.MoveDecorations,
+            new Dictionary<string, object> { ["b"] = 1, ["c"] = 2, [new string(new[] { 't', 'a', 'g' })] = "second", ["duration"] = 3.5f },
+            new Dictionary<string, bool> { ["x"] = true, ["tag"] = true });
+        var eCustom = MakeEv(ADOFAI.LevelEventType.MoveDecorations,
+            new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase) { ["TAG"] = "custom" },
+            new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase) { ["TAG"] = false });
+        for (int rep = 0; rep < 4; rep++)
+        {
+            Check(efTag.Get<string>(eA) == "first" && efTag.Get<string>(eB) == "second", $"EventField 2-way {rep}");
+            Check(!efMissing.TryGet<string>(eA, out _) && efMissing.Get<string>(eA) == null, $"EventField missing {rep}");
+            Check(efTag.Used(eA) && !efTag.Used(eB), $"EventField Used {rep}");
+            Check(efNum.Get<float>(eA) == eA.Get<float>("duration") && efNum.Get<float>(eB) == 3.5f, $"EventField cast {rep}");
+        }
+        Check(efTag.Get<string>(eCustom) == "custom" && efTag.Used(eCustom), "EventField custom comparer");
     }
 
     // A registry holding the given modules, without Unity or Harmony setup.

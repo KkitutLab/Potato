@@ -103,7 +103,7 @@ internal sealed partial class EditorDocument : IEditorDocument
         internal readonly List<Item> Rows = new();
         internal readonly Dictionary<int, long> Replaced = new();
         internal readonly Dictionary<E, List<int>> Types = new();
-        internal readonly Dictionary<string, List<int>> Tags = new(StringComparer.OrdinalIgnoreCase);
+        internal readonly Dictionary<string, List<int>> Tags = new(AsciiIgnoreCase.Instance);
         internal int Length => Angles.Length;
         internal int Simple, ActiveTwirls;
         internal long MaxAbsolute, MaxRelative, MaxEnd;
@@ -168,10 +168,11 @@ internal sealed partial class EditorDocument : IEditorDocument
             for (int j = 0; j < Rows.Count; j++)
             {
                 var row = Rows[j];
-                if (!Types.TryGetValue(row.Type, out var list)) Types[row.Type] = list = new();
+                var type = row.Type;
+                if (!Types.TryGetValue(type, out var list)) Types[type] = list = new();
                 list.Add(j);
-                if (row.Type == E.Twirl && row.Active) ActiveTwirls++;
-                if (row.Type == E.PositionTrack && row.Value.GetTile("relativeTo") is { } tile)
+                if (type == E.Twirl && row.Active) ActiveTwirls++;
+                if (type == E.PositionTrack && row.Value.GetTile("relativeTo") is { } tile)
                 {
                     if (tile.Item2 == TileRelativeTo.End) MaxEnd = Math.Max(MaxEnd, tile.Item1);
                     else if (tile.Item2 == TileRelativeTo.Start) MaxAbsolute = Math.Max(MaxAbsolute, tile.Item1);
@@ -409,7 +410,12 @@ internal sealed partial class EditorDocument : IEditorDocument
     }
 
     private static readonly EventField TagField = new("tag"), EventTagField = new("eventTag");
-    private static string Tag(Item row) => row.Later?.Tag ?? (row.Value == null ? "" : TagField.Get<string>(row.Value) ?? EventTagField.Get<string>(row.Value) ?? "");
+    private static string Tag(Item row)
+    {
+        if (row.Later?.Tag is { } laterTag) return laterTag;
+        var e = row.Value;
+        return e == null ? "" : TagField.Get<string>(e) ?? EventTagField.Get<string>(e) ?? "";
+    }
     private static bool Contains(string text, string query) => text?.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
 
     public int Search(string query, int offset, EditorRow[] page)
