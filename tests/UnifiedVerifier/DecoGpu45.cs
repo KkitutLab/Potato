@@ -403,12 +403,19 @@ internal sealed partial class VirtualFixture
             Local = new DecoBatch.Quad { A = new(-2, -1), B = new(-2, 1), C = new(2, 1), D = new(2, -1) },
             A = new(0, 0), B = new(0, 1), C = new(1, 1), D = new(1, 0)
         };
-        shape.ApplyTrim(new RectInt(16, 32, 32, 16));
-        Check(shape.Trimmed && shape.TrimOrigin == new Vector2(.25f, .5f) && shape.TrimScale == new Vector2(.5f, .25f), "dyadic trim metadata");
-        Check(shape.Local.A == new Vector3(-1, 0, 0) && shape.Local.C == new Vector3(1, .5f, 0), "dyadic trim local corners");
-        Check(shape.A == new Vector2(.25f, .5f) && shape.C == new Vector2(.75f, .75f), "dyadic trim uv");
-        shape.ApplyTrim(new RectInt(0, 0, 1, 1));
-        Check(shape.Local.A == new Vector3(-1, 0, 0), "trim is idempotent");
+        shape.Trim(new RectInt(16, 32, 32, 16));
+        var cut = shape.Trimmed;
+        Check(cut.TrimOrigin == new Vector2(.25f, .5f) && cut.TrimScale == new Vector2(.5f, .25f), "dyadic trim metadata");
+        Check(cut.Local.A == new Vector3(-1, 0, 0) && cut.Local.C == new Vector3(1, .5f, 0), "dyadic trim local corners");
+        Check(cut.A == new Vector2(.25f, .5f) && cut.C == new Vector2(.75f, .75f), "dyadic trim uv");
+        shape.Trim(new RectInt(0, 0, 1, 1));
+        Check(ReferenceEquals(shape.Trimmed, cut), "trim is idempotent");
+        // An event can give a trimmed image to a row that repeats it or samples it by point.
+        Check(shape.Local.A == new Vector3(-2, -1, 0) && shape.C == new Vector2(1, 1) && shape.TrimScale == Vector2.one, "the whole image stays");
+        var plain = new DecoState { Smooth = true, Tile = Vector2.one };
+        Check(ReferenceEquals(shape.For(plain), cut) && ReferenceEquals(cut.For(plain), cut), "a plain row leaves the border out");
+        Check(ReferenceEquals(shape.For(plain with { Tile = new Vector2(2, 1) }), shape) && ReferenceEquals(shape.For(plain with { Tile = new Vector2(1, 2) }), shape) &&
+            ReferenceEquals(shape.For(plain with { Smooth = false }), shape), "a repeating or point sampled row keeps the whole image");
 
         var view = AccessTools.Inner(typeof(DecoBatch), "View");
         var covers = AccessTools.DeclaredMethod(view, "CoversViewport");

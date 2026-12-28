@@ -92,13 +92,23 @@ internal static partial class DecoBatch
         // The part of the texture that the image covers. See PaddedImages.
         internal Vector2 Extent = Vector2.one;
         internal Vector2 TrimOrigin, TrimScale = Vector2.one;
-        internal bool Alternate, AllEmpty, Trimmed;
+        internal bool Alternate, AllEmpty;
         internal OpaqueParts Opaque;
+        // The same image without its transparent border, for the rows that may leave it out.
+        internal Shape Trimmed;
 
-        internal void ApplyTrim(in RectInt rect)
+        internal void Trim(in RectInt rect)
         {
-            if (Trimmed) return;
-            Trimmed = true;
+            if (Trimmed != null) return;
+            Trimmed = (Shape)MemberwiseClone();
+            Trimmed.Cut(rect);
+        }
+
+        // Repeating or point sampling a part of the texture would show other texels. An event can give any image to any row.
+        internal Shape For(in DecoState s) => Trimmed != null && s.Smooth && s.Tile.x == 1 && s.Tile.y == 1 ? Trimmed : this;
+
+        private void Cut(in RectInt rect)
+        {
             float u0 = rect.xMin * (1f / OpaqueCells), u1 = rect.xMax * (1f / OpaqueCells);
             float v0 = rect.yMin * (1f / OpaqueCells), v1 = rect.yMax * (1f / OpaqueCells);
             float lx0 = Local.A.x, ly0 = Local.A.y, dx = Local.C.x - lx0, dy = Local.C.y - ly0;
@@ -298,7 +308,7 @@ internal static partial class DecoBatch
         Finish();
         ref var row = ref rows[id];
         ref var s = ref owner.At(id);
-        if ((dirty & DecoDirty.Image) != 0) row.Image = Image(s.Sprite);
+        if ((dirty & DecoDirty.Image) != 0) row.Image = Image(s.Sprite)?.For(s);
         if ((dirty & DecoDirty.Order) != 0) row.LayerValue = SortingLayer.GetLayerValueFromID(s.SortingLayer);
         bool next = row.Image != null && !row.Image.AllEmpty && Visible(s), previous = Effective(id);
         if (!next && !previous) return;
