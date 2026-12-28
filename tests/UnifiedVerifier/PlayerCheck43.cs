@@ -270,7 +270,7 @@ public static partial class PlayerCheck
         {
             for (int i = 0; i < 3; i++)
             {
-                store.At(i) = new DecoState { Sprite = i == 1 ? b : a, Legacy = true, Visible = true,
+                store.At(i) = new DecoState { Sprite = i == 1 ? b : a, Visible = true,
                     Scale = new Vector2(-1, 1), Multiplier = Vector2.one, TextureScale = Vector2.one,
                     Tile = Vector2.one, Color = Color.white, Opacity = i == 1 ? 0 : .5f, Layer = 7 };
                 store.SetDepth(i, -32767);

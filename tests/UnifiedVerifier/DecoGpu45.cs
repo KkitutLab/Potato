@@ -42,7 +42,7 @@ internal sealed partial class VirtualFixture
     {
         return new DecoState
         {
-            Legacy = i % 2 == 0, Visible = true, Tile = Vector2.one, Color = Color.white, Opacity = 1, Layer = 7,
+            Visible = true, Tile = Vector2.one, Color = Color.white, Opacity = 1, Layer = 7,
             Position = new Vector2(Next45(r, -60, 60), Next45(r, -60, 60)), Rotation = Next45(r, -720, 720),
             Scale = new Vector2(Next45(r, -3, 3), Next45(r, -3, 3)), StartRotation = Next45(r, -180, 180),
             Multiplier = Vector2.one * Next45(r, .2f, 3), TextureScale = new Vector2(Next45(r, .3f, 2), Next45(r, .3f, 2)),
@@ -143,8 +143,6 @@ internal sealed partial class VirtualFixture
             // 30% and 70% fall on a half, where Color32 rounds to the even byte.
             if (i % 10 == 2) (s.Color.a, s.Opacity) = (1, i % 20 == 2 ? .3f : .7f);
             var tint = convert(s);
-            // Stock hands the colour and opacity of a modern row to its material as they are.
-            if (!s.Legacy) { Check(tint.Equals(s.Color), "modern tint " + i); continue; }
             var stock = s.Color;
             stock.a *= s.Opacity;
             for (int c = 0; c < 4; c++)
@@ -199,7 +197,6 @@ internal sealed partial class VirtualFixture
         internal Texture2D Texture;
         internal DecoBatch.Quad Quad;
         internal Color Tint;
-        internal float Opacity;
     }
 
     private static DecoBatch.Quad Quad45(System.Random r)
@@ -208,7 +205,7 @@ internal sealed partial class VirtualFixture
         return new DecoBatch.Quad { A = p, B = p + new Vector3(0, 1), C = p + new Vector3(1, 1), D = p + new Vector3(1, 0) };
     }
 
-    private static DecoBatch.Run Key45(in Model45 m) => new() { Texture = m.Texture, Legacy = false, Smooth = m.Smooth, Tile = Vector2.one };
+    private static DecoBatch.Run Key45(in Model45 m) => new() { Texture = m.Texture, Smooth = m.Smooth, Tile = Vector2.one };
 
     private static void Records45()
     {
@@ -217,13 +214,12 @@ internal sealed partial class VirtualFixture
             var r = new System.Random(count);
             var textures = Enumerable.Range(0, 3).Select(_ => New45<Texture2D>()).ToArray();
             var model = Enumerable.Range(0, count).Select(i => new Model45 { Active = false, Smooth = i / 300 % 2 == 0,
-                Swap = i % 97 == 5, Texture = textures[i / 90 % 3], Quad = Quad45(r), Tint = Color.white, Opacity = 1 }).ToArray();
-            var page = new DecoBatch.DecoPage(count, 1, true);
+                Swap = i % 97 == 5, Texture = textures[i / 90 % 3], Quad = Quad45(r), Tint = Color.white }).ToArray();
+            var page = new DecoBatch.DecoPage(count, 1);
             void Compile() { for (int i = 0; i < count; i++) page.Compile(i, Key45(model[i]), model[i].Swap); }
             Compile();
             for (int i = 0; i < count; i++) page.Set(i, model[i].Active = true);
             var gpu = new DecoInstance[count];
-            var fade = new float[count];
             var submitted = new List<DecoBatch.Run>();
             int Update()
             {
@@ -234,7 +230,7 @@ internal sealed partial class VirtualFixture
                     {
                         int i = word * 32 + DecoBatch.Pop(ref bits);
                         if (!page.IsActive(i)) page.Hide(i);
-                        else page.Write(i, model[i].Quad, model[i].Tint, model[i].Opacity);
+                        else page.Write(i, model[i].Quad.A, model[i].Quad.B, model[i].Quad.C, model[i].Quad.D, model[i].Tint);
                     }
                 }
                 int records = 0;
@@ -244,13 +240,8 @@ internal sealed partial class VirtualFixture
                     Array.Copy(page.Records, range.Start, gpu, range.Start, range.End - range.Start);
                     records += range.End - range.Start;
                 }
-                for (int i = 0; i < page.OpacityRanges.Count; i++)
-                {
-                    var range = page.OpacityRanges.Items[i];
-                    Array.Copy(page.Opacity, range.Start, fade, range.Start, range.End - range.Start);
-                }
                 page.Uploaded();
-                Check(gpu.SequenceEqual(page.Records) && fade.SequenceEqual(page.Opacity), "record ranges");
+                Check(gpu.SequenceEqual(page.Records), "record ranges");
                 if (!page.Layout()) return records;
                 // Rebuild the submission from reported changes only.
                 if (submitted.Count > page.RunCount) submitted.RemoveRange(page.RunCount, submitted.Count - page.RunCount);
@@ -281,8 +272,7 @@ internal sealed partial class VirtualFixture
                         var q = model[i].Quad;
                         var t = model[i].Tint;
                         Check(((Vector3)g.A).Equals(q.A) && ((Vector3)g.B).Equals(q.B) && ((Vector3)g.C).Equals(q.C) &&
-                            ((Vector3)g.D).Equals(q.D) && g.A.w == t.a && g.B.w == t.r && g.C.w == t.g && g.D.w == t.b &&
-                            fade[i] == model[i].Opacity, "record contents");
+                            ((Vector3)g.D).Equals(q.D) && g.A.w == t.a && g.B.w == t.r && g.C.w == t.g && g.D.w == t.b, "record contents");
                         drawn.Add(i);
                     }
                 }
@@ -305,11 +295,10 @@ internal sealed partial class VirtualFixture
             for (int i = 0; i < count; i++)
             {
                 model[i].Tint = new Color(Next45(r, 0, 1), Next45(r, 0, 1), Next45(r, 0, 1), Next45(r, 0, 1));
-                model[i].Opacity = Next45(r, 0, 1);
                 page.Change(i);
             }
             Update();
-            Check(page.RunCount == runs, "tint and opacity split a run");
+            Check(page.RunCount == runs, "tint split a run");
             Verify();
             // Leave only a few members, far apart. The empty blocks between them are not submitted.
             for (int i = 0; i < count; i++) page.Set(i, model[i].Active = i % 2500 == 7);
@@ -324,13 +313,12 @@ internal sealed partial class VirtualFixture
                 {
                     int i = step % 40 == 0 ? n - 1 : r.Next(count);
                     ref var m = ref model[i];
-                    switch (step % 40 == 0 ? 0 : r.Next(5))
+                    switch (step % 40 == 0 ? 0 : r.Next(4))
                     {
                         case 0: page.Set(i, m.Active = step % 80 != 0 && !m.Active); break;
                         case 1: m.Quad = Quad45(r); page.Change(i); break;
                         case 2: m.Tint.a = Next45(r, 0, 1); page.Change(i); break;
-                        case 3: m.Opacity = Next45(r, 0, 1); page.Change(i); break;
-                        case 4:
+                        case 3:
                             if (!m.Swap && r.Next(20) != 0) break;
                             m.Texture = textures[r.Next(3)];
                             bool kept = page.Rekey(i, Key45(m));
@@ -367,9 +355,9 @@ internal sealed partial class VirtualFixture
             cells.SetValue(null, New45<RenderTexture>(1));
             DecoBatch.Run Draw(int used, int empty)
             {
-                var run = new DecoBatch.Run { Legacy = true, Used = used, Keys = new DecoBatch.Run[DecoBatch.Run.Textures] };
+                var run = new DecoBatch.Run { Used = used, Keys = new DecoBatch.Run[DecoBatch.Run.Textures] };
                 for (int i = 0; i < run.Keys.Length; i++)
-                    run.Keys[i] = new DecoBatch.Run { Texture = textures[i * 2 + (i == used - 1 ? empty : 1)], Legacy = true, Smooth = i < used, Tile = Vector2.one, End = 1 };
+                    run.Keys[i] = new DecoBatch.Run { Texture = textures[i * 2 + (i == used - 1 ? empty : 1)], Smooth = i < used, Tile = Vector2.one, End = 1 };
                 for (int i = 0; i < used - 1; i++) run.Keys[i].Texture = textures[i * 2];
                 return run;
             }
@@ -389,7 +377,7 @@ internal sealed partial class VirtualFixture
                     run.Keys[used - 1].Smooth = false;
                     Check(small(run, 0) == 0 && small(run, 8) == 0, "point sampling needs the full program");
                     run.Keys[used - 1].Smooth = true;
-                    Check(small(run with { Blend = DecorationBlendMode.Screen }, 8) == 0 && small(run with { Legacy = false }, 8) == 0, "other programs have one size");
+                    Check(small(run with { Blend = DecorationBlendMode.Screen }, 8) == 0, "other programs have one size");
                 }
         }
         finally

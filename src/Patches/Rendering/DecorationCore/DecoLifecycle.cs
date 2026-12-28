@@ -241,7 +241,7 @@ internal sealed partial class DecoStore
             if (!ReferenceEquals(image.sprite, store.initial[id].Sprite))
             {
                 ref var setup = ref store.initial[id];
-                Setup(ref setup, image, setup.Legacy, VirtualTileRuntime.Store.Count);
+                Setup(ref setup, image, VirtualTileRuntime.Store.Count);
                 if (!DecoBatch.Supports(in setup)) { Fallback(id); continue; }
             }
             store.Restore(id);
@@ -257,6 +257,8 @@ internal sealed partial class DecoStore
                 session.Owns(session.Editor) && ReferenceEquals(session.Editor.customLevel, game)
             : VirtualTileRuntime.Borrower == null && ADOBase.isScnGame) &&
         !ADOBase.isInternalLevel && !ADOBase.isOfficialLevel && !ADOBase.isBundleLevel &&
+        // The batch draws no V15 features. A chart that has them keeps all its native images.
+        ADOBase.controller.disableV15Features &&
         !(ADOBase.controller.visualQuality == VisualQuality.Low && Persistence.forceVisualSettings && !ADOBase.levelIsMikoSkip) &&
         string.IsNullOrEmpty(game.levelData.miscSettings.GetString("customClass"));
 

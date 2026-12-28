@@ -137,8 +137,8 @@ internal static class GpuPrograms
         int rank = 0, Material occluder = null, Texture2D cells = null, int image = 7)
     {
         var mesh = Quad();
-        // Same layout as the live buffer: 16 floats per slot, then opacity, then texture index.
-        var data = new float[40];
+        // Same layout as the live buffer: 16 floats per slot, then texture index.
+        var data = new float[36];
         for (int i = 0; i < 4; i++)
         {
             var corner = mesh.vertices[i];
@@ -149,11 +149,10 @@ internal static class GpuPrograms
         data[23] = paint.r / 255f;
         data[27] = paint.g / 255f;
         data[31] = paint.b / 255f;
-        data[33] = 1;
-        data[37] = image;
+        data[33] = image;
         mesh.SetVertexBufferParams(4, new VertexAttributeDescriptor(VertexAttribute.Position, VertexAttributeFormat.Float32, 4, 0),
             new VertexAttributeDescriptor(VertexAttribute.TexCoord0, VertexAttributeFormat.Float32, 4, 1));
-        mesh.SetVertexBufferData(Enumerable.Range(4, 4).Select(i => new Vector4(i, 8, 9, DecoBatch.RankDepth(rank))).ToArray(), 0, 0, 4, 0);
+        mesh.SetVertexBufferData(Enumerable.Range(4, 4).Select(i => new Vector4(i, 0, 8, DecoBatch.RankDepth(rank))).ToArray(), 0, 0, 4, 0);
         mesh.SetVertexBufferData(cells ? new Vector4[] { new(0, 0, 0, 0), new(0, 1, 1, 0), new(1, 1, 1, 1), new(1, 0, 0, 1) } : new Vector4[4], 0, 0, 4, 1);
         using var buffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, data.Length, 4);
         buffer.SetData(data);

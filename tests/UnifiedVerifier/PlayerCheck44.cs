@@ -334,8 +334,7 @@ public static partial class PlayerCheck
         // Compare the batch quad with the stock sprite transform and find the pick rank stock would use.
         var quad = DecoBatch.Evaluate(id);
         var size = lease.spriteRenderer.sprite.bounds.size;
-        Vector3 corner = store.At(id).Legacy ? lease.spriteRenderer.transform.TransformPoint(-size / 2)
-            : lease.meshRenderer.transform.TransformPoint(new Vector3(-.5f, -.5f));
+        var corner = lease.spriteRenderer.transform.TransformPoint(-size / 2);
         Check(((Vector2)(quad.A - corner)).magnitude < .01f + corner.magnitude * .0001f, $"46 quad {quad.A} {corner}");
         var handle = store.Handle(id);
         Log($"46 handle {handle.name} parent={handle.transform.parent?.name} layer={LayerMask.LayerToName(handle.layer)} " +

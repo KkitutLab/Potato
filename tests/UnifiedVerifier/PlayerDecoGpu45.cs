@@ -28,14 +28,13 @@ public static partial class PlayerCheck
 
     static void Assets45()
     {
-        textures45 = new Texture2D[6];
-        sprites45 = new Sprite[6];
-        for (int i = 0; i < 6; i++)
+        textures45 = new Texture2D[3];
+        sprites45 = new Sprite[3];
+        for (int i = 0; i < 3; i++)
         {
             int w = 13 + i * 7, h = 9 + i * 5;
             var t = textures45[i] = new Texture2D(w, h, TextureFormat.RGBA32, false);
-            // 0-2 are tiled legacy images. 3-5 are v15+ images, which the batch clamps.
-            t.wrapMode = i < 3 ? TextureWrapMode.Repeat : TextureWrapMode.Clamp;
+            t.wrapMode = TextureWrapMode.Repeat;
             var random = new System.Random(i);
             t.SetPixels32(Enumerable.Range(0, w * h).Select(_ => new Color32((byte)random.Next(256), (byte)random.Next(256),
                 (byte)random.Next(256), (byte)random.Next(256))).ToArray());
@@ -67,20 +66,19 @@ public static partial class PlayerCheck
         s.Opacity = r.Next(4) switch { 0 => 0, 1 => 1, _ => Next45(r, 0, 1) };
     }
 
-    // The level selects one shader family for all rows (disableV15Features).
-    static DecoStore Store45(int count, int seed, bool legacy)
+    static DecoStore Store45(int count, int seed)
     {
         var random = new System.Random(seed);
         var store = new DecoStore(count);
         for (int i = 0; i < count; i++)
         {
             ref var s = ref store.At(i);
-            int image = (legacy ? 0 : 3) + i / 9 % 3;
+            int image = i / 9 % 3;
             var source = new LevelEvent(0, LevelEventType.AddDecoration);
             source["decorationImage"] = image + ".png";
             s = new DecoState
             {
-                Source = source, Sprite = sprites45[image], Legacy = legacy, Visible = true, Smooth = i / 40 % 2 == 0,
+                Source = source, Sprite = sprites45[image], Visible = true, Smooth = i / 40 % 2 == 0,
                 Multiplier = Vector2.one * 1.25f, TextureScale = new Vector2(1.5f, .75f), CanSwap = i % 11 == 0,
                 Pivot = new Vector2(.3f, -.2f), Crop = new Vector2(.05f, .1f),
                 Tile = i / 60 % 2 == 0 ? Vector2.one : new Vector2(2.5f, -1.5f)
@@ -92,11 +90,11 @@ public static partial class PlayerCheck
     }
 
     // Replays one seeded edit script and returns every rendered frame.
-    static List<Color32[]> Frames45(int count, bool legacy, bool records, List<int> submeshes, bool stock = false)
+    static List<Color32[]> Frames45(int count, bool records, List<int> submeshes, bool stock = false)
     {
         AccessTools.Field(typeof(DecoBatch), "programChecked").SetValue(null, true);
-        AccessTools.Field(typeof(DecoBatch), "modernProgram").SetValue(null, records ? program45 : null);
-        var store = Store45(count, count, legacy);
+        AccessTools.Field(typeof(DecoBatch), "legacyProgram").SetValue(null, records ? program45 : null);
+        var store = Store45(count, count);
         var random = new System.Random(count + 1);
         var frames = new List<Color32[]>();
         var readback = targets45.Select(t => new Texture2D(t.width, t.height, TextureFormat.RGBA32, false)).ToArray();
@@ -126,7 +124,7 @@ public static partial class PlayerCheck
                         case 5: s.Visible = !s.Visible; store.Mark(id, DecoDirty.Visibility); break;
                         case 6:
                             if (!s.CanSwap && random.Next(4) != 0) break;
-                            s.Sprite = sprites45[(s.Legacy ? 0 : 3) + random.Next(3)];
+                            s.Sprite = sprites45[random.Next(3)];
                             store.Mark(id, DecoDirty.Image | DecoDirty.Pose | DecoDirty.Visibility);
                             break;
                     }
@@ -181,32 +179,22 @@ public static partial class PlayerCheck
             var q = DecoBatch.Corners(s, image, pose);
             var go = new GameObject("stock");
             var mesh = new Mesh();
-            var material = new Material(s.Legacy ? scrDecorationManager.tileShader : scrDecorationManager.visualDecoShader);
+            var material = new Material(scrDecorationManager.tileShader);
             made.Add(go);
             made.Add(mesh);
             made.Add(material);
-            bool mirrored = !s.Legacy && Vector3.Cross(q.B - q.A, q.C - q.A).z > 0;
             var tint = s.Color;
             tint.a *= s.Opacity;
             // SpriteRenderer rounds halves up and Color32 rounds them to even.
-            for (int c = 0; s.Legacy && c < 4; c++) tint[c] = Mathf.Floor(Mathf.Clamp01(tint[c]) * 255 + .5f) / 255;
+            for (int c = 0; c < 4; c++) tint[c] = Mathf.Floor(Mathf.Clamp01(tint[c]) * 255 + .5f) / 255;
             mesh.vertices = new[] { q.A, q.B, q.C, q.D };
             mesh.colors = Enumerable.Repeat(tint, 4).ToArray();
-            mesh.uv = s.Legacy ? new[] { image.A, image.B, image.C, image.D } : new[] { Vector2.zero, Vector2.up, Vector2.one, Vector2.right };
-            mesh.triangles = image.Alternate && s.Legacy ? new[] { 0, 1, 3, 1, 2, 3 } : mirrored ? new[] { 0, 2, 1, 0, 3, 2 } : new[] { 0, 1, 2, 0, 2, 3 };
+            mesh.uv = new[] { image.A, image.B, image.C, image.D };
+            mesh.triangles = image.Alternate ? new[] { 0, 1, 3, 1, 2, 3 } : new[] { 0, 1, 2, 0, 2, 3 };
             material.SetTexture("_MainTex", image.Texture);
-            if (s.Legacy)
-            {
-                material.SetPointSamplingVariant(!s.Smooth);
-                material.SetFloat("RepeatX", s.Tile.x);
-                material.SetFloat("RepeatY", s.Tile.y);
-            }
-            else
-            {
-                material.SetColor("_Color", s.Color);
-                material.SetFloat("_Opacity", s.Opacity);
-                material.SetVector("_Tile", s.Tile);
-            }
+            material.SetPointSamplingVariant(!s.Smooth);
+            material.SetFloat("RepeatX", s.Tile.x);
+            material.SetFloat("RepeatY", s.Tile.y);
             go.layer = s.Layer;
             go.AddComponent<MeshFilter>().sharedMesh = mesh;
             var renderer = go.AddComponent<MeshRenderer>();
@@ -243,7 +231,6 @@ public static partial class PlayerCheck
     static void Mirror45(object view, IList chunks)
     {
         var buffer = Field<GraphicsBuffer>(view, "buffer");
-        int slots = Field<int>(view, "slots");
         foreach (var chunk in chunks)
         {
             var page = Field<DecoBatch.DecoPage>(chunk, "page");
@@ -253,10 +240,6 @@ public static partial class PlayerCheck
             for (int i = 0; i < n; i++)
                 Check(records[i].A.Equals(page.Records[i].A) && records[i].B.Equals(page.Records[i].B) &&
                     records[i].C.Equals(page.Records[i].C) && records[i].D.Equals(page.Records[i].D), "record mirror " + i);
-            if (page.Opacity == null) continue;
-            var opacity = new float[n];
-            buffer.GetData(opacity, 0, slots * 16 + first, n);
-            Check(opacity.SequenceEqual(page.Opacity), "opacity mirror");
         }
     }
 
@@ -274,10 +257,9 @@ public static partial class PlayerCheck
         for (int i = 0; i < store.Count; i++)
         {
             ref var s = ref store.At(i);
-            bool old = i % 2 == 0;
             s = new DecoState
             {
-                Sprite = sprites45[(old ? 0 : 3) + i % 3], Legacy = old, Visible = true, Tile = Vector2.one,
+                Sprite = sprites45[i % 3], Visible = true, Tile = Vector2.one,
                 Multiplier = Vector2.one * Next45(random, .2f, 3), TextureScale = new Vector2(Next45(random, .3f, 2), Next45(random, .3f, 2)),
                 Pivot = new Vector2(Next45(random, -3, 3), Next45(random, -3, 3)), Crop = new Vector2(Next45(random, -1, 1), 0),
                 Parallax = new Vector2(Next45(random, -1, 1), Next45(random, -1, 1)), Offset = new Vector2(Next45(random, -5, 5), 1),
@@ -355,11 +337,11 @@ public static partial class PlayerCheck
     // One depth of small, on-screen quads. Rows hide with their opacity.
     static void Cost45(int count, bool records, bool sparse)
     {
-        AccessTools.Field(typeof(DecoBatch), "modernProgram").SetValue(null, records ? program45 : null);
+        AccessTools.Field(typeof(DecoBatch), "legacyProgram").SetValue(null, records ? program45 : null);
         var store = new DecoStore(count);
         for (int i = 0; i < count; i++)
         {
-            store.At(i) = new DecoState { Sprite = sprites45[0], Legacy = true, Visible = true, Smooth = true,
+            store.At(i) = new DecoState { Sprite = sprites45[0], Visible = true, Smooth = true,
                 Position = new Vector2(Far45 + i % 173 * .04f - 3, Far45 + i / 173 * .02f - 2), Scale = Vector2.one * .1f,
                 Multiplier = Vector2.one, TextureScale = Vector2.one, Tile = Vector2.one, Color = Color.white,
                 Opacity = sparse && i % 64 != 0 ? 0 : 1 };
@@ -554,9 +536,9 @@ public static partial class PlayerCheck
     }
 
     // Large rows with opaque parts must hide the rows below them without changing one pixel.
-    static void Occlusion70(bool legacy)
+    static void Occlusion70()
     {
-        AccessTools.Field(typeof(DecoBatch), "modernProgram").SetValue(null, program45);
+        AccessTools.Field(typeof(DecoBatch), "legacyProgram").SetValue(null, program45);
         Check((bool)AccessTools.Field(typeof(DecoBatch), "occlusion").GetValue(null), "occlusion self-test");
         var random = new System.Random(70);
         var textures = new Texture2D[4];
@@ -584,7 +566,7 @@ public static partial class PlayerCheck
             source["decorationImage"] = i % 4 + ".png";
             store.At(i) = new DecoState
             {
-                Source = source, Sprite = sprites[i % 4], Legacy = legacy, Visible = true, Smooth = i / 4 % 3 != 0, Color = Color.white, Opacity = 1,
+                Source = source, Sprite = sprites[i % 4], Visible = true, Smooth = i / 4 % 3 != 0, Color = Color.white, Opacity = 1,
                 Multiplier = Vector2.one, TextureScale = Vector2.one, Tile = i % 13 == 0 ? new Vector2(2, 1) : Vector2.one, CanSwap = i % 5 == 0
             };
             store.SetDepth(i, i / 3 % 20 - 8);
@@ -645,7 +627,7 @@ public static partial class PlayerCheck
             foreach (var x in sprites) UnityEngine.Object.Destroy(x);
             foreach (var x in textures) UnityEngine.Object.Destroy(x);
         }
-        Log($"occlusion legacy={legacy}: {hiding} frames with occluders, {plain} without; differ from stock renderers {differ}");
+        Log($"occlusion: {hiding} frames with occluders, {plain} without; differ from stock renderers {differ}");
         Check(hiding > 100 && differ == 0, "occluded pixels");
     }
 
@@ -655,7 +637,7 @@ public static partial class PlayerCheck
         Log($"{SystemInfo.graphicsDeviceVersion}; vertex storage buffers {SystemInfo.maxComputeBufferInputsVertex}");
         Check(SystemInfo.maxComputeBufferInputsVertex > 0, "vertex storage buffers");
         Check((bool)AccessTools.Method(typeof(DecoBatch), "ProgramReady").Invoke(null, null), "decoration programs");
-        program45 = AccessTools.Field(typeof(DecoBatch), "modernProgram").GetValue(null);
+        program45 = AccessTools.Field(typeof(DecoBatch), "legacyProgram").GetValue(null);
         Assets45();
         yield return null;
         try
@@ -667,32 +649,28 @@ public static partial class PlayerCheck
             var chains = FilterChains(2000);
             while (chains.MoveNext()) yield return chains.Current;
             // Different sizes recreate and resize every page, buffer and material.
-            foreach (bool legacy in new[] { true, false })
-                foreach (int count in new[] { 3, 420, 37, 1500 })
-                {
-                    var fixedRuns = new List<int>();
-                    var denseRuns = new List<int>();
-                    var streams = Frames45(count, legacy, false, denseRuns);
-                    yield return null;
-                    var records = Frames45(count, legacy, true, fixedRuns);
-                    yield return null;
-                    var stock = Frames45(count, legacy, true, new List<int>(), true);
-                    yield return null;
-                    int painted = stock.Sum(f => f.Count(p => !p.Equals(f[0])));
-                    int a = Different45(streams, records), b = Different45(stock, records);
-                    Log($"pixels legacy={legacy} rows={count}: {stock.Count} frames, {painted} painted; " +
-                        $"differ from v4.4 {a}, from stock renderers {b}; submeshes {denseRuns.Sum()} -> {fixedRuns.Sum()}");
-                    Check(painted > 10000, "painted pixels");
-                    Check(a == 0 && b == 0, "decoration pixels");
-                    Check(errors45.Count == 0, "render errors: " + string.Join(" | ", errors45));
-                }
-            foreach (bool legacy in new[] { true, false })
+            foreach (int count in new[] { 3, 420, 37, 1500 })
             {
-                Occlusion70(legacy);
+                var fixedRuns = new List<int>();
+                var denseRuns = new List<int>();
+                var streams = Frames45(count, false, denseRuns);
                 yield return null;
+                var records = Frames45(count, true, fixedRuns);
+                yield return null;
+                var stock = Frames45(count, true, new List<int>(), true);
+                yield return null;
+                int painted = stock.Sum(f => f.Count(p => !p.Equals(f[0])));
+                int a = Different45(streams, records), b = Different45(stock, records);
+                Log($"pixels rows={count}: {stock.Count} frames, {painted} painted; " +
+                    $"differ from v4.4 {a}, from stock renderers {b}; submeshes {denseRuns.Sum()} -> {fixedRuns.Sum()}");
+                Check(painted > 10000, "painted pixels");
+                Check(a == 0 && b == 0, "decoration pixels");
+                Check(errors45.Count == 0, "render errors: " + string.Join(" | ", errors45));
             }
+            Occlusion70();
+            yield return null;
             Check(!Resources.FindObjectsOfTypeAll<MeshRenderer>().Any(r => r.name is "Decoration batch" or "Decoration occluders"), "live pages after unload");
-            AccessTools.Field(typeof(DecoBatch), "modernProgram").SetValue(null, program45);
+            AccessTools.Field(typeof(DecoBatch), "legacyProgram").SetValue(null, program45);
             Geometry45();
             yield return null;
             foreach (int count in new[] { 10000, 28800 })
@@ -703,12 +681,12 @@ public static partial class PlayerCheck
                         yield return null;
                     }
             Check(errors45.Count == 0, "render errors: " + string.Join(" | ", errors45));
-            Log("4.5 decoration records, ranged updates, mirror, opacity, two cameras, resize and geometry PASS");
+            Log("4.5 decoration records, ranged updates, mirror, two cameras, resize and geometry PASS");
         }
         finally
         {
             Application.logMessageReceived -= Error45;
-            AccessTools.Field(typeof(DecoBatch), "modernProgram").SetValue(null, program45);
+            AccessTools.Field(typeof(DecoBatch), "legacyProgram").SetValue(null, program45);
             foreach (var camera in cameras45) UnityEngine.Object.Destroy(camera.gameObject);
             foreach (var target in targets45) UnityEngine.Object.Destroy(target);
             foreach (var sprite in sprites45) UnityEngine.Object.Destroy(sprite);

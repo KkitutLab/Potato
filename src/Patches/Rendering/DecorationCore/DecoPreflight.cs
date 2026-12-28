@@ -70,10 +70,9 @@ internal sealed partial class DecoStore
     };
 
     // Mask depths only matter to mask sources. EditsMask keeps those native.
-    private static bool NativeMove(LevelEvent e, bool legacy) =>
+    private static bool NativeMove(LevelEvent e) =>
         OriginalSizeField.Used(e) || CropPivotOffsetField.Used(e) || ImageSmoothingField.Used(e) ||
-        MaskingTypeField.Used(e) && (!legacy || MaskingTypeField.Get<MaskingType>(e) == MaskingType.Mask) ||
-        !legacy && (UseMaskingDepthField.Used(e) || MaskingFrontDepthField.Used(e) || MaskingBackDepthField.Used(e)) ||
+        MaskingTypeField.Used(e) && MaskingTypeField.Get<MaskingType>(e) == MaskingType.Mask ||
         RelativeToField.Used(e) && RelativeToField.Get<DecPlacementType>(e) is
             DecPlacementType.RedPlanet or DecPlacementType.BluePlanet or DecPlacementType.GreenPlanet;
 
@@ -186,7 +185,7 @@ internal sealed partial class DecoStore
         return true;
     }
 
-    private static Reject Own(ref DecoState s, bool legacy)
+    private static Reject Own(ref DecoState s)
     {
         var e = s.Source;
         return e.eventType switch
@@ -194,8 +193,7 @@ internal sealed partial class DecoStore
             E.AddText => Reject.Text,
             E.AddObject => Reject.Object,
             E.AddParticle => Reject.Particle,
-            _ => !legacy && MaskingTypeField.Get<MaskingType>(e) != MaskingType.None ? Reject.Mask :
-                !Basic(e) ? Reject.Source :
+            _ => !Basic(e) ? Reject.Source :
                 MaskingTypeField.Get<MaskingType>(e) == MaskingType.Mask ?
                     string.IsNullOrWhiteSpace(ComponentsField.Get<string>(e)) ? Reject.None : Reject.Mask :
                 !Locks(ref s) ? Reject.Components :
@@ -279,7 +277,7 @@ internal sealed partial class DecoStore
     }
 
     // Edit classifies the initial state only. Nothing moves until Play.
-    internal bool[] Classify(VirtualFloorStore floors, bool legacy, bool edit = false, bool interleave = true)
+    internal bool[] Classify(VirtualFloorStore floors, bool edit = false, bool interleave = true)
     {
         Reasons = new Reject[Count];
         Cause = new int[Count];
@@ -294,10 +292,10 @@ internal sealed partial class DecoStore
         var independentScale = new bool[Count];
         var drawable = new HashSet<long>();
         var manifest = Restrictions(floors, edit);
-        if (legacy && !edit && manager is not null) kit ??= FloorObjectKit.Create(manager);
+        if (!edit && manager is not null) kit ??= FloorObjectKit.Create(manager);
         var text = manager?.prefab_textDecoration?.GetComponent<scrTextDecoration>()?.text;
         bool stockText = manager is null || text && text.material.renderQueue == 3000;
-        layered = interleave && legacy ? new bool[Count] : null;
+        layered = interleave ? new bool[Count] : null;
         void Reserve(int id, int depth, bool canDraw)
         {
             int slot = Slot(depth);
@@ -317,17 +315,16 @@ internal sealed partial class DecoStore
         for (int id = 0; id < Count; id++)
         {
             var e = states[id].Source;
-            var own = Own(ref states[id], legacy);
+            var own = Own(ref states[id]);
             if (kit != null && FloorObject.Supports(e)) { own = Reject.None; states[id].External = true; }
             if (own != Reject.None) RejectRow(id, own);
             else if (manifest.Script) RejectRow(id, Reject.NativeReader);
             hidden[id] = idle[id] = !e.visible;
-            blended[id] = legacy && e.eventType == E.AddDecoration && BlendModeField.Get<DecorationBlendMode>(e) != DecorationBlendMode.None;
+            blended[id] = e.eventType == E.AddDecoration && BlendModeField.Get<DecorationBlendMode>(e) != DecorationBlendMode.None;
             // Particles lie under everything else of their depth and text lies on top, so they tie with nothing. Stock orders the floor
             // objects and images of an old chart by material IDs that start anew in each session, so a floor object blocks no image either.
-            source[id] = legacy && IsObject(e) ||
-                (legacy || interleave) && e.eventType == E.AddDecoration && MaskingTypeField.Get<MaskingType>(e) == MaskingType.Mask;
-            inert[id] = source[id] || (legacy || interleave) && own == Reject.Particle || Unsorted(e) ||
+            source[id] = IsObject(e) || e.eventType == E.AddDecoration && MaskingTypeField.Get<MaskingType>(e) == MaskingType.Mask;
+            inert[id] = source[id] || own == Reject.Particle || Unsorted(e) ||
                 interleave && own == Reject.Text && stockText && string.IsNullOrWhiteSpace(ComponentsField.Get<string>(e));
             if (layered != null) layered[id] = Layered(e);
             var size = own == Reject.None ? ScaleField.Get<Vector2>(e) : Vector2.one;
@@ -345,7 +342,7 @@ internal sealed partial class DecoStore
             var (e, native, depth) = entry.Value;
             if (e.eventType == E.SetFilterAdvanced) { ExcludeTag(TargetTagField.Get<string>(e)); continue; }
             bool move = e.eventType == E.MoveDecorations;
-            bool exclude = native || !move || NativeMove(e, legacy), edits = move && EditsMask(e);
+            bool exclude = native || !move || NativeMove(e), edits = move && EditsMask(e);
             bool scale = move && ScaleField.Used(e);
             bool zero = scale && DurationField.Get<float>(e) == 0 && ScaleField.Get<Vector2>(e).Equals(Vector2.zero);
             bool type = move && MaskingTypeField.Used(e), hides = move && VisibleField.Used(e) && !VisibleField.Get<bool>(e);
@@ -372,11 +369,10 @@ internal sealed partial class DecoStore
         return CloseSlots();
     }
 
-    private static void Setup(ref DecoState s, TextureManager.CustomSprite image, bool legacy, int count)
+    private static void Setup(ref DecoState s, TextureManager.CustomSprite image, int count)
     {
         var e = s.Source;
         s.Sprite = image?.sprite;
-        s.Legacy = legacy;
         s.Blend = BlendModeField.Get<DecorationBlendMode>(e);
         s.Mask = MaskingTypeField.Get<MaskingType>(e);
         s.Smooth = ImageSmoothingField.Get<bool>(e);
@@ -419,8 +415,7 @@ internal sealed partial class DecoStore
 
     private bool[] Prepare(scnGame game, VirtualFloorStore floors, bool edit)
     {
-        bool legacy = ADOBase.controller.disableV15Features;
-        var eligible = Classify(floors, legacy, edit, Main.Settings.InterleaveNativeImages);
+        var eligible = Classify(floors, edit, Main.Settings.InterleaveNativeImages);
         var editor = ADOBase.editor;
         if (!SystemInfo.supports32bitsIndexBuffer)
             foreach (var ids in Slots.Values)
@@ -449,7 +444,7 @@ internal sealed partial class DecoStore
             }
             if (s.External)
             {
-                Setup(ref s, null, legacy, floors.Count);
+                Setup(ref s, null, floors.Count);
                 if (s.Multiplier.x == 0 || !DecoBatch.Finite(s.Opacity)) RejectRow(id, Reject.Object);
                 continue;
             }
@@ -461,7 +456,7 @@ internal sealed partial class DecoStore
                 if (!edit && idle[id]) groups[id] = null;
                 continue;
             }
-            Setup(ref s, image, legacy, floors.Count);
+            Setup(ref s, image, floors.Count);
             if (!DecoBatch.Supports(in s)) RejectRow(id, Reject.Sprite);
             else if (!DecoBatch.PrepareBlend(manager, in s)) RejectRow(id, Reject.Template);
         }

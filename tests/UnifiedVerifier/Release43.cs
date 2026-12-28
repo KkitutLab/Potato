@@ -15,7 +15,7 @@ static partial class Program
         Require(store.Resolve("b a b").SequenceEqual(new[] { 0, 2, 1 }) &&
             store.Resolve(null).Single() == 3 && store.Resolve("  ").Single() == 3, "NO TAG or union");
         ref var s = ref store.At(0);
-        s.Visible = s.Legacy = true;
+        s.Visible = true;
         s.Opacity = 1;
         s.Scale = new Vector2(-1, 1);
         bool Visible() => (bool)AccessTools.Method(typeof(DecoBatch), "Visible").Invoke(null, new object[] { store.At(0) });

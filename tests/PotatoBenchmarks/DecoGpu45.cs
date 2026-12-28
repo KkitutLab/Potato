@@ -41,7 +41,6 @@ internal sealed partial class VirtualFixture
     private abstract class Page45
     {
         internal Row45[] Rows;
-        internal bool Legacy;
         internal long Bytes;
         internal int Runs;
         internal abstract void Set(int i, bool value);
@@ -54,12 +53,12 @@ internal sealed partial class VirtualFixture
     {
         private readonly DecoBatch.DecoPage page;
 
-        internal Fixed45(Row45[] rows, bool legacy, Texture2D texture)
+        internal Fixed45(Row45[] rows, Texture2D texture)
         {
-            (Rows, Legacy) = (rows, legacy);
-            page = new DecoBatch.DecoPage(rows.Length, 1, !legacy);
+            Rows = rows;
+            page = new DecoBatch.DecoPage(rows.Length, 1);
             for (int i = 0; i < rows.Length; i++)
-                page.Compile(i, new DecoBatch.Run { Texture = texture, Legacy = legacy, Smooth = true, Tile = Vector2.one }, false);
+                page.Compile(i, new DecoBatch.Run { Texture = texture, Smooth = true, Tile = Vector2.one }, false);
         }
 
         internal override void Set(int i, bool value) => page.Set(i, value);
@@ -76,14 +75,12 @@ internal sealed partial class VirtualFixture
                     if (!page.IsActive(i)) { page.Hide(i); continue; }
                     ref var row = ref Rows[i];
                     var tint = row.Tint;
-                    if (Legacy) tint.a *= row.Opacity;
-                    page.Write(i, row.Quad, tint, row.Opacity);
+                    tint.a *= row.Opacity;
+                    page.Write(i, row.Quad.A, row.Quad.B, row.Quad.C, row.Quad.D, tint);
                 }
             }
             for (int i = 0; i < page.RecordRanges.Count; i++)
                 Bytes += (page.RecordRanges.Items[i].End - page.RecordRanges.Items[i].Start) * DecoInstance.Size;
-            for (int i = 0; i < page.OpacityRanges.Count; i++)
-                Bytes += (page.OpacityRanges.Items[i].End - page.OpacityRanges.Items[i].Start) * 4;
             page.Uploaded();
             page.Layout();
             Runs = page.RunCount;
@@ -93,7 +90,7 @@ internal sealed partial class VirtualFixture
         internal override (Vector3, float)[] Drawn() => Enumerable.Range(0, Rows.Length).Where(page.IsActive).SelectMany(i =>
         {
             var r = page.Records[i];
-            float alpha = Legacy ? r.A.w : page.Opacity[i];
+            float alpha = r.A.w;
             return new (Vector3, float)[] { (r.A, alpha), (r.B, alpha), (r.C, alpha), (r.D, alpha) };
         }).ToArray();
     }
@@ -126,9 +123,9 @@ internal sealed partial class VirtualFixture
         private int length;
         internal Bounds Bounds;
 
-        internal Dense45(Row45[] rows, bool legacy, Texture2D texture)
+        internal Dense45(Row45[] rows, Texture2D texture)
         {
-            (Rows, Legacy, this.texture) = (rows, legacy, texture);
+            (Rows, this.texture) = (rows, texture);
             int n = rows.Length, words = (n + 31) >> 5;
             dense = new int[n];
             active = new uint[words];
@@ -170,8 +167,7 @@ internal sealed partial class VirtualFixture
                     ref var row = ref Rows[id];
                     if (topology)
                     {
-                        var r = new DecoBatch.Run { Texture = texture, Legacy = Legacy, Smooth = true,
-                            Tint = row.Tint, Opacity = row.Opacity, Tile = Vector2.one, Start = i };
+                        var r = new DecoBatch.Run { Texture = texture, Smooth = true, Tile = Vector2.one, Start = i };
                         if (i == 0 || !runs[total - 1].Matches(r)) runs[total++] = r;
                         runs[total - 1].End = i + 1;
                     }
@@ -223,8 +219,8 @@ internal sealed partial class VirtualFixture
                 moved[i >> 5] = true;
                 pos.Add(ref Bytes, j, 12);
             }
-            var tint = Legacy ? row.Tint : Color.white;
-            if (Legacy) tint.a *= row.Opacity;
+            var tint = row.Tint;
+            tint.a *= row.Opacity;
             if (i >= length || !colors[j].Equals(tint))
             {
                 colors[j] = colors[j + 1] = colors[j + 2] = colors[j + 3] = tint;
@@ -243,12 +239,12 @@ internal sealed partial class VirtualFixture
             var result = new (Vector3, float)[length * 4];
             for (int r = 0; r < Runs; r++)
                 for (int j = runs[r].Start * 4; j < runs[r].End * 4; j++)
-                    result[j] = (positions[j], Legacy ? colors[j].a : runs[r].Opacity);
+                    result[j] = (positions[j], colors[j].a);
             return result;
         }
     }
 
-    private static void Deco45(string name, int count, bool legacy, int updates, Action<Page45, int> edit,
+    private static void Deco45(string name, int count, int updates, Action<Page45, int> edit,
         Func<Page45, Page45, bool> gate, double speed)
     {
         var texture = New45<Texture2D>();
@@ -264,7 +260,7 @@ internal sealed partial class VirtualFixture
                 rows[i] = new Row45 { Active = true, Opacity = 1, Tint = Color.white, Quad = new DecoBatch.Quad {
                     A = p, B = p + new Vector3(0, 1), C = p + new Vector3(1, 1), D = p + new Vector3(1, 0) } };
             }
-            Page45 page = fast ? new Fixed45(rows, legacy, texture) : new Dense45(rows, legacy, texture);
+            Page45 page = fast ? new Fixed45(rows, texture) : new Dense45(rows, texture);
             for (int i = 0; i < count; i++) { page.Set(i, true); page.Change(i, true); }
             page.Update();
             // The first edits size every range list.
@@ -287,25 +283,23 @@ internal sealed partial class VirtualFixture
     private static void Pages45()
     {
         void Toggle(Page45 p, int i, bool value) { p.Rows[i].Active = value; p.Set(i, value); p.Change(i, true); }
-        Deco45("hide first / 10,000", 10000, true, 21, (p, step) => Toggle(p, 0, (step & 1) != 0),
+        Deco45("hide first / 10,000", 10000, 21, (p, step) => Toggle(p, 0, (step & 1) != 0),
             (a, b) => a.Bytes >= b.Bytes * 100, 100);
         var picks = new int[8][];
         var random = new System.Random(45);
         for (int i = 0; i < picks.Length; i++) picks[i] = Enumerable.Range(0, 288).Select(_ => random.Next(28828)).Distinct().ToArray();
-        Deco45("random visibility / 1% of 28,828", 28828, true, 20, (p, step) =>
+        Deco45("random visibility / 1% of 28,828", 28828, 20, (p, step) =>
         {
             foreach (int i in picks[step & 7]) Toggle(p, i, !p.Rows[i].Active);
         }, (a, b) => a.Bytes >= b.Bytes * 20, 1);
-        foreach (bool legacy in new[] { true, false })
-            // v4.4 sent v15+ opacity in one property block and one submesh per row, not in vertices.
-            Deco45($"opacity / 14,269 {(legacy ? "legacy" : "v15+")}", 14269, legacy, 20, (p, step) =>
+        Deco45("opacity / 14,269", 14269, 20, (p, step) =>
+        {
+            for (int i = 0; i < p.Rows.Length; i++)
             {
-                for (int i = 0; i < p.Rows.Length; i++)
-                {
-                    p.Rows[i].Opacity = .1f + ((i * 7 + step) & 255) / 300f;
-                    p.Change(i, !p.Legacy);
-                }
-            }, (a, b) => b.Runs == 1 && (legacy ? a.Bytes >= b.Bytes : a.Runs == 14269), 1);
+                p.Rows[i].Opacity = .1f + ((i * 7 + step) & 255) / 300f;
+                p.Change(i, false);
+            }
+        }, (a, b) => b.Runs == 1 && a.Bytes >= b.Bytes, 1);
         void Move(Page45 p, int step)
         {
             var by = new Vector3((step & 1) == 0 ? .5f : -.5f, 0);
@@ -317,8 +311,8 @@ internal sealed partial class VirtualFixture
             }
         }
         // A record always carries tint, so a pure move costs 64 B instead of 48 B.
-        Deco45("position / 14,269", 14269, true, 20, Move, (a, b) => b.Bytes * 48 == a.Bytes * 64, 0);
-        Deco45("all dirty / 28,828", 28828, true, 20, (p, step) =>
+        Deco45("position / 14,269", 14269, 20, Move, (a, b) => b.Bytes * 48 == a.Bytes * 64, 0);
+        Deco45("all dirty / 28,828", 28828, 20, (p, step) =>
         {
             Move(p, step);
             for (int i = 0; i < p.Rows.Length; i++) { p.Rows[i].Opacity = .1f + ((i + step) & 255) / 300f; p.Change(i, false); }
@@ -327,7 +321,7 @@ internal sealed partial class VirtualFixture
 
     private static DecoState State45(System.Random r, bool locked) => new()
     {
-        Legacy = true, Visible = true, Tile = Vector2.one, Color = Color.white, Opacity = 1, Layer = 7,
+        Visible = true, Tile = Vector2.one, Color = Color.white, Opacity = 1, Layer = 7,
         Position = new Vector2(Next45(r, -300, 300), Next45(r, -300, 300)), Rotation = Next45(r, -180, 180),
         Scale = new Vector2(Next45(r, .1f, 2), Next45(r, .1f, 2)), Multiplier = Vector2.one, TextureScale = Vector2.one,
         Pivot = new Vector2(Next45(r, -1, 1), Next45(r, -1, 1)), LockRotation = locked, LockScale = locked && r.Next(2) == 0,
