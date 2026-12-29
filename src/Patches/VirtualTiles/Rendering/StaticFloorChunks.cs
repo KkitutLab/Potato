@@ -191,13 +191,19 @@ internal sealed partial class VirtualDrawBuffers
                 at[4] = *(ulong*)(local + i);
             }
         }
-        fixed (int* from = part.Indices) fixed (int* to = &indices[ix])
+        // A chunk has at most 65,535 vertices. The array holds two indices per element here.
+        fixed (int* from = part.Indices, array = indices)
         {
-            // Two indices at a time. Neither half can carry.
-            ulong both = (ulong)(uint)v << 32 | (uint)v;
+            ushort* to = (ushort*)array + ix;
+            // Four indices at a time. No part can carry.
+            ulong all = (ulong)(uint)v * 0x0001000100010001UL;
             int i = 0;
-            for (; i + 1 < m; i += 2) *(ulong*)(to + i) = *(ulong*)(from + i) + both;
-            if (i < m) to[i] = v + from[i];
+            for (; i + 3 < m; i += 4)
+            {
+                ulong a = *(ulong*)(from + i), b = *(ulong*)(from + i + 2);
+                *(ulong*)(to + i) = ((uint)(a | a >> 16) | (b | b >> 16) << 32) + all;
+            }
+            for (; i < m; i++) to[i] = (ushort)(v + from[i]);
         }
         v += n;
         ix += m;
@@ -216,11 +222,11 @@ internal sealed partial class VirtualDrawBuffers
         }
         for (int i = 0, total = mesh.subMeshCount; i < total; i++) mesh.SetSubMesh(i, default, Quiet);
         mesh.SetVertexBufferParams(v, shapeLayout);
-        mesh.SetIndexBufferParams(ix, IndexFormat.UInt32);
+        mesh.SetIndexBufferParams(ix, IndexFormat.UInt16);
         mesh.SetVertexBufferData(NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<ShapeVertex>(shapePtr, v, Allocator.None),
             0, 0, v, 0, Quiet);
         fixed (int* ip = indices)
-            mesh.SetIndexBufferData(NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<int>(ip, ix, Allocator.None),
+            mesh.SetIndexBufferData(NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<ushort>(ip, ix, Allocator.None),
                 0, 0, ix, Quiet);
         Uploads++;
         IndexUploads++;
@@ -228,7 +234,7 @@ internal sealed partial class VirtualDrawBuffers
         FloorGpuStats.VertexUploads++;
         FloorGpuStats.IndexUploads++;
         FloorGpuStats.VertexBytes += (long)v * ShapeWords * 8;
-        FloorGpuStats.IndexBytes += (long)ix * 4;
+        FloorGpuStats.IndexBytes += (long)ix * 2;
         v = ix = 0;
     }
 

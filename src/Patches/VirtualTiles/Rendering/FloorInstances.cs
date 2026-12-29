@@ -236,25 +236,31 @@ internal sealed class FloorPage
     }
 }
 
-// The CPU mirror, its dirty bits and the buffer that every page reads. The buffers take turns. Writing one
-// that a queued frame still draws from makes the OpenGL driver wait, so there are more buffers than queued frames.
+// The CPU mirror, its dirty bits and the buffer that every page reads. Direct3D 11 queues a write behind the frames that
+// draw from the buffer, so one buffer gets each change once. The OpenGL driver waits for them. There more buffers than
+// queued frames take turns.
 internal sealed class FloorInstances : IDisposable
 {
     internal const int Stride = 144, LightBase = BoundsHierarchy.LeafSize, PageRecords = LightBase + FloorPage.Capacity;
     internal const int PageStep = 16, MaxPages = 64, Gap = 4, MaxRanges = PageRecords / (Gap + 2) + 1;
-    internal const int Buffers = 4;
+    internal static int Buffers => SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Direct3D11 ? 1 : 4;
     private const int Words = (PageRecords + 31) / 32;
     internal FloorPage[] Pages = Array.Empty<FloorPage>();
     internal FloorInstance[] Records = Array.Empty<FloorInstance>();
     // late = the changes of each of the last uploads, which the next buffer missed. touched = buffers that still need this page.
     private uint[] dirty = Array.Empty<uint>();
-    private readonly uint[][] late = new uint[Buffers - 1][];
+    private readonly uint[][] late;
     private byte[] touched = Array.Empty<byte>();
     private bool changed;
-    private readonly GraphicsBuffer[] ring = new GraphicsBuffer[Buffers];
+    private readonly GraphicsBuffer[] ring;
     private int turn, stamp, passStart;
 
-    internal FloorInstances() => Grow();
+    internal FloorInstances(int buffers = 4)
+    {
+        ring = new GraphicsBuffer[buffers];
+        late = new uint[buffers - 1][];
+        Grow();
+    }
 
     internal void BeginPass() => passStart = stamp;
 
@@ -337,7 +343,7 @@ internal sealed class FloorInstances : IDisposable
     private void Changed(FloorPage page, int record)
     {
         dirty[page.Index * Words + (record >> 5)] |= 1u << record;
-        touched[page.Index] = Buffers;
+        touched[page.Index] = (byte)ring.Length;
         changed = true;
         FloorGpuStats.Changed++;
     }
@@ -377,7 +383,7 @@ internal sealed class FloorInstances : IDisposable
         if (touched[page] == 0) return 0;
         touched[page]--;
         var bits = dirty.AsSpan(page * Words, Words);
-        for (int i = 0; i < Words; i++)
+        for (int i = 0; i < Words && late.Length != 0; i++)
         {
             uint now = bits[i];
             foreach (var missed in late) bits[i] |= missed[page * Words + i];
@@ -396,10 +402,10 @@ internal sealed class FloorInstances : IDisposable
     internal unsafe void Upload(Material material)
     {
         Span<(int First, int Count)> ranges = stackalloc (int, int)[MaxRanges];
-        var data = ring[turn % Buffers];
+        var data = ring[turn % ring.Length];
         if (!changed && data != null && data.IsValid()) return;
         changed = false;
-        ref var next = ref ring[++turn % Buffers];
+        ref var next = ref ring[++turn % ring.Length];
         // Each buffer grows on its own turn. All of them at once are up to 19 MB in one frame.
         bool full = next == null || !next.IsValid() || next.count != Records.Length;
         if (full)
@@ -425,7 +431,7 @@ internal sealed class FloorInstances : IDisposable
 
     public void Dispose()
     {
-        for (int i = 0; i < Buffers; i++)
+        for (int i = 0; i < ring.Length; i++)
         {
             ring[i]?.Dispose();
             ring[i] = null;

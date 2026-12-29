@@ -213,7 +213,7 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
             int capacity = store.Count <= VirtualRenderLimits.Samples || store.AnimatedTrack ? count : VirtualRenderLimits.Bodies;
             bool pages = packLights && !staticTrack && (store.Count <= VirtualRenderLimits.Samples || store.AnimatedTrack) &&
                 CanInstance();
-            if (pages) instances ??= new FloorInstances();
+            if (pages) instances ??= new FloorInstances(FloorInstances.Buffers);
             if (packLights && !staticTrack && CanInstance()) buffers.PrepareStrips();
             buffers.Warm(capacity, 1 + (top.Mesh == null ? 0 : 1) + (bottom.Mesh == null ? 0 : 1),
                 packLights && !pages && (staticTrack || mixed && anyEligible));

@@ -76,7 +76,7 @@ internal sealed partial class VirtualFloorRenderer
             leaves[count++] = (first, end);
         }
         FloorGpuStats.Leave(Stage.Query);
-        instances ??= new FloorInstances();
+        instances ??= new FloorInstances(FloorInstances.Buffers);
         evict ??= Retire;
         instances.BeginPass();
         pageFrame = frame;

@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using Unity.Collections;
+using Unity.Collections.LowLevel.Unsafe;
 using UnityEngine;
 using Template = Potato.FloorTemplateCache.Template;
 
@@ -34,8 +36,10 @@ internal sealed partial class VirtualDrawBuffers
     private FloorInstance[] woven = Array.Empty<FloorInstance>();
     private readonly List<Strip> strips = new();
     private int parts, uploaded, stripTurn;
+    // The records that the last sort changed.
+    private int staleFirst, staleEnd;
     private Material stripMaterial;
-    private readonly GraphicsBuffer[] stripRing = new GraphicsBuffer[FloorInstances.Buffers];
+    private GraphicsBuffer[] stripRing = Array.Empty<GraphicsBuffer>();
 
     internal bool AppendPart(Template mesh, in FloorPage.Run paint, in FloorInstance record, int order, bool light, Vector3 center, Vector3 extent)
     {
@@ -73,6 +77,7 @@ internal sealed partial class VirtualDrawBuffers
             strips[0].Chunk.PrepareBack();
         }
         if (!stripMaterial) stripMaterial = new Material(InstanceMaterial) { hideFlags = HideFlags.HideAndDontSave };
+        if (stripRing.Length == 0) stripRing = new GraphicsBuffer[FloorInstances.Buffers];
         if (stripRing[0] is { } data && data.IsValid() && data.count == woven.Length) return;
         for (int i = 0; i < stripRing.Length; i++)
         {
@@ -117,26 +122,33 @@ internal sealed partial class VirtualDrawBuffers
         if (walls.Length < queued) walls = new int[items.Length];
         for (int i = 0; i < queued; i++) walls[i] = (int)(incoming[i] >> 32);
         Array.Sort(walls, 0, queued);
-        bool changed = parts > uploaded;
+        staleFirst = parts;
+        staleEnd = 0;
         for (int i = 0; i < parts; i++)
         {
             ref var record = ref loose[(int)(looseKeys[i] & IndexMask)].Record;
-            if (!changed && FloorInstance.Same(woven[i], record)) continue;
+            if (i < uploaded && FloorInstance.Same(woven[i], record)) continue;
             woven[i] = record;
-            changed = true;
+            if (staleEnd == 0) staleFirst = i;
+            staleEnd = i + 1;
         }
-        return changed;
+        return staleEnd != 0;
     }
 
-    private void UploadParts()
+    private unsafe void UploadParts()
     {
-        // Writing a buffer that a queued frame still draws from makes the OpenGL driver wait.
+        // Several buffers take turns, so each needs all records. A single one holds the others already.
+        bool single = stripRing.Length == 1;
+        int first = single ? staleFirst : 0, count = (single ? staleEnd : parts) - first;
         var data = stripRing[stripTurn = (stripTurn + 1) % stripRing.Length];
-        data.SetData(woven, 0, 0, parts);
+        // The array overload of SetData inspects the element type through reflection on every call.
+        fixed (FloorInstance* from = woven)
+            data.SetData(NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<FloorInstance>(from, woven.Length, Allocator.None),
+                first, first, count);
         stripMaterial.SetBuffer("_PotatoData", data);
-        uploaded = parts;
+        uploaded = single ? Math.Max(uploaded, parts) : parts;
         FloorGpuStats.InstanceRanges++;
-        FloorGpuStats.InstanceBytes += (long)parts * FloorInstances.Stride;
+        FloorGpuStats.InstanceBytes += (long)count * FloorInstances.Stride;
     }
 
     // Consecutive parts without a wall between them, and their texture runs.

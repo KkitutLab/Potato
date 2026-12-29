@@ -34,7 +34,8 @@ internal sealed partial class VirtualFixture
             Runs45();
             Submeshes45();
             Cache45();
-            Upload45();
+            Upload45(1);
+            Upload45(4);
             Retract45();
             Scatter45();
             Exceptions45();
@@ -353,7 +354,7 @@ internal sealed partial class VirtualFixture
     private static bool BindBuffer45(GraphicsBuffer __1) { bound45 = __1; return false; }
 
     // The bound buffer always equals the CPU mirror, and growing fills one buffer per upload.
-    private static void Upload45()
+    private static void Upload45(int size)
     {
         var h = new Harmony("tests.page-upload");
         var type = typeof(GraphicsBuffer);
@@ -370,12 +371,12 @@ internal sealed partial class VirtualFixture
             h.Patch(AccessTools.Method(typeof(Material), "SetBuffer", new[] { typeof(string), type }), prefix: Hook(nameof(BindBuffer45)));
             var material = (Material)FormatterServices.GetUninitializedObject(typeof(Material));
             var random = new System.Random(15);
-            var data = new FloorInstances();
+            var data = new FloorInstances(size);
             int most = 0, grown = 0;
             for (int frame = 1; frame <= 200; frame++)
             {
                 data.BeginPass();
-                int size = data.Pages.Length, leaves = frame < 20 ? 10 : frame < 22 ? 30 : frame < 100 ? 20 : 60;
+                int pages = data.Pages.Length, leaves = frame < 20 ? 10 : frame < 22 ? 30 : frame < 100 ? 20 : 60;
                 for (int leaf = 0; leaf < leaves; leaf++)
                 {
                     var page = data.Find(leaf * 256, leaf * 256 + 256, 1 << 20, frame, null);
@@ -383,7 +384,7 @@ internal sealed partial class VirtualFixture
                     for (int n = frame % 7 == 0 ? 0 : random.Next(4); n > 0; n--)
                         data.Write(page, random.Next(FloorInstances.PageRecords), new FloorInstance { Color = new Vector4(frame, leaf, n, 1) });
                 }
-                if (data.Pages.Length != size) grown++;
+                if (data.Pages.Length != pages) grown++;
                 int before = full45;
                 data.Upload(material);
                 most = Math.Max(most, full45 - before);
@@ -392,12 +393,52 @@ internal sealed partial class VirtualFixture
                 for (int i = 0; i < seen.Length; i++)
                     if (!FloorInstance.Same(seen[i], data.Records[i])) throw new Exception($"record {i} of frame {frame}");
             }
-            Check(grown >= 2 && most == 1 && buffers45.Count == FloorInstances.Buffers, $"{most} full buffers in one upload, {grown} times grown");
+            Check(grown >= 2 && most == 1 && buffers45.Count == size, $"{most} full buffers in one upload, {grown} times grown");
             data.Dispose();
             Check(buffers45.Count == 0, "buffers after disposal");
+            StripUpload45(size);
         }
         finally { h.UnpatchAll(h.Id); buffers45.Clear(); bound45 = null; }
-        Console.WriteLine("Page buffers equal the CPU mirror and grow one at a time PASS");
+        Console.WriteLine($"{size} page and strip buffers equal the CPU mirror and grow one at a time PASS");
+    }
+
+    // The bound strip buffer holds the records of all parts in painter order, whatever came, went or changed.
+    private static void StripUpload45(int size)
+    {
+        var type = typeof(VirtualDrawBuffers);
+        var buffers = (VirtualDrawBuffers)FormatterServices.GetUninitializedObject(type);
+        void Set(string name, object value) => AccessTools.Field(type, name).SetValue(buffers, value);
+        Set("loose", Array.CreateInstance(type.GetNestedType("Part", System.Reflection.BindingFlags.NonPublic), 1024));
+        Set("looseKeys", new long[1024]);
+        Set("woven", new FloorInstance[1024]);
+        Set("walls", new int[0]);
+        Set("stripRing", Enumerable.Range(0, size).Select(_ => new GraphicsBuffer(GraphicsBuffer.Target.Structured, 1024, FloorInstances.Stride)).ToArray());
+        Set("stripMaterial", FormatterServices.GetUninitializedObject(typeof(Material)));
+        buffers.FullDetail = true;
+        var sort = AccessTools.Method(type, "SortParts");
+        var upload = AccessTools.Method(type, "UploadParts");
+        var mesh = new FloorTemplateCache.Template(3, new Vector2[0], new[] { 0, 1, 2 });
+        var random = new System.Random(16);
+        var colors = new int[40];
+        int uploads = 0;
+        for (int frame = 1; frame <= 300; frame++)
+        {
+            Set("parts", 0);
+            int count = frame % 5 == 0 ? random.Next(1, 40) : 30;
+            if (frame % 3 == 0) colors[random.Next(40)] = frame;
+            for (int i = count - 1; i >= 0; i--)
+                buffers.AppendPart(mesh, default, new FloorInstance { Color = new Vector4(i, colors[i], 0, 1) }, i, false, default, default);
+            long before = FloorGpuStats.InstanceBytes;
+            if ((bool)sort.Invoke(buffers, null)) { upload.Invoke(buffers, null); uploads++; }
+            var seen = buffers45[bound45];
+            for (int i = 0; i < count; i++)
+                Check(seen[i].Color == new Vector4(i, colors[i], 0, 1), $"strip record {i} of frame {frame}");
+            // One changed record is one record to send.
+            if (size == 1 && frame > 1 && frame % 5 != 0)
+                Check(FloorGpuStats.InstanceBytes - before <= FloorInstances.Stride, "strip bytes in frame " + frame);
+        }
+        Check(uploads is > 50 and < 300, "strip uploads " + uploads);
+        buffers45.Clear();
     }
 
     private static void Retract45()
