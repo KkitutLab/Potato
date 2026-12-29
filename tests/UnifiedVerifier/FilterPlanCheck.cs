@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using HarmonyLib;
 using Potato;
 using Kind = Potato.FilterPlan.Kind;
 using Act = Potato.FilterPlan.Act;
@@ -54,10 +55,29 @@ internal sealed partial class VirtualFixture
             Interlocked.Add(ref stock, localStock);
             Interlocked.Add(ref drawn, localDrawn);
         });
+        // The numbers in the list of filters are places in the list of shaders.
+        var shaders = (string[])AccessTools.Field(typeof(FilterFusion), "shaderNames").GetValue(null);
+        foreach (var (type, i) in (Dictionary<Type, int>)AccessTools.Field(typeof(FilterFusion), "supported").GetValue(null))
+            Check(shaders[i] == null || type.Name == (shaders[i][0] == '/' ? "CameraFilterPack_" + shaders[i][1..] : "CameraFilterPackLegacy_" + shaders[i]),
+                $"{type.Name} has the shader {shaders[i]}");
         // A run never takes more steps than the shader has.
         var many = new FilterPlan.Pass[20];
         for (int i = 0; i < many.Length; i++) many[i] = new FilterPlan.Pass { Kind = Kind.Local, Steps = 1 };
         Check(Run(many, true, true, true, out string broken) == 3 && broken == null, "long run " + broken);
+        // Where every run has its own program, only those runs join.
+        var runs = new Dictionary<int, int> { [0x12] = 0, [0x23] = 1, [0x123] = 2, [0x31] = 3, [0xC3] = 4 };
+        var codes = new (Kind kind, int code)[] { (Kind.Neutral, 5), (Kind.Local, 1), (Kind.Local, 2), (Kind.Local, 3), (Kind.Head, 12), (Kind.Plain, 0) };
+        for (int number = 0; number < 6 * 6 * 6 * 6 * 6; number++)
+        {
+            var chain = new FilterPlan.Pass[5];
+            for (int i = 0, rest = number; i < 5; i++, rest /= 6)
+                chain[i] = new FilterPlan.Pass { Slot = i, Kind = codes[rest % 6].kind, Code = codes[rest % 6].code, Steps = 1 };
+            foreach (bool own in new[] { true, false })
+                if (Run(chain, own, true, true, out broken, runs) > 5 || broken != null) Check(false, $"{broken}: {Name(chain)} {number}");
+        }
+        var joined = new[] { 12, 3, 1, 2, 3 };
+        Check(Run(Array.ConvertAll(joined, c => new FilterPlan.Pass { Kind = c == 12 ? Kind.Head : Kind.Local, Code = c, Steps = 1 }), true, true, true,
+            out broken, runs) == 2 && broken == null, "runs with a program " + broken);
         Console.WriteLine($"{chains:N0} filter chains: {stock:N0} filters in {drawn:N0} draws PASS");
     }
 
@@ -145,11 +165,11 @@ internal sealed partial class VirtualFixture
         return count == 1 ? 1 : units == 1 ? 2 : units;
     }
 
-    static int Run(FilterPlan.Pass[] chain, bool own, bool final, bool loop, out string wrong)
+    static int Run(FilterPlan.Pass[] chain, bool own, bool final, bool loop, out string wrong, Dictionary<int, int> runs = null)
     {
         wrong = null;
         var passes = (FilterPlan.Pass[])chain.Clone();
-        var plan = new FilterPlan { Own = own, Final = final, Loop = loop, Held = Place.First };
+        var plan = new FilterPlan { Own = own, Final = final, Loop = loop, Held = Place.First, Runs = runs };
         // First, the target, our two images, then one image for every call.
         const int first = 0, others = 2;
         int target = loop ? first : 1, count = chain.Length, draws = 0;
@@ -185,14 +205,17 @@ internal sealed partial class VirtualFixture
                     if (images[from] == null) { wrong = "filter " + i + " reads nothing"; return draws; }
                     if (move.To >= Place.Own && move.To <= Place.Other && !own || move.To == Place.Final && !final) { wrong = "no such image"; return draws; }
                     string more = id;
+                    int run = chain[i].Code;
                     if (move.Act == Act.Draw)
                         for (int k = i + 1; k < move.End; k++)
                             if (passes[k].Kind != Kind.Neutral)
                             {
                                 if (passes[k].Kind != Kind.Local || passes[k].Drawn) { wrong = "filter " + k + " cannot join"; return draws; }
                                 passes[k].Drawn = true;
+                                run = run << 4 | chain[k].Code;
                                 more += k + ",";
                             }
+                    if (move.Act == Act.Draw && runs != null && !runs.ContainsKey(run)) { wrong = $"no program for {run:x}"; return draws; }
                     images[to] = images[from] + more;
                     draws++;
                 }

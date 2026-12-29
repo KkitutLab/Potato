@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Reflection;
 using System.Threading.Tasks;
 using UnityEngine;
@@ -55,12 +56,40 @@ internal sealed partial class VirtualFloorRenderer
         radius = shapes != null && shapes.Count < FloorTemplateCache.Capacity && float.IsFinite(far) ? far * 1.001f + .01f : 0;
         radiusEpoch = templates.Epoch;
         radiusSize = size;
+        if (packLights) WarmRestyles(size);
     }
 
-    private Template WarmShape(FloorTemplateCache cache, int id, Vector2 size, out float width, out float length)
+    // The shapes that recolours lead to. Their first frame would build dozens. Stops after a while on a long track.
+    private void WarmRestyles(Vector2 size)
+    {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var spans = new SortedDictionary<TrackStyle, List<(int Lo, int Hi)>>();
+        foreach (var (lo, hi, restyle) in store.Restyles())
+        {
+            // These share one size.
+            var style = restyle is TrackStyle.Basic or TrackStyle.NeonLight ? TrackStyle.Neon : restyle;
+            if (!spans.TryGetValue(style, out var list)) spans.Add(style, list = new List<(int Lo, int Hi)>());
+            list.Add((lo, hi));
+        }
+        foreach (var pair in spans)
+        {
+            pair.Value.Sort();
+            int next = 0;
+            foreach (var (lo, hi) in pair.Value)
+                for (next = Math.Max(next, lo); next <= hi; next++)
+                {
+                    if ((next & 15) == 0 && watch.ElapsedMilliseconds >= 20) return;
+                    WarmShape(templates, next, pair.Key, size, out _, out _);
+                }
+        }
+    }
+
+    private Template WarmShape(FloorTemplateCache cache, int id, Vector2 size, out float width, out float length) =>
+        WarmShape(cache, id, store.InitialStyle(id), size, out width, out length);
+
+    private Template WarmShape(FloorTemplateCache cache, int id, TrackStyle style, Vector2 size, out float width, out float length)
     {
         store.Read(id, out var floor);
-        var style = store.InitialStyle(id);
         Dimensions(size, floor, style, out width, out length);
         return width > 0 && length > 0 && float.IsFinite(width + length) ? BodyTemplate(cache, floor, style, width, length, true) : null;
     }

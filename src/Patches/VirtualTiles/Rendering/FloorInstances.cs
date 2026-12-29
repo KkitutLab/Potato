@@ -51,9 +51,13 @@ internal sealed class FloorPage
         internal Vector3 BodyCenter, BodyExtent, LightCenter, LightExtent;
         internal Vector4 Uv;
         internal Color Top;
-        internal float Opacity, Glow, Beat;
+        internal Vector3 Position;
+        internal float Opacity, Glow, Beat, Scale, Reach;
         internal TrackStyle Style;
-        internal int Start, Run, LightFrame;
+        // Styles are the bits of those that Reach covers.
+        internal int Start, Run, LightFrame, Styles;
+        // The vertices and indices that the page's mesh holds for this body.
+        internal int VertexRoom, IndexRoom;
         // Tracked slots own their LightState. A hole is drawn by the dynamic path at its own order.
         internal bool Shaped, Shown, LightOn, Tracked, Hole, Phase;
     }
@@ -98,7 +102,7 @@ internal sealed class FloorPage
     internal readonly Slot[] Slots = new Slot[Capacity];
     internal readonly Run[] Runs = new Run[BoundsHierarchy.LeafSize];
     internal readonly uint[] Unsettled = new uint[Words], Holes = new uint[Words], Ticking = new uint[Words], Deferred = new uint[Words],
-        Lit = new uint[Words];
+        Lit = new uint[Words], Reshaped = new uint[Words], Late = new uint[Words];
     internal readonly Vector3[] Min = new Vector3[Words], Max = new Vector3[Words];
     internal readonly List<Material> Materials = new(8);
     internal int First = -1, End, LightEnd, Low, Stamp, RunCount, Vertices, Indices, BoundsDirty, Idle;
@@ -106,7 +110,7 @@ internal sealed class FloorPage
     internal double Song;
     internal PoseStamp Pose;
     internal Bounds Bounds;
-    internal bool Ready, ShapeDirty, LayoutDirty, MeshDirty, RunsDirty, BoundsMoved, Before, Broken, Permanent, Empty;
+    internal bool Ready, ShapeDirty, LayoutDirty, MeshDirty, RunsDirty, BoundsMoved, Before, Broken, Permanent, Empty, Reindexed;
     internal VirtualDrawBuffers.Chunk Batch;
 
     internal FloorPage(int index) => Index = index;
@@ -125,17 +129,50 @@ internal sealed class FloorPage
         Array.Clear(Ticking, 0, Words);
         Array.Clear(Deferred, 0, Words);
         Array.Clear(Lit, 0, Words);
+        Array.Clear(Reshaped, 0, Words);
+        Array.Clear(Late, 0, Words);
         BoundsDirty = (1 << Words) - 1;
         LastFrame = int.MinValue;
         RunCount = Idle = 0;
         ShapeDirty = BoundsMoved = true;
-        Ready = Broken = Permanent = Before = false;
+        Ready = Broken = Permanent = Before = Reindexed = false;
     }
 
     internal static void Set(uint[] bits, int i, bool value)
     {
         if (value) bits[i >> 5] |= 1u << i;
         else bits[i >> 5] &= ~(1u << i);
+    }
+
+    // A body with the same indices as before replaces only vertices. One that fits into its place replaces its indices too.
+    internal void Reshape(int i, Template mesh)
+    {
+        ref var s = ref Slots[i];
+        var old = s.Body;
+        if (ReferenceEquals(old, mesh)) return;
+        if (old == null || mesh == null || mesh.Vertices.Length > s.VertexRoom || mesh.Indices.Length > s.IndexRoom)
+        {
+            ShapeDirty = true;
+            return;
+        }
+        Set(Reshaped, i, true);
+        Reindexed |= old.Vertices.Length != mesh.Vertices.Length || !ReferenceEquals(old.Indices, mesh.Indices);
+    }
+
+    // The slots that Reshape marked since the last call, as one range. False without any.
+    internal bool TakeReshaped(out int low, out int high)
+    {
+        low = -1;
+        high = -1;
+        for (int word = 0; word < Words; word++)
+            for (uint bits = Reshaped[word]; bits != 0; bits &= bits - 1)
+            {
+                high = word * 32 + FloorInstances.Low(bits);
+                if (low < 0) low = high;
+            }
+        if (low < 0) return false;
+        Array.Clear(Reshaped, 0, Words);
+        return true;
     }
 
     // Index offsets in painter order: each body after the light two floors ahead that ties with it.
@@ -147,8 +184,8 @@ internal sealed class FloorPage
         {
             ref var s = ref Slots[i];
             s.Start = Indices;
-            Vertices += s.Body?.Vertices.Length ?? 0;
-            Indices += s.Body?.Indices.Length ?? 0;
+            Vertices += s.VertexRoom = s.Body?.Vertices.Length ?? 0;
+            Indices += s.IndexRoom = s.Body?.Indices.Length ?? 0;
             if (i + 2 >= Count) continue;
             Vertices += lightVertices;
             Indices += lightIndices;

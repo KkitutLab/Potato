@@ -413,7 +413,7 @@ internal sealed partial class EditorDocument
         }
         StopAhead();
         Store?.Dispose();
-        current = null; clipboard = null; Facade = null;
+        current = null; clipboard = null; Facade = null; shown = null;
         extensions = null; undo.Clear(); redo.Clear();
     }
 }

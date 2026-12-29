@@ -480,6 +480,7 @@ internal static class VirtualTileRuntime
         p = visual.Pose;
     }
 
+    private static int floorTop;
     internal static void Sample(int id, double songTime, out FloorSample f, out TilePose p)
     {
         if (Borrower != null && history == null) { SampleEditor(id, out f, out p); return; }
@@ -498,7 +499,7 @@ internal static class VirtualTileRuntime
         bool glow = !p.DisableGlow && (style == TileFlashStyle.AlwaysOn || lit && style != TileFlashStyle.AlwaysBlack);
         p.Top &= glow;
         p.Bottom &= glow;
-        if (lit && style == TileFlashStyle.MoveToTopLayer) p.SortingLayerId = SortingLayer.NameToID("FloorTop");
+        if (lit && style == TileFlashStyle.MoveToTopLayer) p.SortingLayerId = floorTop != 0 ? floorTop : floorTop = SortingLayer.NameToID("FloorTop");
         if (f.TapsNeeded > 1 || f.HoldLength >= 0)
         {
             partial.TryGetValue(id, out var state);

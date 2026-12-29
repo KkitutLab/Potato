@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 
 namespace Potato;
 
@@ -15,7 +16,7 @@ internal struct FilterPlan
 
     internal struct Pass
     {
-        internal int Slot, Steps;
+        internal int Slot, Steps, Code;
         internal Kind Kind;
         // Part of a run that is already in the picture.
         internal bool Drawn;
@@ -36,6 +37,9 @@ internal struct FilterPlan
     internal bool Own, Final, Loop;
     // Where the picture is for the next pass.
     internal Place Held;
+    // The runs that have a program, by the codes of their filters, four bits each. Null when one program takes every run.
+    // Each longer run comes with the shorter one.
+    internal Dictionary<int, int> Runs;
 
     private readonly bool Ended => Held == Place.Final || Held == Place.First && Loop;
     private readonly Place Free => Held == Place.Own ? Place.Other : Place.Own;
@@ -57,11 +61,12 @@ internal struct FilterPlan
         }
         if (pass.Kind >= Kind.Head && count > 1)
         {
-            int steps = pass.Steps, end = i + 1, before = i, members = 1;
+            int steps = pass.Steps, run = pass.Code, end = i + 1, before = i, members = 1;
             for (int k = end; k < count; k++)
             {
                 if (passes[k].Kind == Kind.Neutral) continue;
-                if (passes[k].Kind != Kind.Local || steps + passes[k].Steps > Limit) break;
+                run = run << 4 | passes[k].Code;
+                if (passes[k].Kind != Kind.Local || steps + passes[k].Steps > Limit || Runs != null && !Runs.ContainsKey(run)) break;
                 steps += passes[k].Steps;
                 before = end;
                 end = k + 1;

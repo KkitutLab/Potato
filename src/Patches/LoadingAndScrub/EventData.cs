@@ -90,6 +90,15 @@ internal static class EventData
         return copy;
     }
 
+    // Drops the spare entries that a prime capacity leaves. A field added later makes the table grow as usual.
+    internal static void Trim<T>(Dictionary<string, T> table)
+    {
+        if (!Works || Table<T>.Free(table) != 0 || table.Count == 0 || Entries(table).Length == table.Count) return;
+        var entries = Array.CreateInstance(Table<T>.Entries(table).GetType().GetElementType(), table.Count);
+        Array.Copy(Table<T>.Entries(table), entries, table.Count);
+        Table<T>.Entries(table) = entries;
+    }
+
     private static readonly MethodBase copy = AccessTools.DeclaredMethod(typeof(LevelEvent), "Copy");
     private static readonly MethodBase create = AccessTools.DeclaredConstructor(typeof(LevelEvent), new[] { typeof(int), typeof(LevelEventType),
         typeof(LevelEventInfo), typeof(Dictionary<string, object>), typeof(Dictionary<string, bool>), typeof(bool), typeof(bool), typeof(bool) });

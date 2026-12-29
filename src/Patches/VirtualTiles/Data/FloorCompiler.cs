@@ -319,11 +319,7 @@ internal sealed partial class VirtualFloorStore
         foreach (var pair in cache.Buckets) buckets.Add(pair.Key, pair.Value);
         foreach (var pair in cache.Inputs) inputs.Add(pair.Key, pair.Value);
         hitboxCommands.UnionWith(cache.HitboxCommands);
-        foreach (var item in cache.Commands)
-        {
-            if (item.ConditionalMask != 0) flags[item.FloorId] |= Conditional;
-            if (item.Type is E.MoveTrack or E.RecolorTrack) AddRange(in item, sources[item.SourceId]);
-        }
+        foreach (var item in cache.Commands) if (item.ConditionalMask != 0) flags[item.FloorId] |= Conditional;
         IndexRanges();
         return true;
     }

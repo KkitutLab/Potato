@@ -44,6 +44,8 @@ internal sealed unsafe class EventRowReader
     }
 
     private readonly Dictionary<int, Plan> plans = new();
+    private readonly object[] floats = new object[4096], vectors = new object[4096];
+    private readonly (byte[] Text, object Value)[] strings = new (byte[], object)[1024];
     private byte* at, end;
     private int rowNumber;
     private bool outline;
@@ -81,10 +83,13 @@ internal sealed unsafe class EventRowReader
             data.Add(slot.Key, slot.Default);
             disabled.Add(slot.Key, true);
         }
+        var empty = new LevelEvent(-1, type, info, data, disabled, true, true, false);
+        EventData.Trim(EventData.Data(empty));
+        EventData.Trim(empty.disabled);
         return new Plan { Info = info, Name = Bytes(info.name), Slots = slots.ToArray(),
             Hitbox = type == LevelEventType.AddDecoration ? slots.Find(slot => slot.Key == "hitbox") : null,
             Tag = slots.Find(slot => slot.Key == "tag" && slot.Type == PropertyType.String), Image = slots.Find(slot => slot.Key == "decorationImage"),
-            Empty = new LevelEvent(-1, type, info, data, disabled, true, true, false) };
+            Empty = empty };
     }
 
     // The game's settings decide which fields a type has. Ask now for rows that are read later.
@@ -294,7 +299,7 @@ internal sealed unsafe class EventRowReader
                 return true;
             case PropertyType.Float:
                 if (!Number(out a, out _, out _)) return false;
-                if (!outline) value = a;
+                if (!outline) value = Box(a);
                 return true;
             case PropertyType.Int: case PropertyType.Rating:
                 if (!Number(out _, out n, out whole) || !whole) return false;
@@ -304,11 +309,11 @@ internal sealed unsafe class EventRowReader
                 if (*at != '[')
                 {
                     if (!Number(out a, out _, out _)) return false;
-                    if (!outline) value = new Vector2(a, a);
+                    if (!outline) value = Box(a, a);
                     return true;
                 }
                 if (!Pair(out a, out b)) return false;
-                if (!outline) value = new Vector2(a, b);
+                if (!outline) value = Box(a, b);
                 return true;
             case PropertyType.FloatPair:
                 if (!Pair(out a, out b)) return false;
@@ -354,14 +359,34 @@ internal sealed unsafe class EventRowReader
                         }
                     }
                 }
-                value = Encoding.UTF8.GetString(text);
-                var entry = (text.ToArray(), value);
+                uint hash = 2166136261;
+                foreach (byte c in text) hash = (hash ^ c) * 16777619;
+                ref var entry = ref strings[(hash ^ hash >> 16) & 1023];
+                if (entry.Text == null || !text.SequenceEqual(entry.Text)) entry = (text.ToArray(), Encoding.UTF8.GetString(text));
+                value = entry.Value;
                 if (seenCount == 0) slot.Seen.Add(entry);
                 else if (seenCount == 1) { slot.Seen.Add(slot.Seen[0]); slot.Seen[0] = entry; }
                 else { slot.Seen[1] = slot.Seen[0]; slot.Seen[0] = entry; }
                 return true;
             default: return false;
         }
+    }
+
+    // Rows repeat the same few values, and nobody can change a boxed one. Compared by bits, for NaN and -0.
+    private object Box(float a)
+    {
+        uint bits = *(uint*)&a;
+        ref var known = ref floats[bits * 2654435769 >> 20];
+        if (known is float f && *(uint*)&f == bits) return known;
+        return known = a;
+    }
+
+    private object Box(float a, float b)
+    {
+        uint x = *(uint*)&a, y = *(uint*)&b;
+        ref var known = ref vectors[(x * 31 + y) * 2654435769 >> 20];
+        if (known is Vector2 v && *(uint*)&v.x == x && *(uint*)&v.y == y) return known;
+        return known = new Vector2(a, b);
     }
 
     private static bool Enabled(ReadOnlySpan<byte> text) => text.Length == 7 && text.SequenceEqual(enabledBytes);

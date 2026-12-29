@@ -32,6 +32,7 @@ internal sealed partial class VirtualFixture
             scrFloor.randomOffsets = Enumerable.Range(0, 4096).Select(_ => new Vector4(F(), F(), F(), F())).ToList();
             Ranges45();
             Runs45();
+            Reshape45();
             Submeshes45();
             Cache45();
             Upload45(1);
@@ -41,6 +42,7 @@ internal sealed partial class VirtualFixture
             Exceptions45();
             Seam45();
             Sparse45();
+            Late45();
             Strips45();
             Hits45();
             Styles45();
@@ -109,6 +111,7 @@ internal sealed partial class VirtualFixture
         {
             if (advance) Frame++;
             Tree.Begin(view, song, 0);
+            AccessTools.Method(typeof(VirtualFloorRenderer), "Side").Invoke(Renderer, new object[] { view });
             Data.BeginPass();
             Set("pageFrame", Frame);
             Set("packedCount", 0);
@@ -228,6 +231,122 @@ internal sealed partial class VirtualFixture
         c.Icon = page.Runs[0].Main;
         Check(!run.Join(c) && !run.Covers(c) && run.Covers(b), "second icon must split");
         Console.WriteLine("4.5 page submeshes: A/B/A order, boundary lights and icon runs PASS");
+    }
+
+    private static IntPtr shapes45;
+    private static long[] mesh45;
+
+    private static ushort[] triangles45;
+
+    private static bool Uploaded45(int ___v, int first = 0)
+    {
+        Marshal.Copy(shapes45 + first * 40, mesh45, first * 5, (___v - first) * 5);
+        return false;
+    }
+
+    private static bool Reindexed45(int[] ___indices, int ___ix, int first)
+    {
+        MemoryMarshal.Cast<int, ushort>(___indices).Slice(first, ___ix - first).CopyTo(triangles45.AsSpan(first));
+        return false;
+    }
+
+    private static bool Built45(int[] ___indices, ref int ___v, ref int ___ix)
+    {
+        Reindexed45(___indices, ___ix, 0);
+        Marshal.Copy(shapes45, mesh45, 0, ___v * 5);
+        ___v = ___ix = 0;
+        return false;
+    }
+
+    // Styles that fit into the place of the old body replace it there. The result must match a new mesh.
+    private static void Reshape45()
+    {
+        var type = typeof(VirtualDrawBuffers);
+        var buffers = FormatterServices.GetUninitializedObject(type);
+        shapes45 = Marshal.AllocHGlobal(ushort.MaxValue * 40);
+        AccessTools.Field(type, "indices").SetValue(buffers, new int[ushort.MaxValue * 6]);
+        var set = new System.Reflection.Emit.DynamicMethod("shapes", null, new[] { typeof(object), typeof(IntPtr) }, type, true);
+        var il = set.GetILGenerator();
+        il.Emit(System.Reflection.Emit.OpCodes.Ldarg_0);
+        il.Emit(System.Reflection.Emit.OpCodes.Ldarg_1);
+        il.Emit(System.Reflection.Emit.OpCodes.Stfld, AccessTools.Field(type, "shapePtr"));
+        il.Emit(System.Reflection.Emit.OpCodes.Ret);
+        set.Invoke(null, new[] { buffers, shapes45 });
+        var harmony = new Harmony("reshape45");
+        harmony.Patch(AccessTools.Method(type, "UploadVertices"), prefix: new HarmonyMethod(typeof(VirtualFixture), nameof(Uploaded45)));
+        harmony.Patch(AccessTools.Method(type, "UploadIndices"), prefix: new HarmonyMethod(typeof(VirtualFixture), nameof(Reindexed45)));
+        harmony.Patch(AccessTools.Method(type, "UploadShapes"), prefix: new HarmonyMethod(typeof(VirtualFixture), nameof(Built45)));
+        try
+        {
+            var random = new System.Random(46);
+            var turns = new float[300];
+            for (int i = 0; i < turns.Length; i++) turns[i] = random.Next(8) * 45;
+            using var s = Tiny(turns);
+            var styles = new[] { TrackStyle.Neon, TrackStyle.Minimal, TrackStyle.Standard, TrackStyle.Neon, TrackStyle.Minimal, TrackStyle.Gems };
+            for (int i = 0; i < 60; i++)
+            {
+                int lo = random.Next(290), hi = Math.Min(299, lo + random.Next(i % 7 == 0 ? 300 : 12));
+                s.Add(Recolor45(i, lo, hi, "ffffff", styles[random.Next(styles.Length)], 0), i);
+            }
+            Build(s);
+            s.Seek(0, 0, new VirtualFixture());
+            var pages = new Pages45(s);
+            var light = FloorTemplateCache.Quad(new Rect(-1, -1, 2, 2), new Rect(0, 0, 1, 1));
+            var kept = new[] { new long[ushort.MaxValue * 5], new long[ushort.MaxValue * 5] };
+            var fresh = new long[ushort.MaxValue * 5];
+            var keptIndices = new[] { new ushort[ushort.MaxValue * 12], new ushort[ushort.MaxValue * 12] };
+            var freshIndices = new ushort[ushort.MaxValue * 12];
+            int full = 0, partial = 0, smaller = 0;
+            for (int i = 1; i <= 2400; i++)
+            {
+                Step45(s, i / 60d);
+                var drawn = pages.Draw(i / 60d, Pages45.View(0, 10000));
+                for (int k = 0; k < drawn.Count; k++)
+                {
+                    var page = drawn[k];
+                    bool dirty = page.MeshDirty, some = page.TakeReshaped(out int low, out int high);
+                    if (!dirty && !some) continue;
+                    mesh45 = kept[k];
+                    triangles45 = keptIndices[k];
+                    if (dirty) { full++; Rebuild(page); }
+                    else
+                    {
+                        partial++;
+                        AccessTools.Method(type, "Reshape").Invoke(buffers, new object[] { page, light, null, low, high });
+                    }
+                    page.MeshDirty = false;
+                    mesh45 = fresh;
+                    triangles45 = freshIndices;
+                    Rebuild(page);
+                    Check(keptIndices[k].AsSpan(0, page.Indices).SequenceEqual(freshIndices.AsSpan(0, page.Indices)), $"reindexed page {k} at step {i}");
+                    for (int slot = 0; slot < page.Bodies; slot++)
+                    {
+                        ref var body = ref page.Slots[slot];
+                        // Start is that of the light before the body.
+                        int from = body.Start + (slot + 2 < page.Count ? light.Indices.Length : 0);
+                        int corner = freshIndices[from] - body.Body.Indices[0], n = body.Body.Indices.Length;
+                        if (n < body.IndexRoom) smaller++;
+                        for (int at = 0; at < body.IndexRoom; at++)
+                        {
+                            int index = freshIndices[from + at];
+                            Check(at < n ? index == corner + body.Body.Indices[at] : index == corner, $"index {at} of body {slot} at step {i}");
+                            if (at < n) Check(fresh[index * 5] == MemoryMarshal.Cast<Vector3, long>(body.Body.Vertices.AsSpan(body.Body.Indices[at], 1))[0] &&
+                                BitConverter.Int32BitsToSingle((int)(fresh[index * 5 + 3] >> 32)) == page.Index * FloorInstances.PageRecords + slot, $"vertex {index} of body {slot}");
+                        }
+                    }
+                    Check(kept[k].AsSpan(0, page.Vertices * 5).SequenceEqual(fresh.AsSpan(0, page.Vertices * 5)), $"reshaped page {k} at step {i}");
+                }
+            }
+            Check(partial > 10 && full > 1 && smaller > 100, $"{partial} partial and {full} full meshes, {smaller} smaller bodies");
+            Console.WriteLine($"page meshes: {partial} partial updates match new meshes PASS");
+
+            void Rebuild(FloorPage page) => AccessTools.Method(type, "Build").Invoke(buffers, new object[] { page, light, null });
+        }
+        finally
+        {
+            harmony.UnpatchAll("reshape45");
+            Marshal.FreeHGlobal(shapes45);
+        }
     }
 
     [DllImport("__Internal")]
@@ -702,6 +821,83 @@ internal sealed partial class VirtualFixture
         }
         Check(late > 100, "seam coverage " + late);
         Console.WriteLine("4.5 page seam: shared lights advance once per camera PASS");
+    }
+
+    // Events on the whole track. Tiles off screen may follow later, but no camera sees an old one.
+    private static void Late45()
+    {
+        const int n = 1100;
+        var random = new System.Random(77);
+        using var s = Tiny(Enumerable.Range(0, n - 1).Select(i => i % 9 == 4 ? 45f : 0f).ToArray());
+        var styles = new[] { TrackStyle.Standard, TrackStyle.Neon, TrackStyle.Gems, TrackStyle.NeonLight, TrackStyle.Basic, TrackStyle.Minimal };
+        for (int i = 0; i < 120; i++)
+        {
+            int at = i * 4, first = random.Next(3) == 0 ? random.Next(n) : 0, last = Math.Min(n - 1, first + random.Next(200, n));
+            float scale = random.Next(5) == 0 ? 600 : random.Next(0, 3) * 100;
+            if (i % 5 == 3) s.Add(Move45(at, first, last, new Vector2(random.Next(-3, 4), random.Next(-3, 4)), random.Next(0, 3) * .5f), 10 + i);
+            else if (i % 2 == 0) s.Add(Recolor45(at, first, last, i % 3 == 0 ? "ff0000" : "00ff7f80", styles[random.Next(styles.Length)], random.Next(0, 2) * .5f), 10 + i);
+            else s.Add(Event(at, E.MoveTrack, new() { ["startTile"] = Tuple.Create(first, TileRelativeTo.Start),
+                ["endTile"] = Tuple.Create(last, TileRelativeTo.Start), ["rotationOffset"] = 90f * random.Next(4),
+                ["scale"] = new Vector2(scale, scale), ["opacity"] = 25f * random.Next(1, 5),
+                ["duration"] = random.Next(4) == 0 ? .5f : 0f, ["ease"] = Ease.Linear }), 10 + i);
+        }
+        Build(s);
+        s.Seek(0, 0, new VirtualFixture());
+        var sparse = new Pages45(s);
+        var full = new Pages45(s);
+        full.Set("gc", Pages45.Get<RDConstants>(sparse.Renderer, "gc"));
+        long waiting = 0, old = 0, bodies = 0, lamps = 0, most = 0, dropped = 0;
+        double time = 0;
+        float half = 6;
+        for (int frame = 0; frame < 4000; frame++)
+        {
+            time += random.Next(30) == 0 ? .2 : random.NextDouble() / 30;
+            int current = Math.Min(n - 1, (int)(time * 2));
+            Step45(s, time, current);
+            if (random.Next(50) == 0) half = random.Next(4) == 0 ? 60 : random.Next(3, 20);
+            double x = time * 2 + (random.Next(60) == 0 ? random.Next(-200, 200) : 0);
+            for (int pass = 0, passes = random.Next(6) == 0 ? 2 : 1; pass < passes; pass++)
+            {
+                var view = Pages45.View((float)x + pass * random.Next(-30, 30), half);
+                FloorGpuStats.Begin();
+                var a = sparse.Draw(time, view, pass == 0);
+                most = Math.Max(most, FloorGpuStats.Sampled);
+                full.Invalidate();
+                FloorGpuStats.Begin();
+                var b = full.Draw(time, view, pass == 0);
+                dropped += FloorGpuStats.Sampled;
+                Check(a.Select(p => (p.First, p.End)).SequenceEqual(b.Select(p => (p.First, p.End))), "late page set at " + time);
+                for (int k = 0; k < a.Count; k++)
+                    for (int id = a[k].First; id < a[k].LightEnd; id++)
+                    {
+                        int i = id - a[k].First;
+                        ref var p = ref a[k].Slots[i];
+                        ref var q = ref b[k].Slots[i];
+                        bool Seen(in Vector3 center, in Vector3 extent) => sparse.Tree.Frustum.Project(new Bounds(center, 2 * extent), out _);
+                        bool body = id < a[k].End && q.Shown && Seen(q.BodyCenter, q.BodyExtent), light = q.LightOn && Seen(q.LightCenter, q.LightExtent);
+                        if ((a[k].Late[i >> 5] & 1u << i) != 0)
+                        {
+                            waiting++;
+                            if (id < a[k].End && !sparse.Body(a[k], id).Equals(full.Body(b[k], id))) old++;
+                            Check(!body && !light && !(p.Shown && Seen(p.BodyCenter, p.BodyExtent)) && !(p.LightOn && Seen(p.LightCenter, p.LightExtent)),
+                                $"old tile {id} on screen at {time}");
+                        }
+                        if (body)
+                        {
+                            Check(sparse.Body(a[k], id).Equals(full.Body(b[k], id)) && ReferenceEquals(p.Main, q.Main) && ReferenceEquals(p.Tile, q.Tile) &&
+                                p.Body.Vertices.SequenceEqual(q.Body.Vertices) && a[k].Runs[p.Run].Covers(p), $"late record {id} at {time}");
+                            bodies++;
+                        }
+                        if (!light) continue;
+                        Check(sparse.Lamp(a[k], id).Equals(full.Lamp(b[k], id)), $"late light {id} at {time}");
+                        lamps++;
+                    }
+            }
+        }
+        for (int frame = 0; frame < 40; frame++) sparse.Draw(time, Pages45.View(0, 3));
+        Check(sparse.Data.Pages.All(p => !p.Ready || p.Late.All(bits => bits == 0)) && waiting > 100000 && old > 50000 && bodies > 10000 && lamps > 10000,
+            $"late tiles: {waiting} waiting, {old} old, {bodies} bodies, {lamps} lights");
+        Console.WriteLine($"Late tiles: {waiting} waited off screen, {old} with an old record, {bodies} bodies and {lamps} lights on screen equal PASS");
     }
 
     // Three renderers see the same frames: sparse, everything dirty, and a per-floor LightState reference.

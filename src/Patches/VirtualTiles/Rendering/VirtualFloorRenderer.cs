@@ -213,7 +213,14 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
             int capacity = store.Count <= VirtualRenderLimits.Samples || store.AnimatedTrack ? count : VirtualRenderLimits.Bodies;
             bool pages = packLights && !staticTrack && (store.Count <= VirtualRenderLimits.Samples || store.AnimatedTrack) &&
                 CanInstance();
-            if (pages) instances ??= new FloorInstances(FloorInstances.Buffers);
+            if (pages)
+            {
+                instances ??= new FloorInstances(FloorInstances.Buffers);
+                // Create the objects of the first pages now instead of in a frame of play.
+                int leaves = (store.Count + BoundsHierarchy.LeafSize - 1) / BoundsHierarchy.LeafSize;
+                for (int i = 0; i < Math.Min(leaves, instances.Pages.Length); i++)
+                    buffers.Warm(instances.Pages[i]);
+            }
             if (packLights && !staticTrack && CanInstance()) buffers.PrepareStrips();
             buffers.Warm(capacity, 1 + (top.Mesh == null ? 0 : 1) + (bottom.Mesh == null ? 0 : 1),
                 packLights && !pages && (staticTrack || mixed && anyEligible));
@@ -1007,8 +1014,9 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
         if (!p.Outline) outline = null;
         s.Icon = icon ? icon.texture : gc.tex_clear;
         s.Outline = outline ? outline.texture : gc.tex_clear;
-        Sprite sized = outline ? outline : icon;
-        if (sized) s.IconScale *= (float)sized.texture.width / sized.pixelsPerUnit;
+        // Every read of a sprite's texture is a native call.
+        if (outline) s.IconScale *= (float)s.Outline.width / outline.pixelsPerUnit;
+        else if (icon) s.IconScale *= (float)s.Icon.width / icon.pixelsPerUnit;
         if (editor == null) s.IconColor.a *= p.Opacity;
     }
 
