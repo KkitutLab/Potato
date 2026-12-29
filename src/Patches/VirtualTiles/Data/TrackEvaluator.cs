@@ -461,7 +461,7 @@ internal sealed partial class VirtualFloorStore
     // The work that one range can do, one bit for each property. A NaN target leaves its axis alone.
     private const int MovesX = 1, MovesY = 2, ScalesX = 4, ScalesY = 8, Rotates = 16, Fades = 32, Glows = 64, PaintShift = 7,
         PaintFields = 1023 << PaintShift, PaintMode = 4 << PaintShift, PaintDuration = 8 << PaintShift, Recolors = 1 << 17,
-        PaintWork = Glows | PaintFields | Recolors, Budget = 16, Trail = 256;
+        Budget = 16, Trail = 256;
     // The first activation that wrote each property, oldest first.
     private readonly (int Serial, int Bit)[] firsts = new (int, int)[18];
     private int firstCount, written;
@@ -542,7 +542,7 @@ internal sealed partial class VirtualFloorStore
                 if ((writes & Recolors) != 0)
                 {
                     if ((writes & PaintMode) != 0 && range.Paint.Mode == TrackColorType.Rainbow) { backward = false; return false; }
-                    if ((pending & PaintWork) != 0) paint = at;
+                    if ((pending & (PaintFields | Recolors)) != 0) paint = at;
                     if ((writes & pending & Glows) != 0 && glow.See(range.Paint.Glow, at)) pending &= ~Glows;
                     // The newest recolour blends from the paint before it, so that paint must be exact.
                     pending &= ~(Recolors | (++recolors > 1 ? writes & PaintFields : 0));
@@ -579,10 +579,25 @@ internal sealed partial class VirtualFloorStore
             if (i <= alpha.Start) mask |= 8;
             ref var cursor = ref trail[i - 1];
             bool recolor = cursor.Range.Descriptor.Type == E.RecolorTrack;
-            if (recolor ? i > paint : (cursor.Range.Descriptor.Mask & mask) == 0) continue;
+            if (recolor && i > paint)
+            {
+                // Only its glow can still show.
+                if (i <= glow.Start) Shine(ref s, cursor, ++order);
+                continue;
+            }
+            if (!recolor && (cursor.Range.Descriptor.Mask & mask) == 0) continue;
             ApplyRange(ref s, cursor, id, -1, origin, ++order, recolor ? -1 : mask);
         }
         return true;
+    }
+
+    // What a recolour does to the glow in ApplyRange.
+    private static void Shine(ref State s, in Cursor cursor, int order)
+    {
+        var r = cursor.Range;
+        ref readonly var activation = ref cursor.Current;
+        s.Glow.Duration = 0;
+        if ((r.Descriptor.Mask & 512) != 0) s.Glow.Write(r.Paint.Glow, activation.Clock, activation.Complete ? 0 : r.Duration, r.Ease, order);
     }
 
     // Vertical scale writes even a near target when the horizontal scale moves. The horizontal state must
