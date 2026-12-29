@@ -387,7 +387,59 @@ internal sealed partial class EditorDocument
         return e.info.isActive;
     }
 
-    private LevelEvent[] Copies(List<Item> rows)
+    private struct Shown
+    {
+        internal long Key;
+        internal byte[] Raw;
+        internal LevelEvent Event;
+        internal int Values, Switches;
+    }
+
+    // The rows behind Facade.levelEvents, so that an edit copies only the events it changes.
+    private Shown[] shown;
+
+    // The published events of rows that an edit left alone. A table counts its writes, so an event that someone else
+    // changed is copied again.
+    private LevelEvent[] Known(List<Item> rows)
+    {
+        if (shown == null) return null;
+        var known = new LevelEvent[rows.Count];
+        Dictionary<long, int> places = null;
+        for (int i = 0, j = 0; i < known.Length; i++)
+        {
+            var row = rows[i];
+            if (j == shown.Length || shown[j].Key != row.Key)
+            {
+                if (places == null)
+                {
+                    places = new(shown.Length);
+                    for (int k = 0; k < shown.Length; k++) places[shown[k].Key] = k;
+                }
+                if (!places.TryGetValue(row.Key, out int at)) continue;
+                j = at;
+            }
+            ref var old = ref shown[j++];
+            var e = old.Event;
+            var source = row.Outline;
+            // The document's own row keeps the floor of its text, which saving relies on.
+            if (ReferenceEquals(e, source) && e.floor != row.Floor) continue;
+            if (old.Raw == row.Raw && e.eventType == source.eventType && e.active == source.active && e.visible == source.visible &&
+                e.locked == source.locked && EventData.Version(EventData.Data(e)) == old.Values &&
+                EventData.Version(e.disabled) == old.Switches) known[i] = e;
+        }
+        return known;
+    }
+
+    private void Show(List<Item> rows, LevelEvent[] events)
+    {
+        if (!EventData.Works) return;
+        shown = new Shown[events.Length];
+        for (int i = 0; i < events.Length; i++)
+            shown[i] = new Shown { Key = rows[i].Key, Raw = rows[i].Raw, Event = events[i],
+                Values = EventData.Version(EventData.Data(events[i])), Switches = EventData.Version(events[i].disabled) };
+    }
+
+    private LevelEvent[] Copies(List<Item> rows, LevelEvent[] known = null)
     {
         var copies = new LevelEvent[rows.Count];
         var copier = EventData.Copier();
@@ -395,6 +447,12 @@ internal sealed partial class EditorDocument
         {
             for (int i = first; i < end; i++)
             {
+                if (known?[i] is { } same)
+                {
+                    same.floor = rows[i].Floor;
+                    copies[i] = same;
+                    continue;
+                }
                 if (rows[i].Later?.Publish() is { } decoded)
                 {
                     decoded.floor = rows[i].Floor;
@@ -443,7 +501,9 @@ internal sealed partial class EditorDocument
                 }
             }
             events.Capacity = rows.Count;
-            events.AddRange(Copies(rows));
+            var copies = Copies(rows, Known(rows));
+            Show(rows, copies);
+            events.AddRange(copies);
             Facade.levelEvents = events;
         }
         if (decorations)

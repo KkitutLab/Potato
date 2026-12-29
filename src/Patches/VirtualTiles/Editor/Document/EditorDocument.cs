@@ -392,7 +392,7 @@ internal sealed partial class EditorDocument
             catch (Exception) when (running.IsCanceled || running.IsFaulted) { }
         }
         Store?.Dispose();
-        current = null; clipboard = null; Facade = null;
+        current = null; clipboard = null; Facade = null; shown = null;
         extensions = null; undo.Clear(); redo.Clear();
     }
 }

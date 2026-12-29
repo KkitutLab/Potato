@@ -22,6 +22,59 @@ internal sealed partial class VirtualFixture
         LargeHistory(dir);
         PumpedProjection(dir);
         LoaderAndSaveOptimizations(dir);
+        KeptEvents(dir);
+    }
+
+    // An edit keeps the game's events of all other rows, but not one that somebody else changed.
+    static void KeptEvents(string dir)
+    {
+        string path = Path.Combine(dir, "kept.adofai"), saved = path + ".saved";
+        string Event(int floor, string type, string extra) => $"{{\"floor\":{floor},\"eventType\":\"{type}\",\"duration\":1,{extra}}}";
+        File.WriteAllText(path, ChartText("\"version\":19,\"bpm\":120", new[] {
+            Event(1, "MoveDecorations", "\"tag\":\"a\",\"decorationImage\":\"b.png\""), Event(2, "MoveDecorations", "\"tag\":\"a\""),
+            Event(3, "Flash", "\"startOpacity\":50"), Event(4, "MoveCamera", "\"zoom\":70") }.Concat(
+            // Enough rows for the decoder on other threads.
+            Enumerable.Repeat(Event(4, "MoveDecorations", "\"tag\":\"a\",\"decorationImage\":\"c.png\""), 4096)), new[] { Row("a", 1) }));
+        using var d = Open(path);
+        Project(d);
+        static string[] Text(LevelData data) => data.levelEvents.Select(e => $"{e.floor} {e.active} {e}").ToArray();
+        void Edit(Action<IEditorEdit> change, string what)
+        {
+            var edit = d.Begin(d.Revision, LogicalSelection.Range(1, 1), true);
+            change(edit);
+            Commit(d, edit);
+            File.Delete(saved);
+            d.WriteTemp(saved, d.Revision, default);
+            using var reopened = Open(saved);
+            Project(reopened, true);
+            string[] a = Text(d.Facade), b = Text(reopened.Facade);
+            int at = Enumerable.Range(0, Math.Min(a.Length, b.Length)).FirstOrDefault(i => a[i] != b[i]);
+            Check(a.SequenceEqual(b), $"{what}: event {at} of {a.Length}/{b.Length} differs from the saved chart:\n{a[at]}\n{b[at]}");
+        }
+        void Longer(IEditorEdit edit, int floor, E type)
+        {
+            long key = d.RowAt(floor, type, false, 0).Key;
+            var row = d.EditCopy(key);
+            row["duration"] = 5f;
+            edit.Put(key, 0, row, false);
+        }
+        var old = d.Facade.levelEvents.ToArray();
+        Edit(e => Longer(e, 3, E.Flash), "edit");
+        var now = d.Facade.levelEvents;
+        Check(now.Count == 4100 && now[0] == old[0] && now[1] == old[1] && now[2] != old[2] && now[3] == old[3], "events kept by an edit");
+        now[3]["zoom"] = 5f;
+        Edit(e => Longer(e, 1, E.MoveDecorations), "edit after a foreign write");
+        Check(d.Facade.levelEvents[3] != old[3] && d.Facade.levelEvents[1] == old[1], "foreign write");
+        var flash = d.Facade.levelEvents[2];
+        Edit(e => e.Splice(2, 0, new[] { 90f, 0f }), "new tiles");
+        Check(d.Facade.levelEvents[2] == flash && flash.floor == 5 && old[1].floor == 2, "moved events");
+        Edit(e => e.Splice(1, 1, Array.Empty<float>()), "deleted tile");
+        Commit(d, d.History(false));
+        Commit(d, d.History(false));
+        Check(d.Facade.levelEvents.Take(5).Select(e => e.floor).SequenceEqual(new[] { 1, 2, 3, 4, 4 }), "events after undo");
+        Project(d, true);
+        Check(d.Store.Commands.ToArray().Where(c => c.SourceId >= 0).All(c => d.Store.Materialize(c.SourceId).floor == c.FloorId), "floors of played events");
+        Console.WriteLine("Events kept by edits PASS");
     }
 
     // The images of a chart that opens must not wait until its tiles are computed.
