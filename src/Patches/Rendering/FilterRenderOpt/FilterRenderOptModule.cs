@@ -71,7 +71,7 @@ internal sealed class FilterRenderOptModule : IPotatoModule
             typeof(CameraFilterPack_TV_WideScreenVertical), typeof(CameraFilterPack_TV_WideScreenHV),
             typeof(CameraFilterPack_TV_WideScreenCircle), typeof(CameraFilterPack_TV_PlanetMars),
             typeof(CameraFilterPack_Atmosphere_Rain_Pro), typeof(CameraFilterPack_Blur_Bloom),
-            typeof(PolarScreen), typeof(CameraMotionBlur), typeof(VideoBloom)
+            typeof(CameraFilterPack_Color_Noise), typeof(PolarScreen), typeof(CameraMotionBlur), typeof(VideoBloom)
         }));
         FilterChain.Apply(harmony);
         FilterPrewarm.Apply(harmony);

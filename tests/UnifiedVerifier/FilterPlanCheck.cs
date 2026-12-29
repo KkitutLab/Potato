@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
+using HarmonyLib;
 using Potato;
 using Kind = Potato.FilterPlan.Kind;
 using Act = Potato.FilterPlan.Act;
@@ -54,6 +55,11 @@ internal sealed partial class VirtualFixture
             Interlocked.Add(ref stock, localStock);
             Interlocked.Add(ref drawn, localDrawn);
         });
+        // The numbers in the list of filters are places in the list of shaders.
+        var shaders = (string[])AccessTools.Field(typeof(FilterFusion), "shaderNames").GetValue(null);
+        foreach (var (type, i) in (Dictionary<Type, int>)AccessTools.Field(typeof(FilterFusion), "supported").GetValue(null))
+            Check(shaders[i] == null || type.Name == (shaders[i][0] == '/' ? "CameraFilterPack_" + shaders[i][1..] : "CameraFilterPackLegacy_" + shaders[i]),
+                $"{type.Name} has the shader {shaders[i]}");
         // A run never takes more steps than the shader has.
         var many = new FilterPlan.Pass[20];
         for (int i = 0; i < many.Length; i++) many[i] = new FilterPlan.Pass { Kind = Kind.Local, Steps = 1 };

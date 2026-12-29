@@ -1,8 +1,8 @@
 // Direct3D 11. Runs of adjacent camera filters in one pass each, bit for bit. A single program that chooses its steps while it
 // runs takes longer than the separate passes, so every run has its own. BuildDirect3D11.py writes the passes. Their names are
 // the letters of the filters and the way to round.
-// First filters: H Sharpen, B VideoBloom, F Fisheye, A Chromatic_Aberration, X CompressionFX.
-// Others: S Sepia, G GrayScale, C Contrast, N Film_Grain, P Posterize.
+// First filters: H Sharpen, B VideoBloom, F Fisheye, A Chromatic_Aberration, X CompressionFX, O Blur_Focus.
+// Others: S Sepia, G GrayScale, C Contrast, N Film_Grain, P Posterize, K Color_Noise, W the round or straight TV_WideScreen.
 // Target 4.0 like the game's programs, and expressions in their order, so that a driver joins multiplications the same way.
 Shader "Hidden/Potato/FilterJoin" {
     Properties {
@@ -75,6 +75,14 @@ float4 A(float2 uv) {
     return float4(TEX(uv + d.xy).x, c.y, TEX(uv + d.yx).z, c.w);
 }
 
+float4 O(float2 uv) {
+    float2 d = uv - (_Head[0].xy * 0.5 + 0.5);
+    d = dot(d, d) * d;
+    float3 sum = 0.0;
+    [loop] for (float i = 0.0; i < _Head[0].w; i += 0.2) sum += _MainTex.SampleLevel(sampler_MainTex, d * (i / _Head[0].z) + uv, 0.0).xyz;
+    return float4(sum / (_Head[0].w * 5.0), 1.0);
+}
+
 float Hash(float2 p) { return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453123); }
 float4 X(float2 uv) {
     float t = floor(_Head[0].x * 12.0);
@@ -97,7 +105,38 @@ float4 N(float4 a, float4 s, float2 uv) {
     g = -floor(g * 100.0) * 0.00999999978 + g;
     return (g + -0.00499999989) * s.y + a;
 }
+float4 K(float4 a, float4 s, float2 uv) { return s.y * (-a + frac(sin(dot(uv, float2(12.9898, 78.233))) * 43758.5453)) + a; }
+// The black border around a circle, above and below, or left and right.
+float4 W(float4 a, float4 s, float2 uv) {
+    float2 d = 0.5 - uv;
+    d = s.w == 0.0 ? d : s.w == 1.0 ? d.yy : d.xx;
+    float x = saturate(1.0 / -s.z * (sqrt(dot(d, d)) + -s.y));
+    x = -(x * -2.0 + 3.0) * (x * x) + 1.0;
+    return float4(x * -a.xyz + a.xyz, 1.0);
+}
+
+// Blur_Movie with a radius of 0. All of its 100 samples are the same one. The sums need every step to round like the game's,
+// and a count that the compiler knows would let the driver shorten them.
+float4 Movie(float2 uv) {
+    float4 c = _MainTex.SampleLevel(sampler_MainTex, uv, 0.0), k = c * c, a = 0.0, b = 0.0;
+    k = c * k;
+    k = k * (_Head[0].x / _Head[1].y * 64.0) + 1.0;
+    [loop] for (float i = 0.0; i < 100.0 * _Exact.x; i++) {
+        a = c * k + a;
+        b = b + k;
+    }
+    return a / b;
+}
         ENDHLSL
+        Pass {
+            Name "Movie"
+            HLSLPROGRAM
+            #pragma vertex vert_img
+            #pragma fragment frag
+            #pragma target 4.0
+            float4 frag(v2f_img i) : SV_Target { return Movie(i.uv); }
+            ENDHLSL
+        }
 PASSES
     }
 }

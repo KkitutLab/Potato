@@ -39,10 +39,11 @@ public static partial class PlayerCheck
             foreach (var field in t.GetFields(all)) if (field.FieldType == typeof(scrVfxPlus)) field.SetValue(blank, vfx);
         var standard = vfx.filterToComp.Where(p => p.Value && FilterGpuPassModule.Render(p.Value.GetType()) != null).ToArray();
         var bloom = host.GetComponent<VideoBloom>();
-        // The game adds these behind its own. Nothing hooks the last of these.
+        // The game adds these behind its own. Nothing hooks the fourth of these.
         var random = new System.Random(11);
         var added = new MonoBehaviour[] { host.AddComponent<CameraFilterPack_Distortion_FishEye>(), host.AddComponent<CameraFilterPack_Blur_Radial>(),
-            host.AddComponent<CameraFilterPack_Color_GrayScale>(), host.AddComponent<CameraFilterPack_Color_BrightContrastSaturation>() };
+            host.AddComponent<CameraFilterPack_Color_GrayScale>(), host.AddComponent<CameraFilterPack_Color_BrightContrastSaturation>(),
+            host.AddComponent<CameraFilterPack_Color_Noise>() };
         // Filters of the advanced event, with a value that rests and one that does not.
         var advanced = new Dictionary<MonoBehaviour, Action<bool>>();
         void Rests<T>(Action<T, bool> set) where T : MonoBehaviour { var effect = host.AddComponent<T>(); advanced.Add(effect, rest => set(effect, rest)); }
@@ -59,7 +60,7 @@ public static partial class PlayerCheck
         Rests<CameraFilterPack_Atmosphere_Rain_Pro>((e, rest) => e.Fade = rest ? 0 : 1);
         Rests<CameraFilterPack_Blur_Bloom>((e, rest) => e.Glow = rest ? 0 : .5f);
         Rests<CameraFilterPack_Blur_Radial_Fast>((e, rest) => e.Intensity = rest ? 0 : .1f);
-        Rests<CameraFilterPack_Blur_Movie>((e, rest) => (e.Radius, e.FastFilter) = rest ? (0, 1) : (90, random.Next(4)));
+        Rests<CameraFilterPack_Blur_Movie>((e, rest) => (e.Radius, e.FastFilter) = rest ? (0, 1) : (random.Next(2) * 90, random.Next(4)));
         advanced.Add(added[1], rest => ((CameraFilterPack_Blur_Radial)added[1]).Intensity = rest ? 0 : .1f);
         advanced.Add(added[2], rest => ((CameraFilterPack_Color_GrayScale)added[2])._Fade = rest ? 0 : .6f);
         added = added.Union(advanced.Keys).ToArray();

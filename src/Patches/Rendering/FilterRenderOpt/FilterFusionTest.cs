@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using UnityEngine;
 using UnityEngine.Rendering;
 using Object = UnityEngine.Object;
@@ -39,16 +40,22 @@ internal static class FilterFusionTest
         [3] = new[] { new Vector4(37.77f, 1.43f), new Vector4(3.2f, .6f) }, [4] = new[] { new Vector4(37.77f, 4.7f), new Vector4(3.2f, -31.3f) },
         [7] = new[] { new Vector4(37.77f, 64), new Vector4(3.2f, 13.7f) }, [6] = new[] { new Vector4(5, .004f), new Vector4(9, -.02f) },
         [12] = new[] { new Vector4(5, 4, 1), new Vector4(9, .73f, 1) }, [13] = new[] { new Vector4(.71f, 1.3f), new Vector4(.37f, .2f, 1) },
-        [14] = new[] { new Vector4(5, .7f), new Vector4(9, .3f) }, [15] = new[] { new Vector4(3.3f, 1), new Vector4(77.7f, .3f) }
+        [14] = new[] { new Vector4(5, .7f), new Vector4(9, .3f) }, [15] = new[] { new Vector4(3.3f, 1), new Vector4(77.7f, .3f) },
+        [8] = new[] { new Vector4(37.77f, .235f), new Vector4(3.2f, .05f) }, [9] = new[] { new Vector4(.01f, .55f), new Vector4(.2f, .4f) },
+        [10] = new[] { new Vector4(0, 0, 2, 4.9f), new Vector4(.3f, -.2f, 3, 1.5f) }
     };
+    // The shaders of the second value, where the advanced filter event has one for the same kind.
+    private static readonly Dictionary<int, int> twins = new() { [2] = 19, [3] = 20, [6] = 21, [12] = 22 };
 
     // The exact passes by their runs. The given runs end with the way to round. The first run tells which one this GPU has.
-    internal static Dictionary<int, int> Joins(Material join, Dictionary<int, int> runs, Shader[] originals)
+    internal static Dictionary<int, int> Joins(Material join, Dictionary<int, int> runs, Shader[] originals, int movie, out bool still)
     {
         var exact = new Dictionary<int, int>();
+        bool gathers = false;
         Prepare(originals, (materials, source, rt, read, glow) =>
         {
             Graphics.Blit(source, glow, new Vector2(.9f, .9f), Vector2.zero);
+            gathers = Gathers(join, movie, materials[16], source);
             foreach (int rounding in new[] { 1, 2, 0 })
             {
                 foreach (var (key, pass) in runs)
@@ -57,15 +64,15 @@ internal static class FilterFusionTest
                     int run = key >> 4, first = run;
                     while (first > 15) first >>= 4;
                     bool same = run < 256 || exact.ContainsKey(run >> 4);
-                    // Kinds from 11 on and the aberration only start a run.
-                    bool head = first is 6 or > 10;
+                    // Kinds from 10 on and the aberration only start a run.
+                    bool head = first is 6 or > 9;
                     for (int v = 0; v < 2 && same; v++)
                     {
                         var chain = new List<(int, float, float)>();
                         for (int rest = run; rest > (head ? 15 : 0); rest >>= 4)
                             chain.Insert(0, (rest & 15, values[rest & 15][v].y, values[rest & 15][v].x));
                         same = Compare(join, pass, head ? first : 0, head ? values[first][v] : default, chain.ToArray(), false,
-                            materials, source, rt, read, glow);
+                            materials, source, rt, read, glow, v);
                     }
                     if (same) exact.Add(run, pass);
                     else if (exact.Count == 0) break;
@@ -73,7 +80,36 @@ internal static class FilterFusionTest
                 if (exact.Count != 0) return;
             }
         });
+        still = gathers;
         return exact;
+    }
+
+    // The blur of circles with a radius of 0 against its own shader. At half the size every sample lies between four pixels.
+    private static bool Gathers(Material join, int pass, Material original, Texture2D source)
+    {
+        if (pass < 0 || !original) return false;
+        var small = RenderTexture.GetTemporary(Width / 2, Height / 2, 0);
+        var part = new Texture2D(Width / 2, Height / 2, TextureFormat.RGBA32, false);
+        try
+        {
+            foreach (float factor in new[] { 1000f, 37.3f })
+            {
+                original.SetFloat("_Radius", 0);
+                original.SetFloat("_Factor", factor);
+                original.SetVector("_ScreenResolution", new Vector2(Width / 2, Height / 2));
+                Graphics.Blit(source, small, original);
+                var want = Read(small, part);
+                FilterFusion.Draw(join, source, small, 0, new[] { new Vector4(factor, 0), new Vector4(Width / 2, Height / 2) }, null, pass);
+                if (!Same(want, Read(small, part))) return false;
+            }
+            return true;
+        }
+        finally
+        {
+            RenderTexture.active = null;
+            RenderTexture.ReleaseTemporary(small);
+            Object.DestroyImmediate(part);
+        }
     }
 
     // One bit for each program whose output was exact. Tries each rounding from the given one down to 0 until program 0
@@ -170,9 +206,10 @@ internal static class FilterFusionTest
 
     // Kind 0 is a run without a first filter.
     private static bool Compare(Material program, int programPass, int first, Vector4 a, (int kind, float value, float time)[] chain, bool raw,
-        Material[] materials, Texture2D source, RenderTexture[] rt, Texture2D read, Texture glow)
+        Material[] materials, Texture2D source, RenderTexture[] rt, Texture2D read, Texture glow, int variant = 0)
     {
-        if (first != 0 && !materials[first] || Array.Exists(chain, s => !materials[s.kind])) return false;
+        Material Of(int kind) => materials[variant == 1 && twins.TryGetValue(kind, out int twin) ? twin : kind];
+        if (first != 0 && !Of(first) || Array.Exists(chain, s => !Of(s.kind))) return false;
         // A quarter of the rows unrounded is as much to read as all of them rounded.
         if (metal && !read.Reinitialize(Width, raw ? Height / 4 : Height, raw ? TextureFormat.RGBAFloat : TextureFormat.RGBA32, false))
             return false;
@@ -189,7 +226,7 @@ internal static class FilterFusionTest
         var size = new Vector4(Width, Height);
         if (first != 0)
         {
-            var m = materials[first];
+            var m = Of(first);
             head[0] = a;
             head[1] = size;
             if (first == 13)
@@ -209,18 +246,31 @@ internal static class FilterFusionTest
             m.SetFloat("_Value2", a.z);
             m.SetFloat("_Distortion", a.y);
             m.SetFloat("_Parasite", a.y);
+            if (first == 10)
+            {
+                m.SetFloat("_CenterX", a.x);
+                m.SetFloat("_CenterY", a.y);
+                m.SetFloat("_Circle", a.z);
+                m.SetFloat("_Size", a.w);
+            }
             Pass(m, first == 13 ? a.z == 0 ? 3 : 4 : -1);
         }
         foreach (var (kind, value, time) in chain)
         {
-            var m = materials[kind];
+            // The three shapes of the border take turns.
+            int shape = kind == 9 ? (count + variant) % 3 : 0;
+            var m = shape == 0 ? Of(kind) : materials[16 + shape];
+            if (!m) return false;
             m.SetFloat("_TimeX", time);
-            m.SetFloat(kind == 3 ? "_Contrast" : kind == 4 ? "_Value" : kind >= 5 ? "_Distortion" : "_Intensity", value);
+            m.SetFloat("_Fade", value);
+            m.SetFloat("_Noise", value);
+            m.SetFloat("_Value2", time);
+            m.SetFloat(kind == 9 ? "_Value" : kind == 3 ? "_Contrast" : kind == 4 ? "_Value" : kind >= 5 ? "_Distortion" : "_Intensity", value);
             m.SetVector("_ScreenResolution", size);
             m.SetVector("_BlurDirection", new Vector4(1, 0));
             Pass(m);
             if (kind == 6) continue;
-            steps[count++] = new Vector4(kind, value, time);
+            steps[count++] = new Vector4(kind, value, time, shape);
             if (kind != 5) continue;
             steps[count++] = new Vector4(kind, value, time);
             m.SetVector("_BlurDirection", new Vector4(0, 1));
@@ -231,6 +281,7 @@ internal static class FilterFusionTest
         var got = Read(rt[next], read);
         int before = Differing, bytes = raw ? sizeof(float) : 1;
         Compared += want.Length / bytes;
+        if (Same(want, got)) return true;
         for (int i = 0; i < want.Length; i++)
             if (want[i] != got[i])
             {
@@ -239,6 +290,16 @@ internal static class FilterFusionTest
                 i |= bytes - 1;
             }
         return Differing == before;
+    }
+
+    // Eight bytes at a time. The images make up most of the test.
+    private static bool Same(byte[] a, byte[] b)
+    {
+        var x = MemoryMarshal.Cast<byte, ulong>(a);
+        var y = MemoryMarshal.Cast<byte, ulong>(b);
+        int i = 0;
+        while (i < x.Length && x[i] == y[i]) i++;
+        return i == x.Length;
     }
 
     private static byte[] Read(RenderTexture image, Texture2D read)
