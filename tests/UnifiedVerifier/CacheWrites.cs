@@ -180,6 +180,28 @@ internal sealed partial class VirtualFixture
                 AccessTools.Field(typeof(UnityEngine.Object), "m_CachedPtr").SetValue(level, IntPtr.Zero);
             }
 
+            // A level that plays leaves one waiting thread, which starts the others again.
+            CacheWriter.Threads = 4;
+            for (int i = 0; i < 8; i++) Add("rest" + i, false);
+            try
+            {
+                AccessTools.Field(typeof(UnityEngine.Object), "m_CachedPtr").SetValue(level, (IntPtr)1);
+                AccessTools.Field(typeof(scrController), "_paused").SetValue(level, false);
+                instance.SetValue(null, level);
+                CacheWriter.Start();
+                for (int i = 0; i < 300 && (int)running.GetValue(null) != 1; i++) Thread.Sleep(10);
+                Check((int)running.GetValue(null) == 1, "threads that wait for the end of a level");
+                AccessTools.Field(typeof(scrController), "_paused").SetValue(level, true);
+                Finish();
+                Check(Enumerable.Range(0, 8).All(i => Width("rest" + i) == side), "images written after a level");
+            }
+            finally
+            {
+                instance.SetValue(null, playing);
+                AccessTools.Field(typeof(UnityEngine.Object), "m_CachedPtr").SetValue(level, IntPtr.Zero);
+                CacheWriter.Threads = 1;
+            }
+
             // One writer uses the same memory for all of its files.
             Fresh();
             byte[] blocks = null;

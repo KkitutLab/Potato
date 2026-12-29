@@ -91,6 +91,8 @@ internal static class RewiredOpt
 
     private static bool SelectingPlayers()
     {
+        // The pause menu, which holds that screen, is closed.
+        if (EngineLoop.Active) return false;
         var c = controller();
         if (!c || !c.pauseMenu) return false;
         var select = playerSelect(c.pauseMenu);

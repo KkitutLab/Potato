@@ -108,7 +108,17 @@ internal static class CacheWriter
         byte[] buffer = null, blocks = null;
         while (true)
         {
-            while (Playing || TexturePrefetch.Loading) Thread.Sleep(100);
+            bool waited = false;
+            while (Playing || TexturePrefetch.Loading)
+            {
+                // One thread without buffers is enough to wait for the end of a level. It starts the others again.
+                waited = true;
+                buffer = blocks = null;
+                lock (queue)
+                    if (running > 1) { running--; return; }
+                Thread.Sleep(100);
+            }
+            if (waited) Start();
             TexturePrefetch.Image image;
             lock (queue)
             {

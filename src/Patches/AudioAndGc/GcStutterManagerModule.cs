@@ -140,14 +140,14 @@ public sealed class GcStutterManagerModule : IPotatoModule
     {
         try
         {
+            var settings = Main.Settings;
+            if (!manual && !settings.ExperimentalDeferGcInPlay && !(loading && settings.EnableGcLoadingSlice)) return;
             if (!ADOBase.isScnGame || ADOBase.isLevelEditor || __instance != scnGame.instance || !Application.isFocused)
             {
                 Restore();
                 return;
             }
-            var settings = Main.Settings;
             if (!settings.GcAndResourceSweepOpt) { Restore(); return; }
-            if (!manual && !settings.ExperimentalDeferGcInPlay && !(loading && settings.EnableGcLoadingSlice)) return;
             if (conflict) { Restore(); return; }
             var controller = ADOBase.controller;
             var conductor = ADOBase.conductor;
