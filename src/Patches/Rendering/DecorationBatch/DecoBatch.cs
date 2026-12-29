@@ -372,7 +372,7 @@ internal static partial class DecoBatch
     // and Draw repeats the work if its camera moves in the meantime.
     private static void Prepare()
     {
-        if (ahead != null || count == 0 || liveCount < DecoWorkers.Threshold || current == null || !current.Camera) return;
+        if (ahead != null || count == 0 || liveCount < DecoWorkers.Threshold || current == null || !current.Camera || CameraChain.Unseen) return;
         Flush(current);
         if (flat && current.Resume()) ahead = current;
     }

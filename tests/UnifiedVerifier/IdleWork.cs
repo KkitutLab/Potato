@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.Serialization;
 using ADOFAI;
 using DG.Tweening;
@@ -129,5 +130,21 @@ internal sealed partial class VirtualFixture
             Merges(image: Event(LevelEventType.AddDecoration, "components", "")) &&
             !Merges(image: Event(LevelEventType.AddDecoration, "components", "Script")), "Custom scripts keep the stock cameras");
         Console.WriteLine("Merged cameras PASS");
+        FrozenFilters();
+    }
+
+    // A frame that nobody sees is left out only while every filter keeps nothing but the usual clock.
+    private static void FrozenFilters()
+    {
+        foreach (var type in new[] { typeof(CameraFilterPackLegacy_Film_Grain), typeof(CameraFilterPackLegacy_Color_Sepia), typeof(CameraFilterPack_Color_Noise) })
+            Check(CameraChain.Inspect(type) == CameraChain.Clock.Own, $"{type.Name} keeps a clock");
+        foreach (var type in new[] { typeof(CameraFilterPackLegacy_Pixel_Pixelisation), typeof(VideoBloom) })
+            Check(CameraChain.Inspect(type) == CameraChain.Clock.None, $"{type.Name} keeps nothing");
+        foreach (var type in new[] { typeof(CameraFilterPack_3D_Fog_Smoke), typeof(CameraFilterPack_Rain_RainFX), typeof(UnityStandardAssets.ImageEffects.CameraMotionBlur) })
+            Check(CameraChain.Inspect(type) == CameraChain.Clock.Unknown, $"{type.Name} keeps more than a clock");
+        int[] kinds = new int[3];
+        foreach (var type in AccessTools.GetTypesFromAssembly(typeof(scrCamera).Assembly).Concat(AccessTools.GetTypesFromAssembly(typeof(CameraFilterPackLegacy_Film_Grain).Assembly)))
+            if (type.Name.StartsWith("CameraFilterPack", StringComparison.Ordinal) && FilterGpuPassModule.Render(type) != null) kinds[(int)CameraChain.Inspect(type)]++;
+        Console.WriteLine($"Filters of unseen frames PASS: {kinds[0]} keep nothing, {kinds[1]} a clock, {kinds[2]} more");
     }
 }
