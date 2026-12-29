@@ -1,4 +1,5 @@
 using System;
+using UnityEngine;
 using UnityEngine.Scripting;
 
 namespace Potato;
@@ -10,14 +11,16 @@ internal static class GcPace
 {
     private const ulong Slice = 500_000;
     private const long Worth = 16L << 20, Budget = 64L << 20;
-    private static bool playing;
+    private static bool playing, hooked;
     private static int cycles, seen = -1, checks;
     private static ulong normal;
-    private static long floor, limit;
+    private static long floor = long.MaxValue, limit;
 
     internal static void Tick(scrController controller)
     {
-        bool now = Main.Settings.GcAndResourceSweepOpt && controller && !controller.paused && controller.gameworld &&
+        bool now = Main.Settings.GcAndResourceSweepOpt && !Main.Settings.ExperimentalDeferGcInPlay &&
+            !GcStutterManagerModule.HasConflict && Application.isFocused &&
+            controller && !controller.paused && controller.gameworld &&
             controller.stateMachine?.GetState() is States.Countdown or States.Checkpoint or States.PlayerControl;
         if (now != playing)
         {
@@ -36,7 +39,12 @@ internal static class GcPace
         if (seen < 0)
         {
             seen = GC.CollectionCount(0);
-            GarbageCollector.CollectIncremental(Slice);
+            if (!GarbageCollector.CollectIncremental(Slice) && GC.CollectionCount(0) == seen)
+            {
+                seen = -1;
+                if (--cycles == 0) limit = (floor = GC.GetTotalMemory(false)) + Budget;
+                return;
+            }
         }
         if (GC.CollectionCount(0) == seen) return;
         seen = -1;
@@ -46,6 +54,11 @@ internal static class GcPace
     private static void Begin()
     {
         if (!GarbageCollector.isIncremental || GarbageCollector.GCMode != GarbageCollector.Mode.Enabled) return;
+        if (!hooked)
+        {
+            hooked = true;
+            Application.quitting += End;
+        }
         playing = true;
         GarbageCollector.GCMode = GarbageCollector.Mode.Manual;
         normal = GarbageCollector.incrementalTimeSliceNanoseconds;
@@ -65,6 +78,7 @@ internal static class GcPace
         if (!playing) return;
         playing = false;
         cycles = 0;
+        seen = -1;
         if (GarbageCollector.incrementalTimeSliceNanoseconds == Slice) GarbageCollector.incrementalTimeSliceNanoseconds = normal;
         if (GarbageCollector.GCMode == GarbageCollector.Mode.Manual) GarbageCollector.GCMode = GarbageCollector.Mode.Enabled;
     }

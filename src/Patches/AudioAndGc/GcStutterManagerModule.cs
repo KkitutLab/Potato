@@ -19,13 +19,18 @@ public sealed class GcStutterManagerModule : IPotatoModule
     private static long baseline;
     private static double started;
     private static bool conflict = true;
+    internal static bool HasConflict => conflict;
 
     internal static void CheckOwners()
     {
         conflict = true;
         try { conflict = HasForeignGc(); }
         catch (Exception e) { Main.Warn($"Cannot verify GC ownership: {e.Message}"); }
-        if (conflict) Restore();
+        if (conflict)
+        {
+            GcPace.End();
+            Restore();
+        }
     }
 
     private static bool HasForeignGc()

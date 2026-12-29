@@ -48,7 +48,15 @@ internal static class FilterFusion
         internal bool Careful;
     }
 
+    private struct Meta
+    {
+        internal MethodInfo Method;
+        internal bool Opaque;
+        internal AccessTools.FieldRef<MonoBehaviour, float> Time;
+    }
+
     private static readonly HashSet<MethodBase> hooked = new();
+    private static readonly Dictionary<Type, Meta> meta = new();
     private static readonly Dictionary<Type, Slot> types = new();
     private static readonly List<MonoBehaviour> scan = new(64);
     private static readonly Shader[] originals = new Shader[Bloom + 1];
@@ -79,7 +87,8 @@ internal static class FilterFusion
         foreach (var type in effects)
         {
             var method = FilterGpuPassModule.Render(type);
-            if (method == null || !hooked.Add(method) || type == typeof(VideoBloom) || type == typeof(CameraMotionBlur)) continue;
+            if (method == null || FilterGpuPassModule.Fused.Contains(method) || !hooked.Add(method) || type == typeof(VideoBloom) || type == typeof(CameraMotionBlur)) continue;
+            if (HasPotatoSkippingPrefix(method)) continue;
             harmony.Patch(method, prefix: supported.ContainsKey(type) || FilterIdle.Rules.ContainsKey(type) ? fuse : redirect);
         }
         harmony.Patch(AccessTools.DeclaredMethod(typeof(scrCamera), "Start", Type.EmptyTypes),
@@ -159,7 +168,15 @@ internal static class FilterFusion
         image = null;
     }
 
-    private static void Redirect(MonoBehaviour __instance, ref RenderTexture __0, ref RenderTexture __1) =>
+    private static bool HasPotatoSkippingPrefix(MethodBase method)
+    {
+        if (Harmony.GetPatchInfo(method) is not { } info) return false;
+        foreach (var p in info.Prefixes)
+            if (p.owner == PatchRegistry.HarmonyId && p.PatchMethod.ReturnType == typeof(bool)) return true;
+        return false;
+    }
+
+    internal static void Redirect(MonoBehaviour __instance, ref RenderTexture __0, ref RenderTexture __1) =>
         Render(__instance, ref __0, ref __1);
 
     // False when the filter's own pass is not needed. Otherwise it may get other images than Unity's.
@@ -398,13 +415,30 @@ internal static class FilterFusion
         return camera;
     }
 
-    private static Slot Describe(Type type)
+    private static Meta Inspect(Type type)
     {
+        if (meta.TryGetValue(type, out var info)) return info;
         MethodInfo method = null;
         for (var t = type; t != null && t != typeof(MonoBehaviour) && method == null; t = t.BaseType)
             method = FilterGpuPassModule.Render(t);
+        if (method != null)
+        {
+            info.Method = method;
+            info.Opaque = method.IsDefined(typeof(ImageEffectOpaque), true);
+            if ((supported.ContainsKey(type) || FilterIdle.Rules.ContainsKey(type)) &&
+                AccessTools.DeclaredField(type, "TimeX") is { } time)
+                info.Time = AccessTools.FieldRefAccess<MonoBehaviour, float>(time);
+        }
+        meta.Add(type, info);
+        return info;
+    }
+
+    private static Slot Describe(Type type)
+    {
+        var info = Inspect(type);
+        var method = info.Method;
         if (method == null) return new Slot { Kind = int.MinValue };
-        if (!hooked.Contains(method) && !FilterGpuPassModule.Fused.Contains(method) || !RenderGuard.Private(method) || method.IsDefined(typeof(ImageEffectOpaque), true))
+        if (!hooked.Contains(method) && !FilterGpuPassModule.Fused.Contains(method) || !RenderGuard.Private(method) || info.Opaque)
             return new Slot { Kind = Foreign, Careful = true };
         FilterIdle.Rules.TryGetValue(type, out var rule);
         // A run reads the values of its filters early. Another mod's hook may change them for the filter's own call.
@@ -412,7 +446,7 @@ internal static class FilterFusion
         return new Slot
         {
             Kind = kind, Rule = rule, Careful = !FilterIdle.Blind(type),
-            Time = (kind != 0 || rule != null) && AccessTools.DeclaredField(type, "TimeX") is { } time ? AccessTools.FieldRefAccess<MonoBehaviour, float>(time) : null
+            Time = kind != 0 || rule != null ? info.Time : null
         };
     }
 

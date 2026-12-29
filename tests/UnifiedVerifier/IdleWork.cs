@@ -19,6 +19,7 @@ internal sealed partial class VirtualFixture
         Check(FixedFrameOverhead.MayShow(title, true, 10.26f) && !FixedFrameOverhead.MayShow(title, true, 10.3f), "It gets another chance now and then");
         Check(FixedFrameOverhead.MayShow(title, false, 10.31f) && FixedFrameOverhead.MayShow(title, true, 10.32f), "The game's own switching stays immediate");
         Check(FixedFrameOverhead.MayShow(other, true, 10.33f), "Another text does not wait");
+        Check(!FixedFrameOverhead.MayShow(title, true, 10.34f) && !FixedFrameOverhead.MayShow(other, true, 10.35f), "Two alternating hidden texts both stay throttled");
 
         Check(RewiredOpt.Interval(false, false) == .25f && RewiredOpt.Interval(true, true) == 0 &&
             RewiredOpt.Interval(true, false) is > 0 and <= .01f, "Input polling");

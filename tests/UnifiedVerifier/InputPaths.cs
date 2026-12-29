@@ -69,6 +69,13 @@ static partial class Program
             Require((bool)Invoke(module, "NoSpecialAsync", special) && special.Count == 1, "a key went down");
             AsyncInputManager.keyDownMask.Clear();
             Require(!(bool)Invoke(module, "NoSpecialAsync", special) && special.Count == 0, "no key went down");
+            other.Patch(AccessTools.DeclaredMethod(typeof(RDInputType_AsyncKeyboard), "CheckKeyState"), prefix: watch);
+            Held();
+            Require((bool)Invoke(module, "NoSpecialAsync", special), "a mod that watches async keys bypasses NoSpecialAsync");
+            other.UnpatchAll(other.Id);
+            Invoke(module, "FoundInputEvent");
+            new InputAndPlayerZeroAllocModule().OnResetCaches();
+            Require(events.GetValue(null) == null, "cache reset clears inputEvents");
         }
         finally
         {

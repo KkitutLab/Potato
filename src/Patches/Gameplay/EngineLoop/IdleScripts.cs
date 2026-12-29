@@ -137,14 +137,14 @@ internal static class IdleScripts
     // Call at the time of the scripts' own Update.
     internal static void TickParticles()
     {
-        if (emitters.Length == 0) return;
+        if (emitters.Length == 0 || !ADOBase.conductor || !ADOBase.conductor.song) return;
         float now = ADOBase.conductor.song.pitch;
         bool all = now != pitch;
         pitch = now;
         foreach (ref var item in emitters.AsSpan())
         {
             var row = item.Row;
-            if (!all && !row.autoPlay && item.Speed == row.simulationSpeed && item.Scale.Equals(row.scale) || !row) continue;
+            if (!row || !all && !row.autoPlay && item.Speed == row.simulationSpeed && item.Scale.Equals(row.scale)) continue;
             DecorationRuntimeFastPathModule.Particle(row);
             item.Speed = row.simulationSpeed;
             item.Scale = row.scale;

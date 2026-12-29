@@ -503,6 +503,30 @@ internal sealed partial class VirtualFixture
             DecoBatch.Remove(4);
             Check(Barriers() == "11111" && ((bool[])Field("nativeAtSlot").GetValue(null))[4], "a row that turns native: " + Barriers());
             Check((bool)AccessTools.Field(slots, "moved").GetValue(direct.GetValue(4)), "its depth is checked again");
+
+            // A quad covering the full viewport sets coverRank and emits no GPU depth quad; one below coverRank is skipped.
+            var fullShape = (DecoBatch.Shape)FormatterServices.GetUninitializedObject(typeof(DecoBatch.Shape));
+            fullShape.Extent = Vector2.one;
+            fullShape.TrimScale = Vector2.one;
+            fullShape.Opaque = new DecoBatch.OpaqueParts { Requested = true, Ready = true, Rects = new[] { new RectInt(0, 0, DecoBatch.OpaqueCells, DecoBatch.OpaqueCells) } };
+            quads[2] = new() { A = new(-2, -2), B = new(-2, 2), C = new(2, 2), D = new(2, -2) };
+            quads[3] = new() { A = new(0, 0), B = new(0, .5f), C = new(.5f, .5f), D = new(.5f, 0) };
+            quads[1] = new() { A = new(0, 0), B = new(0, .5f), C = new(.5f, .5f), D = new(.5f, 0) };
+            Set("corners", new Vector3[32]);
+            Set("cornerCount", 0);
+            var place = AccessTools.DeclaredMethod(view, "Place");
+            var pArgs = new object[] { 3, fullShape, 500f, 500f, -1 };
+            place.Invoke(eyes, pArgs);
+            int afterTop = (int)AccessTools.Field(view, "cornerCount").GetValue(eyes);
+            Check(afterTop == 4 && (int)pArgs[4] == -1, $"partial above cover emits 4 corners: {afterTop}");
+            pArgs[0] = 2;
+            place.Invoke(eyes, pArgs);
+            int afterFull = (int)AccessTools.Field(view, "cornerCount").GetValue(eyes);
+            Check(afterFull == 4 && (int)pArgs[4] == 2, $"full cover emits 0 corners and sets coverRank=2: {afterFull} {pArgs[4]}");
+            pArgs[0] = 1;
+            place.Invoke(eyes, pArgs);
+            int afterBelow = (int)AccessTools.Field(view, "cornerCount").GetValue(eyes);
+            Check(afterBelow == 4, $"below coverRank skipped: {afterBelow}");
         }
         finally
         {

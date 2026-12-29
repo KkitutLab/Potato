@@ -88,6 +88,7 @@ public sealed partial class DOTweenBatchAndHudHandlesModule : IPotatoModule
         labels.Clear();
         stockUpdate = !RenderGuard.Exclusive(Method<scrHitTextMesh>("Update"));
         cursor = 0;
+        FixedFrameOverhead.Forget();
         EngineLoop.Reset();
     }
 

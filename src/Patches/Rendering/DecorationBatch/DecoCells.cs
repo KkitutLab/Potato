@@ -83,7 +83,7 @@ internal static partial class DecoBatch
         {
             if (!cellMeta.TryGetValue(shape.Texture.GetInstanceID(), out var info) || !info.Ready) continue;
             if (info.Opaque != null && shape.Opaque == null)
-                shape.Opaque = new OpaqueParts { Requested = true, Rects = info.Opaque };
+                shape.Opaque = new OpaqueParts { Requested = true, Ready = true, Rects = info.Opaque };
             if (info.AllEmpty) { shape.AllEmpty = true; continue; }
             if (info.HasTrim && shape.Extent.Equals(Vector2.one) && (!repeats.TryGetValue(shape.Texture, out int bits) || bits == 0))
                 shape.Trim(info.Trim);

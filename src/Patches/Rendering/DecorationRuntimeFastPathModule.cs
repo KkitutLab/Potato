@@ -615,7 +615,7 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
     {
         // Its tween writes the parallax fields without a setter.
         if (__instance.parallaxUsed && __instance.decManager)
-            foreach (var d in __instance.decManager.GetTaggedDecorations(__instance.targetTags))
+            foreach (var d in Tagged(__instance.decManager, __instance.targetTags))
             {
                 restless.Add(d);
                 Wake(d);
@@ -665,7 +665,7 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
         if (disable && legacy && decoration is scrVisualDecoration sprite)
         {
             if (DecoStore.Leased(sprite)) return;
-            if (empty.Count != 0 && empty.ContainsKey(sprite) && sprite.GetAlpha() == 0f) return;
+            if (empty.Count != 0 && empty.ContainsKey(sprite) && Empty(sprite.GetAlpha(), sprite.scaleVec)) return;
             UpdateRow(sprite, true);
             if (Empty(sprite.GetAlpha(), sprite.scaleVec) && !sprite.useHitbox && !sprite.stickToFloor &&
                 !sprite.syncFloorDepth && !sprite.hasConditionalChange && sprite.followPlanet == null &&
@@ -680,7 +680,7 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
                     r.color.a == sprite.GetAlpha() && !r.HasPropertyBlock())
                 {
                     r.forceRenderingOff = true;
-                    empty.Add(sprite, r);
+                    empty[sprite] = r;
                 }
             }
             return;

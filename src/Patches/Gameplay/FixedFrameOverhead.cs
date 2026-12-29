@@ -27,8 +27,8 @@ internal static class FixedFrameOverhead
     private static bool bars;
 
     private const float RetryInterval = 0.25f;
-    private static object shown, sampled;
-    private static float nextShow;
+    private static readonly Dictionary<object, float> shown = new(RefComparer<object>.Instance);
+    private static object sampled;
     private static double block;
 
     internal static void Apply(Harmony harmony)
@@ -46,7 +46,13 @@ internal static class FixedFrameOverhead
         harmony.Patch(Method<Amplitude>("LateUpdate"), prefix: Patch(nameof(Sample)));
     }
 
-    internal static void Forget() => shown = sampled = null;
+    internal static void Forget()
+    {
+        shown.Clear();
+        sampled = null;
+        finished = null;
+        source = null;
+    }
 
     private static IEnumerable<CodeInstruction> Shadows(IEnumerable<CodeInstruction> instructions) =>
         instructions.MethodReplacer(AccessTools.PropertySetter(typeof(Shadow), nameof(Shadow.effectColor)),
@@ -70,12 +76,13 @@ internal static class FixedFrameOverhead
     {
         if (!on)
         {
-            shown = null;
+            if (text != null) shown.Remove(text);
             return true;
         }
-        if (ReferenceEquals(shown, text) && now < nextShow) return false;
-        shown = text;
-        nextShow = now + RetryInterval;
+        if (text == null) return true;
+        if (shown.TryGetValue(text, out float next) && now < next) return false;
+        if (shown.Count >= 32) shown.Clear();
+        shown[text] = now + RetryInterval;
         return true;
     }
 

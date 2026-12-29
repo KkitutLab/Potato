@@ -105,6 +105,7 @@ internal static partial class DecoBatch
     {
         internal const int Max = 6;
         internal bool Requested;
+        internal volatile bool Ready;
         internal volatile RectInt[] Rects = Array.Empty<RectInt>();
 
         internal void Find(Func<int, bool> cell)
@@ -122,6 +123,7 @@ internal static partial class DecoBatch
                     for (int x = best.xMin; x < best.xMax; x++) free[y * OpaqueCells + x] = false;
             }
             Rects = found.ToArray();
+            Ready = true;
         }
 
         private static RectInt Largest(bool[] free)
@@ -142,28 +144,38 @@ internal static partial class DecoBatch
         }
     }
 
+    private static Material cellMaterial;
+    private static Mesh cellMesh;
+    private static CommandBuffer cellCommands;
+
     private static RenderTexture Cells(Shader program, Texture texture)
     {
         var active = RenderTexture.active;
         var target = RenderTexture.GetTemporary(OpaqueCells, OpaqueCells, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
-        var material = new Material(program) { hideFlags = HideFlags.HideAndDontSave };
-        var mesh = new Mesh { hideFlags = HideFlags.HideAndDontSave };
-        using var commands = new CommandBuffer();
+        if (!cellMaterial || cellMaterial.shader != program)
+        {
+            if (cellMaterial) Object.DestroyImmediate(cellMaterial);
+            cellMaterial = new Material(program) { hideFlags = HideFlags.HideAndDontSave };
+        }
+        if (!cellMesh)
+        {
+            cellMesh = new Mesh { hideFlags = HideFlags.HideAndDontSave };
+            cellMesh.vertices = new[] { new Vector3(-1, -1), new Vector3(-1, 3), new Vector3(3, -1) };
+            cellMesh.triangles = new[] { 0, 1, 2 };
+        }
+        cellCommands ??= new CommandBuffer();
         try
         {
-            mesh.vertices = new[] { new Vector3(-1, -1), new Vector3(-1, 3), new Vector3(3, -1) };
-            mesh.triangles = new[] { 0, 1, 2 };
-            material.SetTexture("_MainTex", texture);
-            commands.SetRenderTarget(target);
-            commands.ClearRenderTarget(false, true, Color.clear);
-            commands.DrawMesh(mesh, Matrix4x4.identity, material);
-            Graphics.ExecuteCommandBuffer(commands);
+            cellMaterial.SetTexture("_MainTex", texture);
+            cellCommands.Clear();
+            cellCommands.SetRenderTarget(target);
+            cellCommands.ClearRenderTarget(false, true, Color.clear);
+            cellCommands.DrawMesh(cellMesh, Matrix4x4.identity, cellMaterial);
+            Graphics.ExecuteCommandBuffer(cellCommands);
         }
         finally
         {
             RenderTexture.active = active;
-            Object.DestroyImmediate(material);
-            Object.DestroyImmediate(mesh);
         }
         return target;
     }
@@ -173,14 +185,14 @@ internal static partial class DecoBatch
         var parts = shape.Opaque;
         parts.Requested = true;
         // A smaller mip mixes texels from farther away than one neighbour.
-        if (shape.Texture.mipmapCount != 1) return;
+        if (shape.Texture.mipmapCount != 1) { parts.Ready = true; return; }
         var target = Cells(opaqueProgram, shape.Texture);
         AsyncGPUReadback.Request(target, 0, TextureFormat.RGBA32, request =>
         {
             RenderTexture.ReleaseTemporary(target);
-            if (request.hasError) return;
+            if (request.hasError) { parts.Ready = true; return; }
             var data = request.GetData<Color32>();
-            if (data.Length != OpaqueCells * OpaqueCells) return;
+            if (data.Length != OpaqueCells * OpaqueCells) { parts.Ready = true; return; }
             var cells = data.ToArray();
             // The search takes about a millisecond, and the rows stay drawn until it ends.
             System.Threading.Tasks.Task.Run(() => parts.Find(i => cells[i].a == 255));
@@ -265,9 +277,14 @@ internal static partial class DecoBatch
             if (depthMaterial) Object.Destroy(depthMaterial);
         }
 
+        private void ResetOcclusion()
+        {
+            ApplyFullCover(-1);
+            Occlude(false);
+        }
+
         private void Occlude(bool on)
         {
-            if (!on && fullCoverRank >= 0) ApplyFullCover(-1);
             if (occluding == on) return;
             occluding = on;
             occluders.enabled = on;
@@ -287,14 +304,14 @@ internal static partial class DecoBatch
         {
             if (occluders is null) return;
 #if POTATO_PROFILE
-            if (DecoGpuStats.NoOcclusion) { Occlude(false); return; }
+            if (DecoGpuStats.NoOcclusion) { ResetOcclusion(); return; }
 #endif
             // The camera must clear old depths, and the page order must be the draw order.
-            if (!planar || Camera.clearFlags == CameraClearFlags.Nothing) { Occlude(false); return; }
+            if (!planar || Camera.clearFlags == CameraClearFlags.Nothing) { ResetOcclusion(); return; }
             screen = Camera.projectionMatrix * Camera.worldToCameraMatrix;
             if (screen.m20 != 0 || screen.m21 != 0 || screen.m22 == 0 || screen.m30 != 0 || screen.m31 != 0 || screen.m32 != 0 || screen.m33 != 1)
             {
-                Occlude(false);
+                ResetOcclusion();
                 return;
             }
             if (--age <= 0) Choose();
@@ -320,7 +337,7 @@ internal static partial class DecoBatch
                 submittedCount = cornerCount;
             }
             if (occluders.gameObject.layer != 7 && (mask & 1 << 7) != 0) occluders.gameObject.layer = 7;
-            else if ((mask & 1 << 7) == 0) occluders.gameObject.layer = 9;
+            else if ((mask & 1 << 7) == 0 && occluders.gameObject.layer != 9) occluders.gameObject.layer = 9;
             DecoGpuStats.Occluders += cornerCount / 4;
             Occlude(true);
         }
@@ -376,7 +393,7 @@ internal static partial class DecoBatch
                 if (!c.Opaque) continue;
                 var image = rows[c.Id].Image;
                 if (SolidFormat(image.Texture) && image.Opaque == null)
-                    image.Opaque = new OpaqueParts { Requested = true, Rects = FullOpaqueRect };
+                    image.Opaque = new OpaqueParts { Requested = true, Ready = true, Rects = FullOpaqueRect };
                 image.Opaque ??= new OpaqueParts();
                 if (!image.Opaque.Requested)
                 {
@@ -386,6 +403,7 @@ internal static partial class DecoBatch
                     age = 4;
                     continue;
                 }
+                if (!image.Opaque.Ready) { age = 4; continue; }
                 if (image.Opaque.Rects.Length == 0) continue;
                 int added = 0;
                 foreach (var rect in image.Opaque.Rects) added += Cover(quads[c.Id], image, rect, false);
@@ -447,11 +465,13 @@ internal static partial class DecoBatch
             // Two pixels inside plus relative float slack for large letterbox/vignette quads.
             float insetU = 2.5f * v / area + 1e-5f, insetV = 2.5f * u / area + 1e-5f;
             int rank = ranks[location[id].Page - 1];
+            if (rank <= coverRank) return;
             float z = (1 - 2 * OccluderDepth(rank) - screen.m23) / screen.m22;
             float cellsU = OpaqueCells * image.Extent.x, cellsV = OpaqueCells * image.Extent.y;
             float ndcAx = screen.m00 * q.A.x + screen.m01 * q.A.y + screen.m03, ndcAy = screen.m10 * q.A.x + screen.m11 * q.A.y + screen.m13;
             float ndcUx = px / width, ndcUy = py / height, ndcVx = sx / width, ndcVy = sy / height;
             float ndcDet = ndcUx * ndcVy - ndcUy * ndcVx;
+            int before = cornerCount;
             foreach (var rect in image.Opaque.Rects)
             {
                 // The last cells of a padded texture lie beyond the quad.
@@ -460,12 +480,16 @@ internal static partial class DecoBatch
                 float v0 = Math.Max((rect.yMin / cellsV - image.TrimOrigin.y) / image.TrimScale.y, 0f) + insetV;
                 float v1 = Math.Min((Math.Min(rect.yMax / cellsV, 1f) - image.TrimOrigin.y) / image.TrimScale.y, 1f) - insetV;
                 if (!(u0 < u1 && v0 < v1)) continue;
+                if (ndcDet != 0 && CoversViewport(ndcAx, ndcAy, ndcUx, ndcUy, ndcVx, ndcVy, 1f / ndcDet, u0, u1, v0, v1))
+                {
+                    coverRank = rank;
+                    cornerCount = before;
+                    return;
+                }
                 corners[cornerCount++] = new Vector3(q.A.x + ux * u0 + vx * v0, q.A.y + uy * u0 + vy * v0, z);
                 corners[cornerCount++] = new Vector3(q.A.x + ux * u0 + vx * v1, q.A.y + uy * u0 + vy * v1, z);
                 corners[cornerCount++] = new Vector3(q.A.x + ux * u1 + vx * v1, q.A.y + uy * u1 + vy * v1, z);
                 corners[cornerCount++] = new Vector3(q.A.x + ux * u1 + vx * v0, q.A.y + uy * u1 + vy * v0, z);
-                if (rank > coverRank && ndcDet != 0 && CoversViewport(ndcAx, ndcAy, ndcUx, ndcUy, ndcVx, ndcVy, 1f / ndcDet, u0, u1, v0, v1))
-                    coverRank = rank;
             }
         }
 
