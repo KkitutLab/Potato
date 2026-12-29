@@ -27,11 +27,20 @@ public static class Build
             "DecoBlend3", "DecoBlend4", "DecoBlend5", "DecoBlend6", "DecoOpaque", "FilterFuse0", "FilterFuse1", "FilterFuse2", "FilterFuse3" };
         PlayerSettings.colorSpace = ColorSpace.Gamma;
         foreach (var (target, api, name) in new[] {
-            (BuildTarget.StandaloneWindows64, GraphicsDeviceType.Direct3D11, "d3d11"),
             (BuildTarget.StandaloneOSX, GraphicsDeviceType.Metal, "metal"),
             // Players accept a bundle of any desktop system, so this one also serves Linux.
-            (BuildTarget.StandaloneWindows64, GraphicsDeviceType.Vulkan, "vulkan") })
+            (BuildTarget.StandaloneWindows64, GraphicsDeviceType.Vulkan, "vulkan"),
+            (BuildTarget.StandaloneWindows64, GraphicsDeviceType.Direct3D11, "d3d11") })
         {
+            if (api == GraphicsDeviceType.Direct3D11)
+            {
+                for (int i = 0; i < 4; i++)
+                {
+                    string path = $"Assets/FilterFuse{i}.shader";
+                    File.WriteAllText(path, File.ReadAllText(path).Replace("#pragma disable_fastmath\n", ""));
+                }
+                AssetDatabase.Refresh();
+            }
             PlayerSettings.SetUseDefaultGraphicsAPIs(target, false);
             PlayerSettings.SetGraphicsAPIs(target, new[] { api });
             Directory.CreateDirectory("Out");
@@ -76,6 +85,10 @@ Shader "Hidden/Potato/FilterFuse0" {
 #define precise
 // Always 1. The compiler cannot know that, so it keeps the roundings that `precise` protects elsewhere.
 #define ONE max(_Round, 1.0)
+#elif defined(SHADER_API_D3D11)
+// On Direct3D 11 `precise` also propagates backwards through the loop to every step and prevents FMA matching stock shaders.
+#define precise
+#define ONE max(_Round, 1.0)
 #else
 #define ONE 1.0
 #endif
@@ -99,7 +112,7 @@ float4 Head(float2 uv) {
     float time = _Head[0].x;
     float3 w = uv.yyx * float3(21.0, 29.0, 16.0);
     // The compiler would otherwise join the offsets of the two reads, unlike in the game's program.
-#ifdef SHADER_API_VULKAN
+#if defined(SHADER_API_VULKAN) || defined(SHADER_API_D3D11)
     // Changes nothing, but leaves only one multiplication that the driver can join to the sum.
     w.xy = max(w.xy, 0.0);
 #endif
@@ -181,7 +194,7 @@ float4 Store(float4 v) {
     if (_Round == 0.0) r -= mad(saturate(v), 255.0, 0.5 - r) < 0.0 ? 1.0 : 0.0;
 #endif
     precise float4 z = r * 0.00392156862745098;
-#ifdef SHADER_API_VULKAN
+#if defined(SHADER_API_VULKAN) || defined(SHADER_API_D3D11)
     z = max(z, _Round - 1.0);
 #endif
     precise float4 e = (r - z * (256.0 * ONE)) + z;
@@ -206,13 +219,13 @@ float4 Step(float4 a, float4 s, float2 uv) {
 #else
         float3 x = ((k.y * k.x) * s.z) * float3(10.0, 0.769230783, 0.08130081);
 #endif
-#ifdef SHADER_API_VULKAN
+#if defined(SHADER_API_VULKAN) || defined(SHADER_API_D3D11)
         x = max(x, _Round - 1.0);
 #endif
         float2 z = MAD(-floor(x.yz), float2(13.0, 123.0), x.xx);
         z = z + 1.0;
         float g = z.y * z.x;
-#ifdef SHADER_API_VULKAN
+#if defined(SHADER_API_VULKAN) || defined(SHADER_API_D3D11)
         g = max(g, -1e30 * ONE);
 #endif
         g = MAD(-floor(g * 100.0), 0.00999999978, g);
