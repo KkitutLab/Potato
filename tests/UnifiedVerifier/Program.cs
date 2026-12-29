@@ -253,6 +253,10 @@ static partial class Program
         double level = Math.Sqrt(tone.Samples.Skip(1000).Take(40000).Average(x => (double)x * x) * 2);
         Require(tone.Frames == rate && Math.Abs(level - 1) < .005, $"resampled tone level {level}");
 
+        // Live hits follow Unity, which draws a straight line between two samples.
+        var line = new HitsoundPcm(new[] { 0f, 1f, 0f, -1f }, 1, 24000, rate, true);
+        Require(line.Samples.SequenceEqual(new[] { 0f, .5f, 1f, .5f, 0f, -.5f, -1f, -.5f }), "live hits interpolate linearly");
+
         // One loud 60 Hz kick is untouched. A wall of them stays under the low cap.
         var kick = new HitsoundPcm(Enumerable.Range(0, 9600).Select(i =>
             (float)(.84 * Math.Sin(2 * Math.PI * 60 * i / rate) * Math.Exp(-i / 6000d))).ToArray(), 1, rate, rate);

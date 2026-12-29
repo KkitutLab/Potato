@@ -13,7 +13,8 @@ internal sealed class HitsoundPcm
     internal HitsoundSpectrum Spectrum; // Main thread, see HitsoundConvolver.
     internal float SoloLow, SoloHigh;   // Main thread, see HitsoundLeveler.Measure.
 
-    internal HitsoundPcm(float[] raw, int channels, int frequency, int rate)
+    // Unity interpolates linearly between the samples of a clip, and that dulls hats. Live hits must sound the same.
+    internal HitsoundPcm(float[] raw, int channels, int frequency, int rate, bool live = false)
     {
         Channels = Math.Min(channels, 2);
         foreach (float sample in raw) Peak = Math.Max(Peak, Math.Abs(sample));
@@ -21,6 +22,21 @@ internal sealed class HitsoundPcm
         Frames = Math.Max(1, checked((int)Math.Round((double)frames * rate / frequency)));
         if (frequency == rate && channels == Channels) { Samples = raw; return; }
         Samples = new float[checked(Frames * Channels)];
+        if (live)
+        {
+            for (int i = 0; i < Frames; i++)
+            {
+                double p = (double)i * frequency / rate;
+                int a = (int)p;
+                float frac = (float)(p - a);
+                for (int ch = 0; ch < Channels; ch++)
+                {
+                    float x = raw[a * channels + ch], next = a + 1 < frames ? raw[(a + 1) * channels + ch] : 0;
+                    Samples[i * Channels + ch] = x + (next - x) * frac;
+                }
+            }
+            return;
+        }
         int divisor = Gcd(frequency, rate), phases = rate / divisor;
         var kernel = Kernel(frequency, rate, phases, out int half);
         for (int i = 0; i < Frames; i++)
@@ -39,7 +55,7 @@ internal sealed class HitsoundPcm
 
     private static int Gcd(int a, int b) => b == 0 ? a : Gcd(b, a % b);
 
-    // Blackman-windowed sinc, one row for each fractional position. Linear interpolation dulls hats.
+    // Blackman-windowed sinc, one row for each fractional position. Recordings keep the full level of hats.
     private static float[] Kernel(int frequency, int rate, int phases, out int half)
     {
         double cutoff = .97 * Math.Min(1, (double)rate / frequency);

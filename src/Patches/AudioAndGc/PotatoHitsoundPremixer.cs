@@ -45,7 +45,7 @@ internal sealed class HitsoundClipBank
                 // Unity pans a 2D mono source at equal power. Our carrier already has two channels. The renderer does not pan.
                 if (clip.channels == 1 && Pan)
                     for (int i = 0; i < raw.Length; i++) raw[i] *= .70710678f;
-                pcm = new HitsoundPcm(raw, clip.channels, clip.frequency, Rate);
+                pcm = new HitsoundPcm(raw, clip.channels, clip.frequency, Rate, Pan);
                 remaining -= pcm.Samples.Length;
             }
         }
