@@ -410,7 +410,7 @@ internal sealed class PotatoHitsoundPremixer : MonoBehaviour
             if (pitch != 0) { AudioManager.Instance.StopAllSounds(); owner = c; pitch = 0; }
             return;
         }
-        if (pitch != speed || Rate != OutputRate ||
+        if (pitch != speed || Rate != OutputRate || offline != RendererAudio.Capturing ||
             bankConfiguration != Volatile.Read(ref configuration))
         {
             Stop();
