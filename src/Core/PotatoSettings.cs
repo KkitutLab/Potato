@@ -61,10 +61,10 @@ public sealed class PotatoSettings : UnityModManager.ModSettings
     public bool PrewarmFilters = true;
     // Compiles the code of effects outside of play instead of at its first call.
     public bool PrewarmCode = true;
-    // Direct3D 11 only: the motion blur reads less and gives the same picture.
+    // Only used after a pixel-exact comparison with the stock passes.
     public bool FastMotionBlur = true;
-    // OpenGL only: the Movie blur of the advanced filter event with less than half of the reads. Rarely a colour differs by 1 or 2 of 255.
-    public bool FastMovieBlur = true;
+    // Approximate two-direction Movie blur for advanced filter events.
+    public bool FastMovieBlur;
     public bool ExtraFilterLifetimeFix = true;
     // 1 = native. 0.75 and 0.5 reduce quality on camera Glow/Tilt intermediates.
     public float FilterResolutionScale = 1.0f;
@@ -72,7 +72,7 @@ public sealed class PotatoSettings : UnityModManager.ModSettings
     // Off ties a depth to its text, masks and native images, so none of its images is batched.
     public bool InterleaveNativeImages = true;
     // Lossy: many overlapping soft images are drawn at a lower resolution. Pixels change by a few steps of 255 at most.
-    public bool MergeSoftImages = true;
+    public bool MergeSoftImages;
 
     // Audio & GC
     public bool AudioAndHitsoundOpt = true;
