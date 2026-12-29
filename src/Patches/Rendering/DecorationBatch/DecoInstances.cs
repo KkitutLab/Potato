@@ -97,7 +97,6 @@ internal static partial class DecoBatch
                 old.X1 == X1 && next.X1 < X1 || old.Y1 == Y1 && next.Y1 < Y1 || old.Z1 == Z1 && next.Z1 < Z1;
         }
 
-        private const int RecordGap = 16;
         private const int BlockShift = 8;
         // Empty blocks inside a run cost vertices, and leaving them out costs one more draw.
         internal const int Skip = 1024;
@@ -106,6 +105,7 @@ internal static partial class DecoBatch
         // The texture of each member, as a position in the table of the draw that holds it.
         internal readonly float[] Index;
         internal Range IndexRange;
+        // Edited members only. Neighbours in a page can lie far apart in the buffer.
         internal Ranges RecordRanges;
         internal Run[] Runs, previous, compiled;
         internal byte[] Changes;
@@ -133,7 +133,7 @@ internal static partial class DecoBatch
             for (int i = 0; i < words; i++) boxes[i] = Box.Empty;
             runOf = new int[count];
             blocks = new int[(count + (1 << BlockShift) - 1) >> BlockShift];
-            RecordRanges.Items = new Range[count / (RecordGap + 2) + 1];
+            RecordRanges.Items = new Range[count / 2 + 1];
             maxRuns = Math.Max(1, maxRuns);
             spare = count / Skip;
             Runs = new Run[maxRuns + spare];
@@ -248,7 +248,7 @@ internal static partial class DecoBatch
             }
             if (!pose && r.A.w == tint.a && r.B.w == tint.r && r.C.w == tint.g && r.D.w == tint.b) return;
             r.A.w = tint.a; r.B.w = tint.r; r.C.w = tint.g; r.D.w = tint.b;
-            RecordRanges.Add(offset, RecordGap);
+            RecordRanges.Add(offset, 0);
         }
 
         // Runs on worker threads, one member per call. Shares no state between members, so the caller
@@ -286,7 +286,7 @@ internal static partial class DecoBatch
             r.B.x = r.C.x = r.D.x = r.A.x;
             r.B.y = r.C.y = r.D.y = r.A.y;
             r.B.z = r.C.z = r.D.z = r.A.z;
-            RecordRanges.Add(offset, RecordGap);
+            RecordRanges.Add(offset, 0);
         }
 
         internal void Uploaded() => RecordRanges.Count = 0;

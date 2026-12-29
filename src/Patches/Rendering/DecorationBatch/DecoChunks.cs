@@ -377,7 +377,7 @@ internal static partial class DecoBatch
                 // Direct3D 11 buffers updates in the driver. Other backends copy straight to one slot of the ring.
                 bool queued = SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D11;
                 ring = new GraphicsBuffer[queued ? 1 : 4];
-                recordEdits = new(slots, queued ? 32 : 256, ring.Length);
+                recordEdits = new(slots, queued ? 64 : 256, ring.Length);
                 indexEdits = new(slots, queued ? 512 : 2048, ring.Length);
                 try
                 {
@@ -486,6 +486,8 @@ internal static partial class DecoBatch
                     foreach (int id in pages[page])
                     {
                         keys[n] = owner.Ranks == null ? n : (long)owner.Rank(id, pageSlots[page]) << 32 | (uint)id;
+                        // A moving camera rewrites these rows in every frame.
+                        if (Cohort(owner.At(id)) != FixedRows) keys[n] |= 1L << 62;
                         order[n] = n++;
                     }
             Array.Sort(keys, order);

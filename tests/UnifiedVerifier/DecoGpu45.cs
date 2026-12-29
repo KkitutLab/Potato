@@ -295,6 +295,12 @@ internal sealed partial class VirtualFixture
                 Check(Update() == 1, "one record per toggle");
                 Verify();
             }
+            foreach (int i in new[] { 0, Math.Min(10, count - 1) })
+            {
+                model[i].Tint.a = .25f;
+                page.Change(i);
+            }
+            Check(Update() == Math.Min(count, 2), "records between two edits are not sent");
             int runs = page.RunCount;
             for (int i = 0; i < count; i++)
             {
