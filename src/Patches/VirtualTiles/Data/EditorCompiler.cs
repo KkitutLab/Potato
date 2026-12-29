@@ -79,10 +79,17 @@ internal sealed partial class VirtualFloorStore
         return lo;
     }
 
-    internal void ResizeEditor(int count)
+    internal void ResizeEditor(int count, bool exact = true)
     {
         int blocks = checked((count - 1) / Block + 1);
-        if (angles.Length != count - 1) Array.Resize(ref angles, count - 1);
+        if (exact)
+        {
+            if (angles.Length != count - 1) Array.Resize(ref angles, count - 1);
+        }
+        else if (angles.Length < count - 1)
+        {
+            Array.Resize(ref angles, checked(blocks * Block));
+        }
         if (x.Length < count)
         {
             int capacity = checked(blocks * Block);
@@ -165,10 +172,23 @@ internal sealed partial class VirtualFloorStore
     internal void RefreshIcons(int first, int end)
     {
         RecomputedFloors = 0;
-        for (int i = first; i < end; i++)
+        if (first < end)
         {
-            int k = RowStart(i);
-            SetIcon(i, k, RowStart(i + 1), PreviousSpeed(i, k));
+            int k = RowStart(first);
+            bool prevSpeed = PreviousSpeed(first, k);
+            for (int i = first; i < end; i++)
+            {
+                int next = k;
+                bool hasSpeed = false;
+                while (next < rows.Count && rows[next].Id == i)
+                {
+                    if (rows[next].Type == E.SetSpeed && sources[rows[next].Index].active) hasSpeed = true;
+                    next++;
+                }
+                SetIcon(i, k, next, prevSpeed);
+                prevSpeed = hasSpeed;
+                k = next;
+            }
         }
         Revision++;
     }
@@ -189,8 +209,9 @@ internal sealed partial class VirtualFloorStore
 
     internal void ReadEditor(int id, E filter, out EditorVisual visual)
     {
-        Read(id, out var floor);
-        var a = StyleAt(id);
+        if ((uint)id >= Count) throw new ArgumentOutOfRangeException(nameof(id));
+        ref readonly var a = ref StyleAt(id);
+        ReadWithStyle(id, in a, out var floor);
         var p = paints[a.Paint];
         var color = Pixel(p, id, -1, 0, volume);
         var bits = flags[id];

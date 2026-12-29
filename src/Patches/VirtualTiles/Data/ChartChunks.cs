@@ -116,6 +116,9 @@ internal static partial class StreamingChartLoader
                 int row = 0;
                 if (decoration)
                 {
+                    int need = draft.Decorations.Count + part.draft.Decorations.Count;
+                    if (draft.Decorations.Capacity < need)
+                        draft.Decorations.Capacity = Math.Max(need, draft.Decorations.Capacity * 2);
                     foreach (var record in part.draft.Decorations)
                     {
                         var item = record;
@@ -127,6 +130,9 @@ internal static partial class StreamingChartLoader
                     continue;
                 }
                 var general = part.draft.Actions;
+                int needActions = draft.Actions.Count + general.Count;
+                if (draft.Actions.Capacity < needActions)
+                    draft.Actions.Capacity = Math.Max(needActions, draft.Actions.Capacity * 2);
                 for (int i = 0; i < part.count; i++)
                 {
                     bool simple = (part.simpleRows[i >> 6] & (1UL << i)) != 0;

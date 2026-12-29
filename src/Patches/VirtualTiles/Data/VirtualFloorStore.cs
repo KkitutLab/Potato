@@ -51,7 +51,15 @@ internal sealed partial class VirtualFloorStore : IDisposable
     internal IReadOnlyList<VirtualHoldRecord> Holds => holds;
     internal IReadOnlyList<VirtualRegionRecord> Regions => regions;
     internal int Count { get; private set; }
-    internal float[] Angles => angles;
+    internal float[] AngleBuffer => angles;
+    internal float[] Angles
+    {
+        get
+        {
+            if (angles.Length != Count - 1) Array.Resize(ref angles, Count - 1);
+            return angles;
+        }
+    }
     internal string LegacyPath;
     // The sprite tiles of old charts ignore the track texture.
     private int Skin(in Paint p) => LegacyPath == null ? p.Texture : -1;
@@ -829,6 +837,11 @@ internal sealed partial class VirtualFloorStore : IDisposable
     {
         if ((uint)id >= Count) throw new ArgumentOutOfRangeException(nameof(id));
         ref readonly var a = ref StyleAt(id);
+        ReadWithStyle(id, in a, out f);
+    }
+
+    private void ReadWithStyle(int id, in Appearance a, out FloorSample f)
+    {
         uint bits = flags[id];
         // An object initializer would fill a copy first and clear that copy on every call.
         f = default;

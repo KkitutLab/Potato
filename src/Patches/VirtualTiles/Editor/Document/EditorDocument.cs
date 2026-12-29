@@ -202,7 +202,7 @@ internal sealed partial class EditorDocument
 
     private void Prepare(State s, int start, bool play, Dirty mask)
     {
-        Store.ResizeEditor(s.Count);
+        Store.ResizeEditor(s.Count, play);
         Store.LegacyPath = s.LegacyPath;
         if ((mask & Dirty.Path) != 0)
         {
@@ -212,7 +212,7 @@ internal sealed partial class EditorDocument
                 if (s.Count == current.Count && i < current.Pages.Count && p == current.Pages[i] &&
                     current.First[i] == s.First[i] && s != current) continue;
                 int skip = i == 0 ? 1 : 0;
-                Array.Copy(p.Angles, skip, Store.Angles, s.First[i] + skip - 1, p.Length - skip);
+                Array.Copy(p.Angles, skip, Store.AngleBuffer, s.First[i] + skip - 1, p.Length - skip);
             }
         }
         if ((mask & Dirty.Program) != 0) BindRows(s, start, play);

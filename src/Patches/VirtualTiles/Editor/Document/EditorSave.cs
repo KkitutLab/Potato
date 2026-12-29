@@ -214,16 +214,85 @@ internal sealed partial class EditorDocument
         return Encode(fields);
     }
 
-    private static void WriteItem(Stream stream, Item row, int floor)
+    private static void WriteItem(Stream stream, Item row, int floor, byte[] floorBuf)
     {
         var raw = row.Raw;
         if (row.Value.floor != floor)
         {
-            var fields = Fields(row.Raw);
+            if (TryWriteRebasedFloor(stream, raw, floor, floorBuf)) return;
+            var fields = Fields(raw);
             fields["floor"] = floor.ToString(Invariant);
             raw = Encode(fields);
         }
         stream.Write(raw, 0, raw.Length);
+    }
+
+    internal static bool TryWriteRebasedFloor(Stream stream, byte[] raw, int floor, byte[] numBuf)
+    {
+        int len = raw.Length;
+        int i = 0;
+        while (i < len && raw[i] is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n') i++;
+        if (i >= len || raw[i] != (byte)'{') return false;
+        i++;
+        int depth = 0, valStart = -1, valEnd = -1;
+        bool expectKey = true;
+        while (i < len)
+        {
+            byte c = raw[i];
+            if (c == (byte)'"')
+            {
+                int first = ++i;
+                bool escaped = false;
+                while (i < len && raw[i] != (byte)'"')
+                {
+                    if (raw[i] == (byte)'\\') { escaped = true; i += 2; continue; }
+                    i++;
+                }
+                if (i >= len) return false;
+                int n = i++ - first;
+                if (depth != 0 || !expectKey) continue;
+                if (escaped) return false;
+                expectKey = false;
+                if (n == 5 && raw[first] == (byte)'f' && raw[first + 1] == (byte)'l' &&
+                    raw[first + 2] == (byte)'o' && raw[first + 3] == (byte)'o' && raw[first + 4] == (byte)'r')
+                {
+                    if (valStart >= 0) return false;
+                    while (i < len && raw[i] is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n') i++;
+                    if (i >= len || raw[i] != (byte)':') return false;
+                    i++;
+                    while (i < len && raw[i] is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n') i++;
+                    if (i >= len) return false;
+                    int vs = i;
+                    if (raw[i] == (byte)'-') i++;
+                    int digits = i;
+                    while (i < len && (uint)(raw[i] - (byte)'0') <= 9) i++;
+                    if (i == digits || i >= len || raw[i] is not ((byte)',' or (byte)'}' or (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n'))
+                        return false;
+                    valStart = vs;
+                    valEnd = i;
+                }
+                continue;
+            }
+            if (c is (byte)'{' or (byte)'[') depth++;
+            else if (c is (byte)'}' or (byte)']')
+            {
+                if (depth == 0) break;
+                depth--;
+            }
+            else if (depth == 0 && c == (byte)',') expectKey = true;
+            i++;
+        }
+        if (valStart < 0) return false;
+        int at = numBuf.Length;
+        long v = floor;
+        bool neg = v < 0;
+        if (neg) v = -v;
+        do { numBuf[--at] = (byte)('0' + v % 10); v /= 10; } while (v != 0);
+        if (neg) numBuf[--at] = (byte)'-';
+        stream.Write(raw, 0, valStart);
+        stream.Write(numBuf, at, numBuf.Length - at);
+        stream.Write(raw, valEnd, len - valEnd);
+        return true;
     }
 
     private static readonly byte[] Prefix = Utf8.GetBytes("{\"floor\":");
@@ -250,6 +319,7 @@ internal sealed partial class EditorDocument
         using var writer = new StreamWriter(stream, Utf8, 256 << 10);
         var numbers = new string[1000];
         var buffer = new byte[Prefix.Length + 10 + Suffix.Length + 1];
+        var floorBuf = new byte[16];
         Buffer.BlockCopy(Suffix, 0, buffer, buffer.Length - Suffix.Length, Suffix.Length);
         int floor = 0;
         if (snapshot.LegacyPath != null)
@@ -298,7 +368,7 @@ internal sealed partial class EditorDocument
                     {
                         if (comma) stream.WriteByte((byte)',');
                         comma = true;
-                        WriteItem(stream, row, floor);
+                        WriteItem(stream, row, floor, floorBuf);
                     }
                 }
             }
@@ -310,7 +380,7 @@ internal sealed partial class EditorDocument
             token.ThrowIfCancellationRequested();
             if (i != 0) stream.WriteByte((byte)',');
             var row = snapshot.Decorations[i];
-            WriteItem(stream, row, row.Floor);
+            WriteItem(stream, row, row.Floor, floorBuf);
         }
         writer.Write(']');
         foreach (var pair in extensions)

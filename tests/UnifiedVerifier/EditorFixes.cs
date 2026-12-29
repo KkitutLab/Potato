@@ -21,6 +21,7 @@ internal sealed partial class VirtualFixture
         DisabledRows(dir);
         LargeHistory(dir);
         PumpedProjection(dir);
+        LoaderAndSaveOptimizations(dir);
     }
 
     // The images of a chart that opens must not wait until its tiles are computed.
@@ -264,5 +265,78 @@ internal sealed partial class VirtualFixture
         Check(File.ReadAllBytes(late).SequenceEqual(File.ReadAllBytes(before)), "a backup holds the state it started with");
         Check(!File.ReadAllBytes(after).SequenceEqual(File.ReadAllBytes(before)), "a save holds the edit");
         Console.WriteLine("Backup beside edits PASS");
+    }
+
+    static void LoaderAndSaveOptimizations(string dir)
+    {
+        // StreamingChartLoader UTF-8 eventType table parity (play & editor, extensions, duplicate keys, invalid editor names).
+        string playPath = Path.Combine(dir, "utf8-play.adofai");
+        File.WriteAllText(playPath, ChartText("\"version\":19,\"bpm\":120", new[] {
+            "{\"floor\":1,\"eventType\":\"Twirl\"}",
+            "{\"floor\":2,\"eventType\":\"SetSpeed\",\"speedType\":\"Multiplier\",\"bpmMultiplier\":2}",
+            "{\"floor\":3,\"eventType\":\"MoveDecorations\",\"tag\":\"a\",\"eventType\":\"MoveDecorations\"}",
+            "{\"floor\":3,\"eventType\":\"CustomModExtension\"}"
+        }, new[] {
+            "{\"eventType\":\"AddDecoration\",\"decorationImage\":\"x.png\",\"tag\":\"a\"}",
+            "{\"eventType\":\"UnknownDecoExt\"}"
+        }));
+        using (var play = StreamingChartLoader.Scan(playPath, default, false))
+        {
+            Check(play.Status == LoadResult.Successful && play.TwirlCount == 1 && play.Actions.Count == 3 &&
+                play.Actions[0].TypeId == (int)E.SetSpeed && play.Actions[1].TypeId == (int)E.MoveDecorations &&
+                play.Actions[2].TypeId == -1 && play.Decorations.Count == 2 &&
+                play.Decorations[0].TypeId == (int)E.AddDecoration && play.Decorations[1].TypeId == -1,
+                "StreamingChartLoader UTF-8 play parity");
+        }
+        foreach (string bad in new[] { "None", "LevelSettings", "1", " " })
+        {
+            string badPath = Path.Combine(dir, "utf8-bad.adofai");
+            File.WriteAllText(badPath, ChartText("\"version\":19,\"bpm\":120",
+                new[] { $"{{\"floor\":1,\"eventType\":\"{bad}\"}}" }, Array.Empty<string>()));
+            using var ed = StreamingChartLoader.Scan(badPath, default, true);
+            Check(ed.Status == LoadResult.Error, "StreamingChartLoader rejects editor eventType " + bad);
+        }
+
+        // EditorSave.TryWriteRebasedFloor fast byte splice edge cases + safe fallbacks.
+        var numBuf = new byte[16];
+        string Rebase(string json, int floor, out bool fast)
+        {
+            using var ms = new MemoryStream();
+            fast = EditorDocument.TryWriteRebasedFloor(ms, System.Text.Encoding.UTF8.GetBytes(json), floor, numBuf);
+            return fast ? System.Text.Encoding.UTF8.GetString(ms.ToArray()) : null;
+        }
+        Check(Rebase("{\"floor\":10,\"eventType\":\"SetSpeed\"}", 42, out bool f1) == "{\"floor\":42,\"eventType\":\"SetSpeed\"}" && f1, "rebase leading floor");
+        Check(Rebase("{\"eventType\":\"SetSpeed\",\"floor\" : -1 }", 7, out bool f2) == "{\"eventType\":\"SetSpeed\",\"floor\" : 7 }" && f2, "rebase trailing spaced floor");
+        Check(Rebase("{\"note\":\"\\\"floor\\\":9\",\"sub\":{\"floor\":8},\"floor\":3,\"x\":1}", 99, out bool f3) ==
+            "{\"note\":\"\\\"floor\\\":9\",\"sub\":{\"floor\":8},\"floor\":99,\"x\":1}" && f3, "rebase ignores nested/string floor");
+        Rebase("{\"floor\":1,\"floor\":2,\"eventType\":\"SetSpeed\"}", 5, out bool dup);
+        Check(!dup, "duplicate floor falls back");
+        Rebase("{\"eventType\":\"AddDecoration\"}", 5, out bool missing);
+        Check(!missing, "missing floor falls back");
+        Rebase("{\"floor\":1.5,\"eventType\":\"SetSpeed\"}", 5, out bool nonInt);
+        Check(!nonInt, "float floor falls back");
+
+        // EditorCompiler slack angles[] avoids realloc on +1/-1 edits while Store.Angles trims lazily to exact Count - 1.
+        string edPath = Path.Combine(dir, "slack-angles.adofai");
+        File.WriteAllText(edPath, ChartText("\"version\":19,\"bpm\":120",
+            new[] { "{\"floor\":2,\"eventType\":\"SetSpeed\",\"speedType\":\"Multiplier\",\"bpmMultiplier\":1.5}" },
+            Array.Empty<string>(), floors: 10));
+        using var doc = Open(edPath);
+        Project(doc);
+        var e1 = doc.Begin(doc.Revision, LogicalSelection.Range(1, 1), true);
+        e1.Splice(1, 0, new[] { 90f });
+        Commit(doc, e1);
+        var buf1 = doc.Store.AngleBuffer;
+        var e2 = doc.Begin(doc.Revision, LogicalSelection.Range(1, 1), true);
+        e2.Splice(1, 0, new[] { 180f });
+        Commit(doc, e2);
+        Check(ReferenceEquals(buf1, doc.Store.AngleBuffer), "angles buffer reused across +1 edits without realloc");
+        Check(doc.Store.Angles.Length == doc.Count - 1, "Store.Angles lazily trims to exact Count - 1");
+        string savedPath = Path.Combine(dir, "slack-saved.adofai");
+        doc.WriteTemp(savedPath, doc.Revision, default);
+        using var reloaded = StreamingChartLoader.Scan(savedPath, default, true);
+        Check(reloaded.Status == LoadResult.Successful && reloaded.Actions.Count == 1 && reloaded.Actions[0].Floor == 4,
+            "rebased action floor saved and reloaded cleanly");
+        Console.WriteLine("Loader and save optimizations PASS");
     }
 }

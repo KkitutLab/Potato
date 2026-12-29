@@ -481,7 +481,7 @@ public sealed class FastJsonAndDecodeModule : IPotatoModule
         var file = TexturePrefetch.Ask(path, sprite);
         DateTime time = file.LastWriteTimeUtc;
         // Mutable editor assets must remain observable during a synchronous reload.
-        if (asset != null && time == recorded && file.Exists && file.IsReadOnly)
+        if (asset != null && time == recorded && file.Exists && (!ADOBase.isLevelEditor || file.IsReadOnly))
             stamps[id] = (path, size, internalAsset, time, asset);
         return time;
     }

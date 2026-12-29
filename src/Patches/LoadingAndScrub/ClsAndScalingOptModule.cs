@@ -262,13 +262,89 @@ public sealed class ClsAndScalingOptModule : IPotatoModule
         return code;
     }
 
-    public static void ScalePixels(Color[] source, int width, int height, Color[] output,
+    public static unsafe void ScalePixels(Color[] source, int width, int height, Color[] output,
         int newWidth, int newHeight, bool bilinear = true)
     {
         float rx = bilinear ? 1f / ((float)newWidth / (width - 1)) : (float)width / newWidth;
         float ry = bilinear ? 1f / ((float)newHeight / (height - 1)) : (float)height / newHeight;
+        int[] lefts = null;
+        float[] us = null;
+        bool canPin = width > 0 && height > 0 && newWidth > 0 && newHeight > 0 &&
+            source.LongLength >= (long)width * height && output.LongLength >= (long)newWidth * newHeight;
+        if (bilinear)
+        {
+            lefts = new int[newWidth];
+            us = new float[newWidth];
+            for (int x = 0; x < newWidth; ++x)
+            {
+                float fx = x * rx;
+                int left = (int)Mathf.Floor(fx);
+                lefts[x] = left;
+                us[x] = fx - left;
+                if ((uint)left >= (uint)(width - 1)) canPin = false;
+            }
+            if (canPin)
+            {
+                int maxTop = (int)Mathf.Floor((newHeight - 1) * ry);
+                if (height < 2 || (uint)maxTop >= (uint)(height - 1)) canPin = false;
+            }
+        }
+        else if (canPin)
+        {
+            lefts = new int[newWidth];
+            for (int x = 0; x < newWidth; ++x)
+            {
+                int col = (int)(rx * x);
+                lefts[x] = col;
+                if ((uint)col >= (uint)width) canPin = false;
+            }
+            if (canPin && (uint)(int)(ry * (newHeight - 1)) >= (uint)height) canPin = false;
+        }
         void Rows(int start, int end)
         {
+            if (canPin)
+            {
+                fixed (Color* src = source, dstBase = output)
+                fixed (int* lPtr = lefts)
+                fixed (float* uPtr = us)
+                {
+                    if (!bilinear)
+                    {
+                        for (int y = start; y < end; ++y)
+                        {
+                            Color* srcRow = src + (int)(ry * y) * width;
+                            Color* dstRow = dstBase + y * newWidth;
+                            for (int x = 0; x < newWidth; ++x)
+                                dstRow[x] = srcRow[lPtr[x]];
+                        }
+                        return;
+                    }
+                    for (int y = start; y < end; ++y)
+                    {
+                        float fy = y * ry;
+                        int top = (int)Mathf.Floor(fy);
+                        float v = fy - top;
+                        Color* row0 = src + top * width;
+                        Color* row1 = row0 + width;
+                        Color* dstRow = dstBase + y * newWidth;
+                        for (int x = 0; x < newWidth; ++x)
+                        {
+                            int left = lPtr[x];
+                            float u = uPtr[x];
+                            Color c00 = row0[left];
+                            Color c01 = row0[left + 1];
+                            Color c10 = row1[left];
+                            Color c11 = row1[left + 1];
+                            float r0 = c00.r + (c01.r - c00.r) * u, r1 = c10.r + (c11.r - c10.r) * u;
+                            float g0 = c00.g + (c01.g - c00.g) * u, g1 = c10.g + (c11.g - c10.g) * u;
+                            float b0 = c00.b + (c01.b - c00.b) * u, b1 = c10.b + (c11.b - c10.b) * u;
+                            float a0 = c00.a + (c01.a - c00.a) * u, a1 = c10.a + (c11.a - c10.a) * u;
+                            dstRow[x] = new Color(r0 + (r1 - r0) * v, g0 + (g1 - g0) * v, b0 + (b1 - b0) * v, a0 + (a1 - a0) * v);
+                        }
+                    }
+                }
+                return;
+            }
             for (int y = start; y < end; ++y)
             {
                 int dst = y * newWidth;
@@ -281,11 +357,11 @@ public sealed class ClsAndScalingOptModule : IPotatoModule
                 }
                 int top = (int)Mathf.Floor(y * ry);
                 float v = y * ry - top;
+                int rowBase = top * width;
                 for (int x = 0; x < newWidth; ++x)
                 {
-                    int left = (int)Mathf.Floor(x * rx);
-                    int p = top * width + left;
-                    float u = x * rx - left;
+                    int p = rowBase + lefts[x];
+                    float u = us[x];
                     output[dst + x] = Lerp(Lerp(source[p], source[p + 1], u),
                         Lerp(source[p + width], source[p + width + 1], u), v);
                 }
