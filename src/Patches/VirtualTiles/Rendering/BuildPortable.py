@@ -37,7 +37,7 @@ public static class Build
                 for (int i = 0; i < 4; i++)
                 {
                     string path = $"Assets/FilterFuse{i}.shader";
-                    File.WriteAllText(path, File.ReadAllText(path).Replace("#pragma disable_fastmath\n", ""));
+                    File.WriteAllText(path, File.ReadAllText(path).Replace("#pragma disable_fastmath", ""));
                 }
                 AssetDatabase.Refresh();
             }
@@ -112,7 +112,7 @@ float4 Head(float2 uv) {
     float time = _Head[0].x;
     float3 w = uv.yyx * float3(21.0, 29.0, 16.0);
     // The compiler would otherwise join the offsets of the two reads, unlike in the game's program.
-#if defined(SHADER_API_VULKAN) || defined(SHADER_API_D3D11)
+#ifdef SHADER_API_VULKAN
     // Changes nothing, but leaves only one multiplication that the driver can join to the sum.
     w.xy = max(w.xy, 0.0);
 #endif
