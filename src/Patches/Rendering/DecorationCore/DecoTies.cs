@@ -61,38 +61,80 @@ internal sealed partial class DecoStore
             offset += blend ? 74 : image ? 76 : particle ? 36 : type == LevelEventType.AddText ? 40 :
                 type != LevelEventType.AddObject ? 0 : ObjectTypeField.Get<ObjectDecorationType>(e) == ObjectDecorationType.Planet ? 644 : 652;
         }
-        int shift = Likely(keys, blends);
-        if (shift != 0) for (int id = 0; id < Count; id++) keys[id] = (keys[id] + shift) & 4095;
+        Settle(keys, blends);
         return keys;
+    }
+
+    // Only rows that share a depth have an order. So each set of rows that depths connect gets a first ID of its own. One for the
+    // whole chart would give a few depths an order that stock seldom shows, because it suits the many rows of another.
+    private void Settle(int[] keys, bool[] blends)
+    {
+        var parent = new int[Count];
+        for (int i = 0; i < Count; i++) parent[i] = i;
+        int Root(int id)
+        {
+            while (parent[id] != id) id = parent[id] = parent[parent[id]];
+            return id;
+        }
+        var depths = new Dictionary<int, HashSet<int>>();
+        var firsts = new Dictionary<int, int>();
+        void Meet(int slot, int id)
+        {
+            // Blended rows are drawn after all others of their depth.
+            slot = slot * 2 + (blends[id] ? 1 : 0);
+            if (firsts.TryGetValue(slot, out int first)) parent[Root(id)] = Root(first);
+            else firsts.Add(slot, id);
+            // Text and particles tie with no image.
+            if (states[id].Source?.eventType is not (LevelEventType.AddDecoration or LevelEventType.AddObject)) return;
+            if (!depths.TryGetValue(slot, out var rows)) depths.Add(slot, rows = new());
+            rows.Add(id);
+        }
+        for (int id = 0; id < Count; id++) if (states[id].Source is { } e) Meet(Slot(DepthField.Get<int>(e)), id);
+        if (Slots != null) foreach (var slot in Slots) foreach (int id in slot.Value) Meet(slot.Key, id);
+        var sets = new List<int[]>();
+        foreach (var rows in depths.Values)
+        {
+            if (rows.Count < 2) continue;
+            var ids = new int[rows.Count];
+            rows.CopyTo(ids);
+            System.Array.Sort(ids);
+            sets.Add(ids);
+        }
+        var joined = new Dictionary<int, List<int[]>>();
+        foreach (var ids in sets)
+        {
+            int root = Root(ids[0]);
+            if (!joined.TryGetValue(root, out var list)) joined.Add(root, list = new());
+            list.Add(ids);
+        }
+        var shifts = new Dictionary<int, int>();
+        foreach (var pair in joined) shifts.Add(pair.Key, Likely(keys, pair.Value));
+        for (int id = 0; id < Count; id++)
+            if (shifts.TryGetValue(Root(id), out int shift)) keys[id] = (keys[id] + shift) & 4095;
     }
 
     // A pair of one depth is in the wrong order for the first IDs that put the wrap between its rows. Close rows seldom are, and
     // they tend to belong together, so a pair counts by how rarely stock parts it. Each row looks at the last rows of its depth.
-    private int Likely(int[] keys, bool[] blends)
+    private static int Likely(int[] keys, List<int[]> sets)
     {
         const int Reach = 64, Half = 2048;
-        var recent = new Dictionary<int, (int[] Keys, int Count)>();
         var cost = new long[Half + 1];
-        for (int id = 0; id < Count; id++)
-        {
-            var e = states[id].Source;
-            if (e == null || e.eventType != LevelEventType.AddDecoration && e.eventType != LevelEventType.AddObject) continue;
-            int slot = Slot(DepthField.Get<int>(e)) * 2 + (blends[id] ? 1 : 0), key = keys[id];
-            if (!recent.TryGetValue(slot, out var last)) last = (new int[Reach], 0);
-            for (int i = System.Math.Min(last.Count, Reach) - 1; i >= 0; i--)
+        foreach (var ids in sets)
+            for (int n = 1; n < ids.Length; n++)
             {
-                // IDs count down: the shifts from one key's wrap up to the other's part them.
-                int gap = (last.Keys[i] - key) & 4095, from = gap < Half ? last.Keys[i] : key;
-                if (gap > Half) gap = 4096 - gap;
-                if (gap == 0 || gap == Half) continue;
-                int begin = ((4096 - from) & 4095) >> 1, end = begin + (gap >> 1), weight = Half - gap;
-                cost[begin] += weight;
-                if (end <= Half) cost[end] -= weight;
-                else { cost[Half] -= weight; cost[0] += weight; cost[end - Half] -= weight; }
+                int key = keys[ids[n]];
+                for (int i = n - 1; i >= 0 && i >= n - Reach; i--)
+                {
+                    // IDs count down: the shifts from one key's wrap up to the other's part them.
+                    int last = keys[ids[i]], gap = (last - key) & 4095, from = gap < Half ? last : key;
+                    if (gap > Half) gap = 4096 - gap;
+                    if (gap == 0 || gap == Half) continue;
+                    int begin = ((4096 - from) & 4095) >> 1, end = begin + (gap >> 1), weight = Half - gap;
+                    cost[begin] += weight;
+                    if (end <= Half) cost[end] -= weight;
+                    else { cost[Half] -= weight; cost[0] += weight; cost[end - Half] -= weight; }
+                }
             }
-            last.Keys[last.Count++ % Reach] = key;
-            recent[slot] = last;
-        }
         long sum = 0, best = long.MaxValue;
         int shift = 0;
         for (int i = 0; i < Half; i++)

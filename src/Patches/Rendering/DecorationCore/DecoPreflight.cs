@@ -299,6 +299,7 @@ internal sealed partial class DecoStore
         Reasons = new Reject[Count];
         Cause = new int[Count];
         Slots = new();
+        ties = null;
         var inert = new bool[Count];
         // A mask draws no colour, so it blocks its depth only when a move can turn it into an image.
         var source = new bool[Count];

@@ -86,6 +86,15 @@ internal sealed partial class VirtualFixture
             e["depth"] = i is 53 or 54 ? 5 : 100 + i;
         }
         Check(near.Ties[53] > near.Ties[54], "neighbours keep their usual order");
+        // A crowded depth takes the first ID that suits it. Two pairs elsewhere, each across another wrap, still keep their usual order.
+        var apart = new DecoStore(330);
+        for (int i = 0; i < apart.Count; i++)
+        {
+            var e = apart.At(i).Source = new LevelEvent(0, LevelEventType.AddDecoration);
+            e["decorationImage"] = "a.png";
+            e["depth"] = i % 27 < 2 ? 5 + i / 27 : 100;
+        }
+        for (int i = 0; i + 1 < apart.Count; i += 27) Check(apart.Ties[i] > apart.Ties[i + 1], $"pair {i} keeps its usual order");
         Check(Step(1199) == 76 && Step(1200) == 80 && Step(1201) == 76 && Step(1300) == 76 && Step(1301) == 40, "tie steps");
         Check(store.Ties[5] == store.Ties[1029], "tie period");
         DecoBatch.owner = store;
