@@ -14,7 +14,8 @@ internal static class GcPace
     private static bool playing, hooked;
     private static int cycles, seen = -1, checks;
     private static ulong normal;
-    private static long floor = long.MaxValue, limit;
+    // Starts at 0 so the first attempt after a load always collects the loading garbage.
+    private static long floor, limit;
 
     internal static void Tick(scrController controller)
     {

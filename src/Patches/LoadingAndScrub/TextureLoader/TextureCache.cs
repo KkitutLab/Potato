@@ -231,6 +231,12 @@ internal static unsafe class TextureCache
             Use(name, load);
             return true;
         }
+        catch (System.Threading.ThreadAbortException)
+        {
+            try { File.Delete(temporary); }
+            catch (Exception) { }
+            throw;
+        }
         catch (Exception ex)
         {
             directory = null;
