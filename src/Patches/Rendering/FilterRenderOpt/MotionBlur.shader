@@ -1,4 +1,4 @@
-// Direct3D 11. The motion blur of the game after its velocity and tile passes, bit for bit, with fewer reads.
+// The motion blur of the game after its velocity and tile passes, bit for bit, with fewer reads.
 // The tile pass stays the game's: it reads exactly between texels, so the driver's rounding decides which ones it gets.
 // 1. In every chart so far nothing stands in the depth texture. Then all depth terms are 1 and need no reads.
 // 2. While nothing moves by half a pixel, every sample would read the velocity of the pixel itself.
@@ -78,7 +78,6 @@ float Distance(float2 uv) { return 1.0 / (_ZBufferParams.x * _CameraDepthTexture
 #pragma vertex cover
 #pragma fragment frag
 #pragma target 5.0
-#pragma only_renderers d3d11
 RWTexture2D<float> _Seen : register(u1);
 [earlydepthstencil] float4 frag() : SV_Target0 {
     _Seen[uint2(0, 0)] = _Stamp;
@@ -92,14 +91,19 @@ RWTexture2D<float> _Seen : register(u1);
 #pragma vertex cover
 #pragma fragment frag
 #pragma target 4.0
-#pragma only_renderers d3d11
 float2 frag(float4 position : SV_Position) : SV_Target0 {
     int2 size;
     _PotatoTiles.GetDimensions(size.x, size.y);
     float2 best = 0.0;
+    // Equal velocities keep the last sample. GL texture rows run in the opposite direction.
+    #if UNITY_UV_STARTS_AT_TOP
+    const int dy = 1;
+    #else
+    const int dy = -1;
+    #endif
     [unroll] for (int x = 1; x >= -1; x--)
         [unroll] for (int y = 1; y >= -1; y--)
-            best = Longest(best, _PotatoTiles.Load(int3(clamp(int2(position.xy) + int2(x, y), 0, size - 1), 0)).xy);
+            best = Longest(best, _PotatoTiles.Load(int3(clamp(int2(position.xy) + int2(x, dy * y), 0, size - 1), 0)).xy);
     return best;
 }
             ENDHLSL
@@ -110,7 +114,6 @@ float2 frag(float4 position : SV_Position) : SV_Target0 {
 #pragma vertex shallow
 #pragma fragment frag
 #pragma target 4.0
-#pragma only_renderers d3d11
 float4 frag(Pixel i) : SV_Target0 {
     float2 x = i.uv, at = x;
     SAMPLES([unroll], _VelTex.SampleLevel(sampler_VelTex, y, 0).xy, behind = 1.0;)
@@ -123,7 +126,6 @@ float4 frag(Pixel i) : SV_Target0 {
 #pragma vertex shallow
 #pragma fragment frag
 #pragma target 4.0
-#pragma only_renderers d3d11
 float4 frag(Pixel i) : SV_Target0 {
     float2 x = i.uv, at = x;
     SAMPLES([unroll], vx, behind = 1.0;)
@@ -136,7 +138,6 @@ float4 frag(Pixel i) : SV_Target0 {
 #pragma vertex deep
 #pragma fragment frag
 #pragma target 4.0
-#pragma only_renderers d3d11
 float4 frag(Pixel i) : SV_Target0 {
     float2 x = i.uv, at = x;
     bool flip = _MainTex_TexelSize.y < 0.0;
