@@ -181,7 +181,7 @@ internal sealed class ChartBinaryCache
             if (count < 1 || (count - 1) * 4 > end - stream.Position) return false;
             var draft = new ChartDraft { LogicalFloorCount = count, Angles = new float[count - 1],
                 TwirlCount = reader.ReadInt32(), Version = reader.ReadInt32(),
-                TwirlBits = new ulong[(count + 63) >> 6], Presence = new ulong[(count + 63) >> 6] };
+                TwirlBits = new ulong[(count + 63) >> 6], Presence = new ulong[(count + 63) >> 6], Packed = bytes };
             Copy(draft.Angles);
             Copy(draft.TwirlBits);
             Copy(draft.Presence);
@@ -206,12 +206,9 @@ internal sealed class ChartBinaryCache
                 {
                     var row = new ActionRef { Floor = reader.ReadInt32(), Ordinal = reader.ReadInt32(),
                         TypeId = reader.ReadInt32(), Length = Size(32 << 20) };
-                    if (row.Length == 0) list.Add(row);
-                    else
-                    {
-                        draft.Append(list, row, bytes, (int)stream.Position);
-                        stream.Position += row.Length;
-                    }
+                    row.Offset = stream.Position;
+                    list.Add(row);
+                    stream.Position += row.Length;
                 }
             }
             if (stream.Position != end) return false;

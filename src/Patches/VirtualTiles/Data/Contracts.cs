@@ -221,6 +221,8 @@ internal sealed class ChartDraft : IDisposable
     private readonly List<byte[]> slabs = new();
     private const int Page = 1 << 20;
     private long length;
+    // The file of a cached chart. It takes the place of the slabs.
+    internal byte[] Packed;
 
     internal void Toggle(int floor)
     {
@@ -270,6 +272,11 @@ internal sealed class ChartDraft : IDisposable
     // The slab that holds the row, or a copy of a row that spans two.
     internal byte[] Record(ActionRef row, out int offset)
     {
+        if (Packed != null)
+        {
+            offset = (int)row.Offset;
+            return Packed;
+        }
         int index = (int)(row.Offset / Page);
         offset = (int)(row.Offset % Page);
         var bytes = slabs[index];
@@ -289,6 +296,7 @@ internal sealed class ChartDraft : IDisposable
     public void Dispose()
     {
         slabs.Clear();
+        Packed = null;
         Actions.Clear();
         Decorations.Clear();
         Mixed.Clear();

@@ -290,7 +290,7 @@ internal static partial class StreamingChartLoader
         }
 
         // As MiniJSON: a word with a decimal point is a float, any other an int, and what does not parse is zero.
-        private float Number()
+        private float Number(bool read = true)
         {
             int n = 0;
             bool negative = Peek() == '-';
@@ -316,6 +316,7 @@ internal static partial class StreamingChartLoader
                 pos++;
                 c = Peek();
             } while (!WordEnd(c));
+            if (!read) return 0;
             int bucket = 0;
             for (int i = 0; i < n; i++) bucket = (bucket * 31 + number[i]) & 255;
             var cached = decimalKeys[bucket];
@@ -664,7 +665,7 @@ internal static partial class StreamingChartLoader
                 return;
             }
             if (c == '"') { Quoted(); return; }
-            if (c == '-' || (uint)(c - '0') <= 9) { Number(); return; }
+            if (c == '-' || (uint)(c - '0') <= 9) { Number(false); return; }
             int n = 0;
             for (; !WordEnd(c); c = Peek())
             {
