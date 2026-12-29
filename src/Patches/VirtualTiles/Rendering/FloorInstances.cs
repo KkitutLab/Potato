@@ -98,7 +98,7 @@ internal sealed class FloorPage
     internal readonly Slot[] Slots = new Slot[Capacity];
     internal readonly Run[] Runs = new Run[BoundsHierarchy.LeafSize];
     internal readonly uint[] Unsettled = new uint[Words], Holes = new uint[Words], Ticking = new uint[Words], Deferred = new uint[Words],
-        Lit = new uint[Words];
+        Lit = new uint[Words], Reshaped = new uint[Words];
     internal readonly Vector3[] Min = new Vector3[Words], Max = new Vector3[Words];
     internal readonly List<Material> Materials = new(8);
     internal int First = -1, End, LightEnd, Low, Stamp, RunCount, Vertices, Indices, BoundsDirty, Idle;
@@ -125,6 +125,7 @@ internal sealed class FloorPage
         Array.Clear(Ticking, 0, Words);
         Array.Clear(Deferred, 0, Words);
         Array.Clear(Lit, 0, Words);
+        Array.Clear(Reshaped, 0, Words);
         BoundsDirty = (1 << Words) - 1;
         LastFrame = int.MinValue;
         RunCount = Idle = 0;
@@ -136,6 +137,32 @@ internal sealed class FloorPage
     {
         if (value) bits[i >> 5] |= 1u << i;
         else bits[i >> 5] &= ~(1u << i);
+    }
+
+    // A body with the same indices as before replaces only vertices.
+    internal void Reshape(int i, Template mesh)
+    {
+        var old = Slots[i].Body;
+        if (ReferenceEquals(old, mesh)) return;
+        if (old != null && mesh != null && old.Vertices.Length == mesh.Vertices.Length &&
+            ReferenceEquals(old.Indices, mesh.Indices)) Set(Reshaped, i, true);
+        else ShapeDirty = true;
+    }
+
+    // The slots that Reshape marked since the last call, as one range. False without any.
+    internal bool TakeReshaped(out int low, out int high)
+    {
+        low = -1;
+        high = -1;
+        for (int word = 0; word < Words; word++)
+            for (uint bits = Reshaped[word]; bits != 0; bits &= bits - 1)
+            {
+                high = word * 32 + FloorInstances.Low(bits);
+                if (low < 0) low = high;
+            }
+        if (low < 0) return false;
+        Array.Clear(Reshaped, 0, Words);
+        return true;
     }
 
     // Index offsets in painter order: each body after the light two floors ahead that ties with it.

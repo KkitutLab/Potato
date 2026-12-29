@@ -363,7 +363,7 @@ internal sealed partial class VirtualFloorRenderer
                 mesh = BodyTemplate(floor, pose.Style, width, length, true);
                 if (mesh == templates.Simple || !mesh.Valid) return Break(page, id, true, song);
             }
-            page.ShapeDirty |= !edge && !ReferenceEquals(s.Body, mesh);
+            if (!edge) page.Reshape(i, mesh);
             s.Body = mesh;
             s.Style = pose.Style;
             s.Shaped = true;

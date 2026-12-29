@@ -32,6 +32,7 @@ internal sealed partial class VirtualFixture
             scrFloor.randomOffsets = Enumerable.Range(0, 4096).Select(_ => new Vector4(F(), F(), F(), F())).ToList();
             Ranges45();
             Runs45();
+            Reshape45();
             Submeshes45();
             Cache45();
             Upload45(1);
@@ -228,6 +229,92 @@ internal sealed partial class VirtualFixture
         c.Icon = page.Runs[0].Main;
         Check(!run.Join(c) && !run.Covers(c) && run.Covers(b), "second icon must split");
         Console.WriteLine("4.5 page submeshes: A/B/A order, boundary lights and icon runs PASS");
+    }
+
+    private static IntPtr shapes45;
+    private static long[] mesh45;
+
+    private static bool Uploaded45(int ___v, int first = 0)
+    {
+        Marshal.Copy(shapes45, mesh45, first * 5, ___v * 5);
+        return false;
+    }
+
+    private static bool Built45(ref int ___v, ref int ___ix)
+    {
+        Marshal.Copy(shapes45, mesh45, 0, ___v * 5);
+        ___v = ___ix = 0;
+        return false;
+    }
+
+    // Styles of equal topology replace vertices in place. The result must match a new mesh.
+    private static void Reshape45()
+    {
+        var type = typeof(VirtualDrawBuffers);
+        var buffers = FormatterServices.GetUninitializedObject(type);
+        shapes45 = Marshal.AllocHGlobal(ushort.MaxValue * 40);
+        AccessTools.Field(type, "indices").SetValue(buffers, new int[ushort.MaxValue * 6]);
+        var set = new System.Reflection.Emit.DynamicMethod("shapes", null, new[] { typeof(object), typeof(IntPtr) }, type, true);
+        var il = set.GetILGenerator();
+        il.Emit(System.Reflection.Emit.OpCodes.Ldarg_0);
+        il.Emit(System.Reflection.Emit.OpCodes.Ldarg_1);
+        il.Emit(System.Reflection.Emit.OpCodes.Stfld, AccessTools.Field(type, "shapePtr"));
+        il.Emit(System.Reflection.Emit.OpCodes.Ret);
+        set.Invoke(null, new[] { buffers, shapes45 });
+        var harmony = new Harmony("reshape45");
+        harmony.Patch(AccessTools.Method(type, "UploadVertices"), prefix: new HarmonyMethod(typeof(VirtualFixture), nameof(Uploaded45)));
+        harmony.Patch(AccessTools.Method(type, "UploadShapes"), prefix: new HarmonyMethod(typeof(VirtualFixture), nameof(Built45)));
+        try
+        {
+            var random = new System.Random(46);
+            var turns = new float[300];
+            for (int i = 0; i < turns.Length; i++) turns[i] = random.Next(8) * 45;
+            using var s = Tiny(turns);
+            var styles = new[] { TrackStyle.Neon, TrackStyle.Minimal, TrackStyle.Standard, TrackStyle.Neon, TrackStyle.Minimal, TrackStyle.Gems };
+            for (int i = 0; i < 60; i++)
+            {
+                int lo = random.Next(290), hi = Math.Min(299, lo + random.Next(i % 7 == 0 ? 300 : 12));
+                s.Add(Recolor45(i, lo, hi, "ffffff", styles[random.Next(styles.Length)], 0), i);
+            }
+            Build(s);
+            s.Seek(0, 0, new VirtualFixture());
+            var pages = new Pages45(s);
+            var light = FloorTemplateCache.Quad(new Rect(-1, -1, 2, 2), new Rect(0, 0, 1, 1));
+            var kept = new[] { new long[ushort.MaxValue * 5], new long[ushort.MaxValue * 5] };
+            var fresh = new long[ushort.MaxValue * 5];
+            int full = 0, partial = 0;
+            for (int i = 1; i <= 2400; i++)
+            {
+                Step45(s, i / 60d);
+                var drawn = pages.Draw(i / 60d, Pages45.View(0, 10000));
+                for (int k = 0; k < drawn.Count; k++)
+                {
+                    var page = drawn[k];
+                    bool dirty = page.MeshDirty, some = page.TakeReshaped(out int low, out int high);
+                    if (!dirty && !some) continue;
+                    mesh45 = kept[k];
+                    if (dirty) { full++; Rebuild(page); }
+                    else
+                    {
+                        partial++;
+                        AccessTools.Method(type, "Reshape").Invoke(buffers, new object[] { page, light, null, low, high });
+                    }
+                    page.MeshDirty = false;
+                    mesh45 = fresh;
+                    Rebuild(page);
+                    Check(kept[k].AsSpan(0, page.Vertices * 5).SequenceEqual(fresh.AsSpan(0, page.Vertices * 5)), $"reshaped page {k} at step {i}");
+                }
+            }
+            Check(partial > 10 && full > 2, $"{partial} partial and {full} full meshes");
+            Console.WriteLine($"page meshes: {partial} partial updates match new meshes PASS");
+
+            void Rebuild(FloorPage page) => AccessTools.Method(type, "Build").Invoke(buffers, new object[] { page, light, null });
+        }
+        finally
+        {
+            harmony.UnpatchAll("reshape45");
+            Marshal.FreeHGlobal(shapes45);
+        }
     }
 
     [DllImport("__Internal")]

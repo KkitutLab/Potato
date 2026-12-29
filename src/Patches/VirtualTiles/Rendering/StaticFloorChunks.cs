@@ -82,9 +82,11 @@ internal sealed partial class VirtualDrawBuffers
         if (page.MeshDirty)
         {
             Build(page, light, chunk.Writable());
+            page.TakeReshaped(out _, out _);
             page.MeshDirty = false;
             page.RunsDirty = true;
         }
+        else if (page.TakeReshaped(out int low, out int high)) Reshape(page, light, chunk.Mesh, low, high);
         if (!chunk.Bound || !chunk.State.SamePaint(state))
         {
             chunk.Owner.layer = layer;
@@ -161,6 +163,34 @@ internal sealed partial class VirtualDrawBuffers
         UploadShapes(mesh);
     }
 
+    // Replaces the vertices of the bodies from low to high. The mesh keeps its indices and runs.
+    private void Reshape(FloorPage page, Template light, Mesh mesh, int low, int high)
+    {
+        int start = page.Index * FloorInstances.PageRecords, first = 0, lit = light?.Vertices.Length ?? 0;
+        v = 0;
+        for (int i = page.Bodies - 1; i >= low; i--)
+        {
+            bool lamp = i + 2 < page.Count;
+            if (i > high)
+            {
+                first += (lamp ? lit : 0) + (page.Slots[i].Body?.Vertices.Length ?? 0);
+                continue;
+            }
+            if (lamp) AddVertices(light, start + FloorInstances.LightBase + i + 2);
+            AddVertices(page.Slots[i].Body, start + i);
+        }
+        UploadVertices(mesh, first);
+        v = 0;
+    }
+
+    private unsafe void UploadVertices(Mesh mesh, int first)
+    {
+        mesh.SetVertexBufferData(NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<ShapeVertex>(shapePtr, v, Allocator.None),
+            0, first, v, 0, Quiet);
+        FloorGpuStats.VertexUploads++;
+        FloorGpuStats.VertexBytes += (long)v * ShapeWords * 8;
+    }
+
     // One 40-byte vertex: position, white, edge UV with the record index in w, local UV.
     private const int ShapeWords = 5;
     private static readonly VertexAttributeDescriptor[] shapeLayout =
@@ -173,10 +203,10 @@ internal sealed partial class VirtualDrawBuffers
     private NativeArray<ulong> shapes;
     private unsafe ulong* shapePtr;
 
-    private unsafe void AddShape(Template part, int record)
+    private unsafe void AddVertices(Template part, int record)
     {
         if (part == null) return;
-        int n = part.Vertices.Length, m = part.Indices.Length;
+        int n = part.Vertices.Length;
         float index = record;
         ulong white = 0xFFFFFFFFUL << 32, tail = (ulong)*(uint*)&index << 32;
         ulong* at = shapePtr + v * ShapeWords;
@@ -191,21 +221,28 @@ internal sealed partial class VirtualDrawBuffers
                 at[4] = *(ulong*)(local + i);
             }
         }
+        v += n;
+    }
+
+    private unsafe void AddShape(Template part, int record)
+    {
+        if (part == null) return;
+        int m = part.Indices.Length, first = v;
+        AddVertices(part, record);
         // A chunk has at most 65,535 vertices. The array holds two indices per element here.
         fixed (int* from = part.Indices, array = indices)
         {
             ushort* to = (ushort*)array + ix;
             // Four indices at a time. No part can carry.
-            ulong all = (ulong)(uint)v * 0x0001000100010001UL;
+            ulong all = (ulong)(uint)first * 0x0001000100010001UL;
             int i = 0;
             for (; i + 3 < m; i += 4)
             {
                 ulong a = *(ulong*)(from + i), b = *(ulong*)(from + i + 2);
                 *(ulong*)(to + i) = ((uint)(a | a >> 16) | (b | b >> 16) << 32) + all;
             }
-            for (; i < m; i++) to[i] = (ushort)(v + from[i]);
+            for (; i < m; i++) to[i] = (ushort)(first + from[i]);
         }
-        v += n;
         ix += m;
     }
 
@@ -223,17 +260,14 @@ internal sealed partial class VirtualDrawBuffers
         for (int i = 0, total = mesh.subMeshCount; i < total; i++) mesh.SetSubMesh(i, default, Quiet);
         mesh.SetVertexBufferParams(v, shapeLayout);
         mesh.SetIndexBufferParams(ix, IndexFormat.UInt16);
-        mesh.SetVertexBufferData(NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<ShapeVertex>(shapePtr, v, Allocator.None),
-            0, 0, v, 0, Quiet);
+        UploadVertices(mesh, 0);
         fixed (int* ip = indices)
             mesh.SetIndexBufferData(NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<ushort>(ip, ix, Allocator.None),
                 0, 0, ix, Quiet);
         Uploads++;
         IndexUploads++;
         FloorGpuStats.Rebuilds++;
-        FloorGpuStats.VertexUploads++;
         FloorGpuStats.IndexUploads++;
-        FloorGpuStats.VertexBytes += (long)v * ShapeWords * 8;
         FloorGpuStats.IndexBytes += (long)ix * 2;
         v = ix = 0;
     }
