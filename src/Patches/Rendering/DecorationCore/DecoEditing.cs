@@ -31,7 +31,7 @@ internal sealed partial class DecoStore
 
     internal int EditCount => edits.Count;
     private static PropertyControl_DecorationsList List => ADOBase.editor ? ADOBase.editor.propertyControlDecorationsList : null;
-    private static bool HideAll => List is { } list && list && hideAll(list);
+    private static bool HideAll => given is { } known ? known.HideAll : List is { } list && list && hideAll(list);
     private static bool LockAll => List is { } list && list && lockAll(list);
     // Publish restores the selection while the session is still returning.
     internal static bool Editing => EditorSession.Current is

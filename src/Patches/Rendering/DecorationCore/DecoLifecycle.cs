@@ -268,11 +268,16 @@ internal sealed partial class DecoStore
         foreach (var e in game.decorations)
         {
             if (!Include(e)) continue;
-            store.states[next].Source = e;
-            store.sources.TryAdd(e, next);
-            store.Index(next++, TagField.Get<string>(e));
+            store.Add(next++, e);
         }
         return store;
+    }
+
+    private void Add(int id, LevelEvent e)
+    {
+        states[id].Source = e;
+        sources.TryAdd(e, id);
+        Index(id, TagField.Get<string>(e));
     }
 
     private static bool Include(LevelEvent e) => e.active && (!ADOBase.levelIsMikoSkip ||

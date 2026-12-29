@@ -119,9 +119,9 @@ internal sealed partial class DecoStore
         internal Interval(int id, double start, double end) => (Id, Start, End) = (id, start, end);
     }
 
-    private static bool FreeOrder => Persistence.forceVisualSettings || GCS.practiceMode;
+    private static bool FreeOrder => given is { } known ? known.FreeOrder : Persistence.forceVisualSettings || GCS.practiceMode;
 
-    private static bool NormalSpeed(bool scene) => scnGame.instance?.levelData?.pitch == 100 &&
+    private static bool NormalSpeed(bool scene) => given is { } known ? known.NormalSpeed : scnGame.instance?.levelData?.pitch == 100 &&
         (!scene || !GCS.speedTrialMode && GCS.currentSpeedTrial == 1 &&
             (!ADOBase.isLevelEditor || ADOBase.editor.playbackSpeed == 1));
 

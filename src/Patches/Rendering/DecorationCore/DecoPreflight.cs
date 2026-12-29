@@ -58,7 +58,7 @@ internal sealed partial class DecoStore
     // the sorting layer of the players' planets, where no image is.
     private static bool Unsorted(LevelEvent e) => e.eventType == E.AddObject && ObjectTypeField.Get<ObjectDecorationType>(e) switch
     {
-        ObjectDecorationType.Planet => scnGame.instance?.levelData?.legacyTween == true,
+        ObjectDecorationType.Planet => given is { } known ? known.LegacyTween : scnGame.instance?.levelData?.legacyTween == true,
         ObjectDecorationType.PlayerBubble => true,
         _ => false
     };
@@ -174,8 +174,9 @@ internal sealed partial class DecoStore
     {
         if (string.IsNullOrWhiteSpace(text)) return true;
         var e = s.Source;
-        var level = scnGame.instance?.levelData;
-        if (level == null || level.version > 12 ||
+        var (version, camZoom) = given is { } known ? (known.Version, known.CamZoom) :
+            scnGame.instance?.levelData is { } level ? (level.version, level.camZoom) : (int.MaxValue, 0);
+        if (version > 12 ||
             GDMiniJSON.Json.Deserialize("{" + text.Trim() + "}") is not Dictionary<string, object> { Count: 1 } root ||
             !root.TryGetValue("scrLockToCamera", out var component) ||
             component is not Dictionary<string, object> { Count: 3 } fields ||
@@ -185,7 +186,7 @@ internal sealed partial class DecoStore
         var size = ScaleField.Get<Vector2>(e);
         bool migratedRotation = rotation && Math.Abs(size.x - size.y) < .001f;
         if (LockRotationField.Get<bool>(e) != migratedRotation ||
-            LockScaleField.Get<bool>(e) != scale || scale && ScaleMultiplierField.Get<float>(e) != level.camZoom / 240f ||
+            LockScaleField.Get<bool>(e) != scale || scale && ScaleMultiplierField.Get<float>(e) != camZoom / 240f ||
             !e.ContainsKey("lockPos") || LockPosField.Get<bool>(e) != position ||
             position && !ParallaxField.Get<Vector2>(e).Equals(new Vector2(100, 100))) return false;
         s.ChildPosition = position;
@@ -287,12 +288,13 @@ internal sealed partial class DecoStore
 
     private static bool StockText(scrDecorationManager manager)
     {
+        if (given is { } known) return known.StockText;
         var text = manager?.prefab_textDecoration?.GetComponent<scrTextDecoration>()?.text;
         return manager is null || text && text.material.renderQueue == 3000;
     }
 
     // Edit classifies the initial state only. Nothing moves until Play.
-    internal bool[] Classify(VirtualFloorStore floors, bool edit = false, bool interleave = true)
+    internal bool[] Classify(VirtualFloorStore floors, bool edit = false, bool interleave = true, bool? floorObjects = null)
     {
         Reasons = new Reject[Count];
         Cause = new int[Count];
@@ -307,7 +309,8 @@ internal sealed partial class DecoStore
         var independentScale = new bool[Count];
         var drawable = new HashSet<long>(Count);
         var manifest = Restrictions(floors, edit);
-        if (manager is not null) kit ??= FloorObjectKit.Create(manager);
+        if (manager is not null && floorObjects == null) kit ??= FloorObjectKit.Create(manager);
+        bool withKit = floorObjects ?? kit != null;
         bool stockText = StockText(manager);
         layered = interleave ? new bool[Count] : null;
         int lastSlot = int.MinValue;
@@ -374,7 +377,7 @@ internal sealed partial class DecoStore
                             DecorationBlendMode.Overlay or DecorationBlendMode.SoftLight or DecorationBlendMode.Multiply) ? Reject.Blend : Reject.None;
                 }
             }
-            if (kit != null && type == E.AddObject && FloorObject.Supports(e)) { own = Reject.None; states[id].External = true; }
+            if (withKit && type == E.AddObject && FloorObject.Supports(e)) { own = Reject.None; states[id].External = true; }
             if (own != Reject.None) RejectRow(id, own);
             else if (manifest.Script) RejectRow(id, Reject.NativeReader);
             hidden[id] = idle[id] = !e.visible;
