@@ -26,7 +26,7 @@ internal static class FilterIdle
         {
             if (!idle(effect)) return false;
             if (name == null) return true;
-            if (!original) original = Shader.Find("CameraFilterPackLegacy/" + name);
+            if (!original) original = Shader.Find(name);
             return original && ReferenceEquals(current(effect), original);
         }
     }
@@ -55,12 +55,14 @@ internal static class FilterIdle
         Add<CameraFilterPackLegacy_Blur_GaussianBlur>("Blur_GaussianBlur", true, e => e.SCShader, e => e.Size == 0f);
         Add<CameraFilterPackLegacy_Distortion_FishEye>("Distortion_FishEye", true, e => e.SCShader, e => e.Distortion == .5f);
         Add<CameraMotionBlur>(null, false, null, FilterChain.Still);
+        // 100 samples at the pixel itself. A larger FastFilter shrinks the picture first.
+        Add<CameraFilterPack_Blur_Movie>("CameraFilterPack/Blur_Movie", false, e => e.SCShader, e => e.Radius == 0f && e.FastFilter == 1);
         // The game itself only copies the picture then.
         Add<VideoBloom>(null, false, null, e => e.MasterAmount == 0f || e.MediumAmount == 0f && e.LargeAmount == 0f);
     }
 
     private static void Add<T>(string name, bool opaque, Func<T, Shader> current, Func<T, bool> idle) where T : MonoBehaviour =>
-        Rules.Add(typeof(T), new Rule(name, opaque, current == null ? null : e => current((T)e), e => idle((T)e)));
+        Rules.Add(typeof(T), new Rule(name == null || name.Contains("/") ? name : "CameraFilterPackLegacy/" + name, opaque, current == null ? null : e => current((T)e), e => idle((T)e)));
 
     // True for the filters of the game's own filter event, whose colours never depend on alpha.
     internal static bool Blind(Type type) => type == typeof(VideoBloom) || type == typeof(CameraMotionBlur) ||

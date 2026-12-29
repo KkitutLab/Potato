@@ -80,7 +80,7 @@ internal static class FilterFusion
     {
         hooked.Clear();
         types.Clear();
-        // Only filters with a rule or a program can be skipped, by the module that rewrites them. GrayScale, both legacy blurs,
+        // Only filters with a rule or a program can be skipped, by the module that rewrites them. GrayScale, both legacy blurs, Blur_Movie,
         // CameraMotionBlur and VideoBloom ask inside their rewritten body instead, so the pass counter still sees every call.
         var fuse = new HarmonyMethod(typeof(FilterRenderOptModule), nameof(FilterRenderOptModule.Fuse)) { priority = Priority.First };
         var redirect = new HarmonyMethod(typeof(FilterFusion), nameof(Redirect)) { priority = Priority.First };
