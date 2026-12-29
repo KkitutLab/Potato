@@ -122,9 +122,9 @@ internal sealed partial class EditorDocument
             int twinCount = 0;
             foreach (var d in decoded)
             {
-                var vals = d.Values; var cps = d.Copies;
-                for (int i = 0; i < cps.Length; i++)
-                    if (cps[i] != null && !ReferenceEquals(cps[i], vals[i])) twinCount++;
+                if (d.Rows == draft.Decorations) continue;
+                foreach (var copy in d.Copies)
+                    if (copy != null) twinCount++;
             }
             twins = new(twinCount);
             watch.Restart();
@@ -188,7 +188,7 @@ internal sealed partial class EditorDocument
                     decoration |= e.IsDecoration;
                     if (draft.Version <= 16) raw = MigrateRow(e, raw, draft.Version);
                 }
-                bool later = e != null && ReferenceEquals(copies[i], e);
+                bool later = isDecoList && e != null && ReferenceEquals(copies[i], e);
                 if (copies[i] != null && !later) twins.Add(e, copies[i]);
                 if (decoration)
                 {
@@ -316,6 +316,8 @@ internal sealed partial class EditorDocument
                         if (!edit) continue;
                         // The game gets the decoded decoration itself, and the document decodes its own when it needs one.
                         if (rows == draft.Decorations && values[i].IsDecoration) copies[i] = Private(values[i]);
+                        // The game and the document share a move, as they do when it starts as an outline.
+                        else if (row.TypeId == (int)E.MoveDecorations && InFacade(values[i])) copies[i] = Private(values[i]);
                         else if (InFacade(values[i])) copies[i] = Twin(values[i], copier);
                         continue;
                     }
