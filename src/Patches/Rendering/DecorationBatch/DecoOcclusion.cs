@@ -307,8 +307,8 @@ internal static partial class DecoBatch
 #if POTATO_PROFILE
             if (DecoGpuStats.NoOcclusion) { ResetOcclusion(); return; }
 #endif
-            // The camera must clear old depths, and the page order must be the draw order.
-            if (!planar || Camera.clearFlags == CameraClearFlags.Nothing) { ResetOcclusion(); return; }
+            // The page order must be the draw order.
+            if (!planar) { ResetOcclusion(); return; }
             screen = Camera.projectionMatrix * Camera.worldToCameraMatrix;
             screenValid = true;
             if (screen.m20 != 0 || screen.m21 != 0 || screen.m22 == 0 || screen.m30 != 0 || screen.m31 != 0 || screen.m32 != 0 || screen.m33 != 1)
@@ -327,7 +327,8 @@ internal static partial class DecoBatch
                 else age = 0;
             }
             ApplyFullCover(coverRank);
-            if (cornerCount == 0) { Occlude(false); return; }
+            // Old depths would hide rows. A row over the whole view needs no depth.
+            if (cornerCount == 0 || Camera.clearFlags == CameraClearFlags.Nothing) { Occlude(false); return; }
             int n = Math.Max(cornerCount, submittedCount);
             for (int i = cornerCount; i < n; i++) corners[i] = default;
             bool same = submittedCount == cornerCount;
@@ -353,7 +354,7 @@ internal static partial class DecoBatch
             // A screen copy at this depth comes before its rows and still needs everything below them.
             if (direct[page] is not { Copies: false } || copyAtSlot[page]) return false;
             ref var s = ref owner.At(id);
-            if ((mask & 1 << s.Layer) == 0 || s.Color.a != 1 || s.Opacity != 1 || s.Blend != DecorationBlendMode.None || s.Mask != MaskingType.None) return false;
+            if ((mask & 1 << s.Layer) == 0 || Whole(s.Color.a * s.Opacity) != 1 || s.Blend != DecorationBlendMode.None || s.Mask != MaskingType.None) return false;
             return s.Tile.x == 1 && s.Tile.y == 1 || SolidFormat(rows[id].Image?.Texture);
         }
 
