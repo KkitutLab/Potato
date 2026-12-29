@@ -236,20 +236,29 @@ internal sealed partial class VirtualFixture
     private static IntPtr shapes45;
     private static long[] mesh45;
 
+    private static ushort[] triangles45;
+
     private static bool Uploaded45(int ___v, int first = 0)
     {
-        Marshal.Copy(shapes45, mesh45, first * 5, ___v * 5);
+        Marshal.Copy(shapes45 + first * 40, mesh45, first * 5, (___v - first) * 5);
         return false;
     }
 
-    private static bool Built45(ref int ___v, ref int ___ix)
+    private static bool Reindexed45(int[] ___indices, int ___ix, int first)
     {
+        MemoryMarshal.Cast<int, ushort>(___indices).Slice(first, ___ix - first).CopyTo(triangles45.AsSpan(first));
+        return false;
+    }
+
+    private static bool Built45(int[] ___indices, ref int ___v, ref int ___ix)
+    {
+        Reindexed45(___indices, ___ix, 0);
         Marshal.Copy(shapes45, mesh45, 0, ___v * 5);
         ___v = ___ix = 0;
         return false;
     }
 
-    // Styles of equal topology replace vertices in place. The result must match a new mesh.
+    // Styles that fit into the place of the old body replace it there. The result must match a new mesh.
     private static void Reshape45()
     {
         var type = typeof(VirtualDrawBuffers);
@@ -265,6 +274,7 @@ internal sealed partial class VirtualFixture
         set.Invoke(null, new[] { buffers, shapes45 });
         var harmony = new Harmony("reshape45");
         harmony.Patch(AccessTools.Method(type, "UploadVertices"), prefix: new HarmonyMethod(typeof(VirtualFixture), nameof(Uploaded45)));
+        harmony.Patch(AccessTools.Method(type, "UploadIndices"), prefix: new HarmonyMethod(typeof(VirtualFixture), nameof(Reindexed45)));
         harmony.Patch(AccessTools.Method(type, "UploadShapes"), prefix: new HarmonyMethod(typeof(VirtualFixture), nameof(Built45)));
         try
         {
@@ -284,7 +294,9 @@ internal sealed partial class VirtualFixture
             var light = FloorTemplateCache.Quad(new Rect(-1, -1, 2, 2), new Rect(0, 0, 1, 1));
             var kept = new[] { new long[ushort.MaxValue * 5], new long[ushort.MaxValue * 5] };
             var fresh = new long[ushort.MaxValue * 5];
-            int full = 0, partial = 0;
+            var keptIndices = new[] { new ushort[ushort.MaxValue * 12], new ushort[ushort.MaxValue * 12] };
+            var freshIndices = new ushort[ushort.MaxValue * 12];
+            int full = 0, partial = 0, smaller = 0;
             for (int i = 1; i <= 2400; i++)
             {
                 Step45(s, i / 60d);
@@ -295,6 +307,7 @@ internal sealed partial class VirtualFixture
                     bool dirty = page.MeshDirty, some = page.TakeReshaped(out int low, out int high);
                     if (!dirty && !some) continue;
                     mesh45 = kept[k];
+                    triangles45 = keptIndices[k];
                     if (dirty) { full++; Rebuild(page); }
                     else
                     {
@@ -303,11 +316,28 @@ internal sealed partial class VirtualFixture
                     }
                     page.MeshDirty = false;
                     mesh45 = fresh;
+                    triangles45 = freshIndices;
                     Rebuild(page);
+                    Check(keptIndices[k].AsSpan(0, page.Indices).SequenceEqual(freshIndices.AsSpan(0, page.Indices)), $"reindexed page {k} at step {i}");
+                    for (int slot = 0; slot < page.Bodies; slot++)
+                    {
+                        ref var body = ref page.Slots[slot];
+                        // Start is that of the light before the body.
+                        int from = body.Start + (slot + 2 < page.Count ? light.Indices.Length : 0);
+                        int corner = freshIndices[from] - body.Body.Indices[0], n = body.Body.Indices.Length;
+                        if (n < body.IndexRoom) smaller++;
+                        for (int at = 0; at < body.IndexRoom; at++)
+                        {
+                            int index = freshIndices[from + at];
+                            Check(at < n ? index == corner + body.Body.Indices[at] : index == corner, $"index {at} of body {slot} at step {i}");
+                            if (at < n) Check(fresh[index * 5] == MemoryMarshal.Cast<Vector3, long>(body.Body.Vertices.AsSpan(body.Body.Indices[at], 1))[0] &&
+                                BitConverter.Int32BitsToSingle((int)(fresh[index * 5 + 3] >> 32)) == page.Index * FloorInstances.PageRecords + slot, $"vertex {index} of body {slot}");
+                        }
+                    }
                     Check(kept[k].AsSpan(0, page.Vertices * 5).SequenceEqual(fresh.AsSpan(0, page.Vertices * 5)), $"reshaped page {k} at step {i}");
                 }
             }
-            Check(partial > 10 && full > 2, $"{partial} partial and {full} full meshes");
+            Check(partial > 10 && full > 1 && smaller > 100, $"{partial} partial and {full} full meshes, {smaller} smaller bodies");
             Console.WriteLine($"page meshes: {partial} partial updates match new meshes PASS");
 
             void Rebuild(FloorPage page) => AccessTools.Method(type, "Build").Invoke(buffers, new object[] { page, light, null });

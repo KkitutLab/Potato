@@ -85,7 +85,7 @@ internal sealed partial class VirtualDrawBuffers
         {
             Build(page, light, chunk.Writable());
             page.TakeReshaped(out _, out _);
-            page.MeshDirty = false;
+            page.MeshDirty = page.Reindexed = false;
             page.RunsDirty = true;
         }
         else if (page.TakeReshaped(out int low, out int high)) Reshape(page, light, chunk.Mesh, low, high);
@@ -158,39 +158,53 @@ internal sealed partial class VirtualDrawBuffers
         {
             // Unity draws the sprite shader first when a light ties with the body two floors behind it.
             if (i + 2 < page.Count) AddShape(light, start + FloorInstances.LightBase + i + 2);
-            AddShape(page.Slots[i].Body, start + i);
+            AddBody(page.Slots[i], start + i);
         }
         if (page.First == 0)
             for (int i = Math.Min(1, page.Count - 1); i >= 0; i--) AddShape(light, start + FloorInstances.LightBase + i);
         UploadShapes(mesh);
     }
 
-    // Replaces the vertices of the bodies from low to high. The mesh keeps its indices and runs.
+    // Replaces the bodies from low to high. The mesh keeps its size and runs, and mostly its indices.
     private void Reshape(FloorPage page, Template light, Mesh mesh, int low, int high)
     {
-        int start = page.Index * FloorInstances.PageRecords, first = 0, lit = light?.Vertices.Length ?? 0;
-        v = 0;
-        for (int i = page.Bodies - 1; i >= low; i--)
+        int start = page.Index * FloorInstances.PageRecords, lit = light?.Vertices.Length ?? 0, litIndices = light?.Indices.Length ?? 0;
+        v = ix = 0;
+        for (int i = page.Bodies - 1; i > high; i--)
         {
             bool lamp = i + 2 < page.Count;
-            if (i > high)
-            {
-                first += (lamp ? lit : 0) + (page.Slots[i].Body?.Vertices.Length ?? 0);
-                continue;
-            }
-            if (lamp) AddVertices(light, start + FloorInstances.LightBase + i + 2);
-            AddVertices(page.Slots[i].Body, start + i);
+            v += (lamp ? lit : 0) + page.Slots[i].VertexRoom;
+            ix += (lamp ? litIndices : 0) + page.Slots[i].IndexRoom;
+        }
+        int first = v, firstIndex = ix;
+        for (int i = high; i >= low; i--)
+        {
+            if (i + 2 < page.Count) AddShape(light, start + FloorInstances.LightBase + i + 2);
+            AddBody(page.Slots[i], start + i);
         }
         UploadVertices(mesh, first);
-        v = 0;
+        if (page.Reindexed) UploadIndices(mesh, firstIndex);
+        page.Reindexed = false;
+        v = ix = 0;
     }
 
+    // Both buffers from first to the end of what was added.
     private unsafe void UploadVertices(Mesh mesh, int first)
     {
-        mesh.SetVertexBufferData(NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<ShapeVertex>(shapePtr, v, Allocator.None),
-            0, first, v, 0, Quiet);
+        mesh.SetVertexBufferData(NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<ShapeVertex>(shapePtr + first * ShapeWords, v - first,
+            Allocator.None), 0, first, v - first, 0, Quiet);
         FloorGpuStats.VertexUploads++;
-        FloorGpuStats.VertexBytes += (long)v * ShapeWords * 8;
+        FloorGpuStats.VertexBytes += (long)(v - first) * ShapeWords * 8;
+    }
+
+    private unsafe void UploadIndices(Mesh mesh, int first)
+    {
+        fixed (int* ip = indices)
+            mesh.SetIndexBufferData(NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<ushort>((ushort*)ip + first, ix - first,
+                Allocator.None), 0, first, ix - first, Quiet);
+        IndexUploads++;
+        FloorGpuStats.IndexUploads++;
+        FloorGpuStats.IndexBytes += (long)(ix - first) * 2;
     }
 
     // One 40-byte vertex: position, white, edge UV with the record index in w, local UV.
@@ -248,6 +262,18 @@ internal sealed partial class VirtualDrawBuffers
         ix += m;
     }
 
+    // A body smaller than its place leaves vertices that nothing uses, and triangles without area.
+    private unsafe void AddBody(in FloorPage.Slot s, int record)
+    {
+        int end = v + s.VertexRoom, stop = ix + s.IndexRoom;
+        ushort corner = (ushort)v;
+        AddShape(s.Body, record);
+        for (ulong* at = shapePtr + v * ShapeWords, last = shapePtr + end * ShapeWords; at < last; at++) *at = 0;
+        v = end;
+        fixed (int* array = indices)
+            for (; ix < stop; ix++) ((ushort*)array)[ix] = corner;
+    }
+
     private unsafe void UploadShapes(Mesh mesh)
     {
         if (v == 0 || ix == 0)
@@ -263,14 +289,9 @@ internal sealed partial class VirtualDrawBuffers
         mesh.SetVertexBufferParams(v, shapeLayout);
         mesh.SetIndexBufferParams(ix, IndexFormat.UInt16);
         UploadVertices(mesh, 0);
-        fixed (int* ip = indices)
-            mesh.SetIndexBufferData(NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<ushort>(ip, ix, Allocator.None),
-                0, 0, ix, Quiet);
+        UploadIndices(mesh, 0);
         Uploads++;
-        IndexUploads++;
         FloorGpuStats.Rebuilds++;
-        FloorGpuStats.IndexUploads++;
-        FloorGpuStats.IndexBytes += (long)ix * 2;
         v = ix = 0;
     }
 

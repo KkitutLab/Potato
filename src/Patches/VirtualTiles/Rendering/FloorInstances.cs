@@ -56,6 +56,8 @@ internal sealed class FloorPage
         internal TrackStyle Style;
         // Styles are the bits of those that Reach covers.
         internal int Start, Run, LightFrame, Styles;
+        // The vertices and indices that the page's mesh holds for this body.
+        internal int VertexRoom, IndexRoom;
         // Tracked slots own their LightState. A hole is drawn by the dynamic path at its own order.
         internal bool Shaped, Shown, LightOn, Tracked, Hole, Phase;
     }
@@ -108,7 +110,7 @@ internal sealed class FloorPage
     internal double Song;
     internal PoseStamp Pose;
     internal Bounds Bounds;
-    internal bool Ready, ShapeDirty, LayoutDirty, MeshDirty, RunsDirty, BoundsMoved, Before, Broken, Permanent, Empty;
+    internal bool Ready, ShapeDirty, LayoutDirty, MeshDirty, RunsDirty, BoundsMoved, Before, Broken, Permanent, Empty, Reindexed;
     internal VirtualDrawBuffers.Chunk Batch;
 
     internal FloorPage(int index) => Index = index;
@@ -133,7 +135,7 @@ internal sealed class FloorPage
         LastFrame = int.MinValue;
         RunCount = Idle = 0;
         ShapeDirty = BoundsMoved = true;
-        Ready = Broken = Permanent = Before = false;
+        Ready = Broken = Permanent = Before = Reindexed = false;
     }
 
     internal static void Set(uint[] bits, int i, bool value)
@@ -142,14 +144,19 @@ internal sealed class FloorPage
         else bits[i >> 5] &= ~(1u << i);
     }
 
-    // A body with the same indices as before replaces only vertices.
+    // A body with the same indices as before replaces only vertices. One that fits into its place replaces its indices too.
     internal void Reshape(int i, Template mesh)
     {
-        var old = Slots[i].Body;
+        ref var s = ref Slots[i];
+        var old = s.Body;
         if (ReferenceEquals(old, mesh)) return;
-        if (old != null && mesh != null && old.Vertices.Length == mesh.Vertices.Length &&
-            ReferenceEquals(old.Indices, mesh.Indices)) Set(Reshaped, i, true);
-        else ShapeDirty = true;
+        if (old == null || mesh == null || mesh.Vertices.Length > s.VertexRoom || mesh.Indices.Length > s.IndexRoom)
+        {
+            ShapeDirty = true;
+            return;
+        }
+        Set(Reshaped, i, true);
+        Reindexed |= old.Vertices.Length != mesh.Vertices.Length || !ReferenceEquals(old.Indices, mesh.Indices);
     }
 
     // The slots that Reshape marked since the last call, as one range. False without any.
@@ -177,8 +184,8 @@ internal sealed class FloorPage
         {
             ref var s = ref Slots[i];
             s.Start = Indices;
-            Vertices += s.Body?.Vertices.Length ?? 0;
-            Indices += s.Body?.Indices.Length ?? 0;
+            Vertices += s.VertexRoom = s.Body?.Vertices.Length ?? 0;
+            Indices += s.IndexRoom = s.Body?.Indices.Length ?? 0;
             if (i + 2 >= Count) continue;
             Vertices += lightVertices;
             Indices += lightIndices;
