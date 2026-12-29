@@ -22,6 +22,10 @@ static partial class Program
         Require(!Visible(), "transparent legacy sprite");
         s.Color = Color.white;
         Require(Visible(), "mirrored reveal");
+        s.Opacity = .0019f;
+        Require(!Visible(), "alpha that rounds to zero");
+        s.Opacity = .002f;
+        Require(Visible(), "alpha of one byte");
         store.Restore(0);
         Require(!Visible(), "restore");
         s.Native = (scrDecoration)FormatterServices.GetUninitializedObject(typeof(scrVisualDecoration));

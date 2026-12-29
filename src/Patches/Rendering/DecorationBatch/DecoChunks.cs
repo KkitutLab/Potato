@@ -1321,7 +1321,7 @@ internal static partial class DecoBatch
             new(Whole(s.Color.r), Whole(s.Color.g), Whole(s.Color.b), Whole(s.Color.a * s.Opacity));
 
         // The engine clamps and rounds halves up, unlike Color32. Without the clamp an opacity of 4000% turns a soft edge solid.
-        private static float Whole(float v) => !(v > 0f) ? 0f : v >= 1f ? 1f : (int)((float)(v * 255f) + .5f) / 255f;
+        internal static float Whole(float v) => !(v > 0f) ? 0f : v >= 1f ? 1f : (int)((float)(v * 255f) + .5f) / 255f;
 
         private static void Corners(Shape shape, out Vector2 a, out Vector2 b, out Vector2 c, out Vector2 d) =>
             (a, b, c, d) = shape.Alternate ? (shape.B, shape.C, shape.D, shape.A) : (shape.A, shape.B, shape.C, shape.D);

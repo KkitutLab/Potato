@@ -310,7 +310,7 @@ internal static partial class DecoBatch
     }
 
     private static bool Visible(in DecoState s) => s.Visible && !s.ForceHide &&
-        s.Color.a * s.Opacity > 0 && s.Scale.x != 0 && s.Scale.y != 0;
+        View.Whole(s.Color.a * s.Opacity) != 0 && s.Scale.x != 0 && s.Scale.y != 0;
 
     private static int LayerValue(int sortingLayerId)
     {
