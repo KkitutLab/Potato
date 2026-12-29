@@ -162,8 +162,13 @@ public sealed partial class DOTweenBatchAndHudHandlesModule
     private static void FadePair(scrHitTextMesh mesh)
     {
         Kill(mesh.text, false);
-        Kill(mesh.xPerfectBorder, false);
-        LabelColor(mesh.xPerfectBorder, LastColor(mesh));
+        if (mesh.xPerfectBorder.gameObject.activeSelf)
+        {
+            Kill(mesh.xPerfectBorder, false);
+            LabelColor(mesh.xPerfectBorder, LastColor(mesh));
+        }
+        else if (groups.TryGetValue(mesh.xPerfectBorder, out var bg) && (bg.uncertain || bg.handles.Count != 0))
+            Kill(mesh.xPerfectBorder, false);
     }
 
     private static void Punch(Transform transform, Vector3 punch, float duration, int vibrato, float elasticity,
@@ -271,6 +276,28 @@ public sealed partial class DOTweenBatchAndHudHandlesModule
         return c;
     }
 
+    private static bool ResetErrorMeter(scrHitErrorMeter __instance, ErrorMeterTick[] ___cachedTicks,
+        ErrorMeterShape ___meterShape, ref float ___averageAngle)
+    {
+        ResetMeter();
+        if (!fastMeterReset || ___cachedTicks == null) return true;
+        foreach (var obj in ___cachedTicks)
+        {
+            obj.rectTransform.rotation = Quaternion.identity;
+            obj.rectTransform.anchoredPosition = Vector2.zero;
+        }
+        ___averageAngle = 0f;
+        if (__instance.handImage)
+        {
+            __instance.handImage.rectTransform.rotation = Quaternion.identity;
+            if (___meterShape == ErrorMeterShape.Curved)
+                __instance.handImage.rectTransform.anchoredPosition = Vector2.zero;
+            else if (___meterShape == ErrorMeterShape.Straight)
+                __instance.handImage.rectTransform.anchoredPosition = new Vector2(0f, -62f);
+        }
+        return false;
+    }
+
     private static void ResetMeter()
     {
         foreach (var tick in fading) tick.Clear();
@@ -296,6 +323,7 @@ public sealed partial class DOTweenBatchAndHudHandlesModule
         playing.Clear();
         pooled.Clear();
         textFrame = -1;
+        textCursor = 0;
         frameText = null;
         framePool = null;
     }

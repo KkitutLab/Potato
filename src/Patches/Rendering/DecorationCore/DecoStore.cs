@@ -40,19 +40,24 @@ internal sealed partial class DecoStore
     internal ref DecoState At(int id) => ref states[id];
 
     private readonly DecoState[] states, initial;
-    private Dictionary<string, int[]> resolved = new(StringComparer.Ordinal);
-    private Dictionary<string, List<int>> tags = new(StringComparer.Ordinal);
+    private Dictionary<string, int[]> resolved;
+    private Dictionary<string, List<int>> tags;
     private Dictionary<LevelEvent, int> sources;
     private readonly List<int> union = new();
     private readonly int[] seen, versions;
     private int generation, bgSortingLayer, defaultSortingLayer;
     private bool sortingLayersReady;
 
-    internal DecoStore(int count)
+    internal DecoStore(int count, bool allocateMaps = true)
     {
         states = new DecoState[count];
         initial = new DecoState[count];
-        sources = new(count);
+        if (allocateMaps)
+        {
+            resolved = new(StringComparer.Ordinal);
+            tags = new(StringComparer.Ordinal);
+            sources = new(count);
+        }
         seen = new int[count];
         versions = new int[count];
     }

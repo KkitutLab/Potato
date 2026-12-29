@@ -51,9 +51,12 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
     private static ConditionalWeakTable<PlanetRenderer, Appearance> appearances = new();
     private static TextGenerator generator;
     [ThreadStatic] private static int measurementDepth;
-    [ThreadStatic] private static TagQuery lastQuery;
+    [ThreadStatic] private static TagQuery[] queryRing;
+    [ThreadStatic] private static int nextQuery;
     [ThreadStatic] private static TagCursor spareCursor;
     [ThreadStatic] private static TagUnion[] unions;
+    [ThreadStatic] private static Dictionary<string, TagUnion> singleUnions;
+    [ThreadStatic] private static int singleUnionGen;
     [ThreadStatic] private static int nextUnion;
     [ThreadStatic] private static int[] slots;
     private static readonly AccessTools.FieldRef<List<scrDecoration>, int> listVersion =
@@ -350,10 +353,15 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
 
     public static IEnumerable<scrDecoration> OrderedTags(scrDecorationManager manager, List<string> tags)
     {
-        var query = lastQuery;
-        if (query == null || !ReferenceEquals(query.Manager, manager) || query.Tags != tags)
-            lastQuery = query = new TagQuery(manager, tags);
-        return query;
+        var ring = queryRing ??= new TagQuery[16];
+        for (int i = 0; i < ring.Length; i++)
+        {
+            var q = ring[i];
+            if (q != null && ReferenceEquals(q.Manager, manager) && ReferenceEquals(q.Tags, tags)) return q;
+        }
+        var created = new TagQuery(manager, tags);
+        ring[nextQuery++ & 15] = created;
+        return created;
     }
 
     private sealed class TagQuery : IEnumerable<scrDecoration>
@@ -392,14 +400,27 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
             var tags = query.Tags;
             if (listVersion == null || tags.Count > 128 || query.Manager.taggedDecorations.Comparer != EqualityComparer<string>.Default)
                 return null;
-            var cache = unions ??= new TagUnion[4];
-            foreach (var entry in cache)
+            int gen = LevelLifecycle.DecorationGeneration;
+            if (tags.Count == 1)
             {
-                if (entry == null || entry.Generation != LevelLifecycle.DecorationGeneration ||
-                    entry.Names.Length != tags.Count) continue;
-                int i = 0;
-                while (i < tags.Count && tags[i] == entry.Names[i]) i++;
-                if (i == tags.Count) return entry;
+                string single = tags[0];
+                if (single == null) return null;
+                if (singleUnionGen != gen) { singleUnions?.Clear(); singleUnionGen = gen; }
+                if (singleUnions != null && singleUnions.TryGetValue(single, out var hit) && hit.Generation == gen)
+                    return hit;
+            }
+            else
+            {
+                var cache = unions ??= new TagUnion[32];
+                string first = tags.Count > 0 ? tags[0] : null;
+                foreach (var entry in cache)
+                {
+                    if (entry == null || entry.Generation != gen || entry.Names.Length != tags.Count) continue;
+                    if (tags.Count > 0 && entry.Names[0] != first) continue;
+                    int i = 1;
+                    while (i < tags.Count && tags[i] == entry.Names[i]) i++;
+                    if (i >= tags.Count) return entry;
+                }
             }
 
             var union = new TagUnion(tags);
@@ -446,7 +467,17 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
                 group.End = items.Count;
             }
             union.Items = items.ToArray();
-            cache[nextUnion++ & 3] = union;
+            if (tags.Count == 1)
+            {
+                singleUnions ??= new Dictionary<string, TagUnion>(StringComparer.Ordinal);
+                if (singleUnions.Count >= 512) singleUnions.Clear();
+                singleUnions[tags[0]] = union;
+            }
+            else
+            {
+                var cache = unions ??= new TagUnion[32];
+                cache[nextUnion++ & 31] = union;
+            }
             return union;
         }
     }
@@ -468,6 +499,7 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
             if (active != null && listVersion(active) != version)
             {
                 unions = null;
+                singleUnions?.Clear();
                 throw new InvalidOperationException("Collection was modified; enumeration operation may not execute.");
             }
             if (index == end) return NextGroup();
@@ -491,9 +523,13 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
                 if (union == null || union.Generation != LevelLifecycle.DecorationGeneration ||
                     union.Groups[group].Source != source || (found && (source == null || listVersion(source) != union.Groups[group].Version)))
                 {
-                    if (union != null && unions != null)
-                        for (int i = 0; i < unions.Length; i++)
-                            if (unions[i] == union) unions[i] = null;
+                    if (union != null)
+                    {
+                        if (union.Names.Length == 1) singleUnions?.Remove(union.Names[0]);
+                        else if (unions != null)
+                            for (int i = 0; i < unions.Length; i++)
+                                if (unions[i] == union) unions[i] = null;
+                    }
                     live = Remaining().GetEnumerator();
                     return live.MoveNext();
                 }
@@ -537,8 +573,9 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
 
     internal static void InvalidateTags()
     {
-        lastQuery = null;
+        queryRing = null;
         unions = null;
+        singleUnions?.Clear();
         InvalidateIndex();
     }
 

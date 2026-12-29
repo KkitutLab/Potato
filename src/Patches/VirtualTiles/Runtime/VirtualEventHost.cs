@@ -93,13 +93,12 @@ internal sealed class VirtualEventHost : IVirtualSink, IDisposable
     }
 
     private static bool Claimed(in VirtualEvent e, HashSet<int> tags) =>
-        e.Manual || e.ConditionalMask != 0 || tags.Contains(e.FloorId);
+        e.Manual || e.ConditionalMask != 0 || (tags.Count > 0 && tags.Contains(e.FloorId));
 
     private static bool LogicalCamera(in VirtualEvent e, bool claimed) =>
         e.Type == E.MoveCamera && !claimed && e.SourceId >= 0;
 
-    private static readonly HashSet<E> stock = new((E[])Enum.GetValues(typeof(E)));
-    private static bool NeedsPeers(E type) => type == E.SetInputEvent || !stock.Contains(type);
+    private static bool NeedsPeers(E type) => type == E.SetInputEvent || !EventRouteTable.IsKnown(type);
 
     internal static void Validate(VirtualFloorStore store, LevelData data, float pitch)
     {
@@ -201,7 +200,7 @@ internal sealed class VirtualEventHost : IVirtualSink, IDisposable
                 float offset = e.DegreeOffset - source.GetFloat("angleOffset");
                 fx = scnGame.ApplyEvent(source, level.bpm, pitch, Pool.Slots, offset, id);
                 // Extensions can handle the event directly without returning a native effect.
-                if (!fx && !stock.Contains(e.Type)) continue;
+                if (!fx && !EventRouteTable.IsKnown(e.Type)) continue;
                 if (!fx) throw new InvalidOperationException("No native handler for " + e.Type);
                 if (f.plusEffects.Count > first + 1) nested.Add(e.Key, f.plusEffects[first]);
             }
@@ -227,8 +226,9 @@ internal sealed class VirtualEventHost : IVirtualSink, IDisposable
                     fx.disableIfMinFx = e.DisableIfMin;
                     fx.disableIfMaxFx = e.DisableIfMax;
                     fx.duration = e.Duration;
-                    if (!string.IsNullOrEmpty(source.GetString("eventTag")))
-                        foreach (var tag in source.GetString("eventTag").Split(' '))
+                    string eventTag = source.GetString("eventTag");
+                    if (!string.IsNullOrEmpty(eventTag))
+                        foreach (var tag in eventTag.Split(' '))
                             if (Game.decManager.hitboxEventTagDecorations.TryGetValue(tag, out var decos))
                                 foreach (var deco in decos) deco.hitboxEvents.Add(fx);
                 }

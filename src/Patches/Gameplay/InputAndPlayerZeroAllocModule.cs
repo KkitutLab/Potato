@@ -171,8 +171,12 @@ public sealed class InputAndPlayerZeroAllocModule : IPotatoModule
     public void OnResetCaches()
     {
         mappings = new();
+        lastFilterKeys = null;
+        lastFilterAllowed = null;
+        lastFilterFiltered = null;
         hitboxes = null;
         inputEvents = null;
+        introLoaded = null;
         RefreshInputGuards();
     }
 
@@ -198,14 +202,23 @@ public sealed class InputAndPlayerZeroAllocModule : IPotatoModule
         harmony.Patch(Method<ffxSetInputEventPlus>("Decode", typeof(ADOFAI.LevelEvent)), prefix: Patch(nameof(FoundInputEvent)));
         harmony.Patch(Method<ffxSetInputEventPlus>("StartEffect", typeof(scrPlanet)), prefix: Patch(nameof(FoundInputEvent)));
         if (RenderGuard.Exclusive(AccessTools.PropertyGetter(typeof(ADOBase), nameof(ADOBase.sceneName))))
+        {
+            SceneManager.sceneLoaded -= OnSceneLoaded;
+            SceneManager.sceneLoaded += OnSceneLoaded;
+            SceneManager.sceneUnloaded -= OnSceneUnloaded;
+            SceneManager.sceneUnloaded += OnSceneUnloaded;
+            introLoaded = null;
             harmony.Patch(AccessTools.PropertyGetter(typeof(ADOBase), nameof(ADOBase.playerIsOnIntroScene)),
                 prefix: Patch(nameof(Intro)));
+        }
         harmony.Patch(Method<scrMarginTracker>("GetHitsWithWeights", typeof(HitMargin[])), prefix: Patch(nameof(WeightedHits)));
         harmony.Patch(Method<scrMarginTracker>("GetDeaths"), prefix: Patch(nameof(Deaths)));
         harmony.Patch(Method<scrController>("Start_Rewind", typeof(int)), postfix: Patch(nameof(ReserveMargins)));
         foreach (var name in new[] { nameof(HitMarginHelper.IsPlayerHitMargin), nameof(HitMarginHelper.IsPerfect),
-                     nameof(HitMarginHelper.IsCounted) })
+                     nameof(HitMarginHelper.IsCounted), nameof(HitMarginHelper.IsFail) })
             harmony.Patch(AccessTools.DeclaredMethod(typeof(HitMarginHelper), name), transpiler: Patch(nameof(MarginTests)));
+        harmony.Patch(AccessTools.DeclaredMethod(typeof(HitMarginHelper), nameof(HitMarginHelper.ToXScore)),
+            prefix: Patch(nameof(FastXScore)));
         harmony.Patch(Method<scrController>("ProcessKeyInputs", typeof(long)), transpiler: Patch(nameof(Players)));
         if (RenderGuard.Exclusive(Method<scrPlayerManager>("GetEnumerator")))
             foreach (string name in new[] { "Update", "PlayerControl_Update" })
@@ -231,10 +244,21 @@ public sealed class InputAndPlayerZeroAllocModule : IPotatoModule
             if (tracker.hitMargins.Capacity < floors.Count) tracker.hitMargins.Capacity = floors.Count;
     }
 
+    private static bool? introLoaded;
+    private static void OnSceneLoaded(Scene scene, LoadSceneMode mode)
+    {
+        if (mode == LoadSceneMode.Single) introLoaded = scene.name == "scnIntro";
+        else if (scene.name == "scnIntro") introLoaded = true;
+    }
+    private static void OnSceneUnloaded(Scene scene)
+    {
+        if (scene.name == "scnIntro") introLoaded = null;
+    }
+
     // Hit reads the scene name twice. Let stock resolve loading/additive scenes if the intro exists.
     private static bool Intro(ref bool __result)
     {
-        if (SceneManager.GetSceneByName("scnIntro").IsValid()) return true;
+        if (introLoaded ??= SceneManager.GetSceneByName("scnIntro").IsValid()) return true;
         __result = false;
         return false;
     }
@@ -362,15 +386,57 @@ public sealed class InputAndPlayerZeroAllocModule : IPotatoModule
         }
     }
 
+    private static readonly double[] MarginWeights = BuildMarginWeights();
+    private static readonly int XScoresCount = HitMarginHelper.HitMarginXScores.Count;
+    private static readonly int[] XScores = BuildXScores();
+
+    private static double[] BuildMarginWeights()
+    {
+        int max = 0;
+        foreach (var kv in HitMarginHelper.PlayerHitMarginWeights)
+            if ((int)kv.Key > max) max = (int)kv.Key;
+        var table = new double[max + 1];
+        foreach (var kv in HitMarginHelper.PlayerHitMarginWeights)
+            if ((int)kv.Key >= 0) table[(int)kv.Key] = kv.Value;
+        return table;
+    }
+
+    private static int[] BuildXScores()
+    {
+        var src = HitMarginHelper.HitMarginXScores;
+        int max = 0;
+        foreach (var kv in src)
+            if ((int)kv.Key > max) max = (int)kv.Key;
+        var table = new int[max + 1];
+        foreach (var kv in src)
+            if ((int)kv.Key >= 0) table[(int)kv.Key] = kv.Value;
+        return table;
+    }
+
+    private static bool FastXScore(HitMargin __0, ref int __result)
+    {
+        int index = (int)__0;
+        if ((uint)index < (uint)XScores.Length && HitMarginHelper.HitMarginXScores.Count == XScoresCount)
+        {
+            __result = XScores[index];
+            return false;
+        }
+        return true;
+    }
+
     // CalculatePercentAcc runs after each hit. Preserve the caller's order and repeated margins.
     private static bool WeightedHits(scrMarginTracker __instance, HitMargin[] __0, ref double __result)
     {
         if (__0 == null) return true;
         double total = 0;
+        var counts = __instance.hitMarginsCount;
+        var weights = MarginWeights;
         foreach (var margin in __0)
         {
-            HitMarginHelper.PlayerHitMarginWeights.TryGetValue(margin, out double weight);
-            total += __instance.hitMarginsCount[(int)margin] * weight;
+            int idx = (int)margin;
+            double weight = (uint)idx < (uint)weights.Length ? weights[idx] :
+                (HitMarginHelper.PlayerHitMarginWeights.TryGetValue(margin, out double w) ? w : 0d);
+            total += counts[idx] * weight;
         }
         __result = total;
         return false;
@@ -583,12 +649,26 @@ public sealed class InputAndPlayerZeroAllocModule : IPotatoModule
         internal HashSet<KeyCode> allowed;
     }
 
+    private static readonly AccessTools.FieldRef<HashSet<KeyCode>, int> HashSetVersion = FindHashSetVersion();
+    private static KeyCode[] lastFilterKeys, lastFilterFiltered;
+    private static HashSet<KeyCode> lastFilterAllowed;
+    private static int lastFilterVersion, lastFilterCount;
+
+    private static AccessTools.FieldRef<HashSet<KeyCode>, int> FindHashSetVersion()
+    {
+        var field = AccessTools.Field(typeof(HashSet<KeyCode>), "_version") ?? AccessTools.Field(typeof(HashSet<KeyCode>), "m_version");
+        return field != null && field.FieldType == typeof(int) ? AccessTools.FieldRefAccess<HashSet<KeyCode>, int>(field) : null;
+    }
+
     private static KeyCode[] Filter(KeyCode[] keys, HashSet<KeyCode> allowed, ButtonState state)
     {
         // The caller already cleared and stamped the held-key cache. Releases still need a full scan.
         if (fastHeld && state == ButtonState.IsDown && !Input.anyKey || fastWentDown && state == ButtonState.WentDown && !Input.anyKeyDown)
             return Array.Empty<KeyCode>();
         if (allowed.Count == 0 || !RDInput.useKeyLimiter) return keys;
+        if (HashSetVersion != null && ReferenceEquals(keys, lastFilterKeys) && ReferenceEquals(allowed, lastFilterAllowed) &&
+            HashSetVersion(allowed) == lastFilterVersion && allowed.Count == lastFilterCount)
+            return lastFilterFiltered;
         var map = mappings.GetOrCreateValue(keys);
         if (map.allowed != null && map.allowed.Count == allowed.Count)
         {
@@ -599,7 +679,16 @@ public sealed class InputAndPlayerZeroAllocModule : IPotatoModule
             {
                 int i = 0;
                 while (i < keys.Length && keys[i] == map.source[i]) ++i;
-                if (i == keys.Length) return map.filtered;
+                if (i == keys.Length)
+                {
+                    if (HashSetVersion != null)
+                    {
+                        lastFilterKeys = keys; lastFilterAllowed = allowed;
+                        lastFilterVersion = HashSetVersion(allowed); lastFilterCount = allowed.Count;
+                        lastFilterFiltered = map.filtered;
+                    }
+                    return map.filtered;
+                }
             }
         }
         map.source = (KeyCode[])keys.Clone();
@@ -607,7 +696,14 @@ public sealed class InputAndPlayerZeroAllocModule : IPotatoModule
         using var list = ScratchList<KeyCode>.Rent();
         foreach (var key in keys)
             if (allowed.Contains(key)) list.Value.Add(key);
-        return map.filtered = list.Value.ToArray();
+        var result = map.filtered = list.Value.ToArray();
+        if (HashSetVersion != null)
+        {
+            lastFilterKeys = keys; lastFilterAllowed = allowed;
+            lastFilterVersion = HashSetVersion(allowed); lastFilterCount = allowed.Count;
+            lastFilterFiltered = result;
+        }
+        return result;
     }
 
     private static bool NoJoystick(ButtonState __0, ref int __result)

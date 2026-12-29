@@ -168,6 +168,38 @@ internal static class VirtualAudioBridge
         return false;
     }
 
+    private static readonly string[] HoldStartNames = BuildHoldNames<HoldStartSound>("sndHeldbeatStart");
+    private static readonly string[] HoldLoopNames = BuildHoldNames<HoldLoopSound>("sndHeldbeatLoop");
+    private static readonly string[] HoldMidNames = BuildHoldNames<HoldMidSound>("sndHeldbeatMid");
+    private static readonly string[] HoldEndNames = BuildHoldNames<HoldEndSound>("sndHeldbeatEnd");
+
+    private static string[] BuildHoldNames<T>(string prefix) where T : struct, Enum
+    {
+        var values = (T[])Enum.GetValues(typeof(T));
+        int max = 0;
+        foreach (var v in values)
+        {
+            int iv = Convert.ToInt32(v);
+            if (iv > max) max = iv;
+        }
+        var names = new string[max + 1];
+        foreach (var v in values)
+        {
+            int iv = Convert.ToInt32(v);
+            if (iv >= 0) names[iv] = prefix + v;
+        }
+        return names;
+    }
+
+    private static string HoldStartName(HoldStartSound s) =>
+        (uint)s < (uint)HoldStartNames.Length ? HoldStartNames[(int)s] ?? "sndHeldbeatStart" + s : "sndHeldbeatStart" + s;
+    private static string HoldLoopName(HoldLoopSound s) =>
+        (uint)s < (uint)HoldLoopNames.Length ? HoldLoopNames[(int)s] ?? "sndHeldbeatLoop" + s : "sndHeldbeatLoop" + s;
+    private static string HoldMidName(HoldMidSound s) =>
+        (uint)s < (uint)HoldMidNames.Length ? HoldMidNames[(int)s] ?? "sndHeldbeatMid" + s : "sndHeldbeatMid" + s;
+    private static string HoldEndName(HoldEndSound s) =>
+        (uint)s < (uint)HoldEndNames.Length ? HoldEndNames[(int)s] ?? "sndHeldbeatEnd" + s : "sndHeldbeatEnd" + s;
+
     // The game reads a sound from disk when it first schedules it, in the middle of the song.
     private static void LoadClips(scrConductor c)
     {
@@ -180,10 +212,10 @@ internal static class VirtualAudioBridge
         void Hit(HitSound sound) { if (sound != HitSound.None) Load(AudioAndHitsoundOptModule.HitName(sound)); }
         void Hold(HoldStartSound start, HoldLoopSound loop, HoldMidSound mid, HoldEndSound end)
         {
-            if (start != HoldStartSound.None) Load("sndHeldbeatStart" + start);
-            if (loop != HoldLoopSound.None) Load("sndHeldbeatLoop" + loop);
-            if (mid != HoldMidSound.None) Load("sndHeldbeatMid" + mid);
-            if (end != HoldEndSound.None) Load("sndHeldbeatEnd" + end);
+            if (start != HoldStartSound.None) Load(HoldStartName(start));
+            if (loop != HoldLoopSound.None) Load(HoldLoopName(loop));
+            if (mid != HoldMidSound.None) Load(HoldMidName(mid));
+            if (end != HoldEndSound.None) Load(HoldEndName(end));
         }
         Hit(c.hitSound);
         foreach (var change in Store.Sounds)
@@ -334,12 +366,12 @@ internal static class VirtualAudioBridge
             double a = start + f.EntryTime / pitch, b = start + next.EntryTime / pitch;
             if (!f.MidSpin && a + offset > now)
             {
-                if (s.Start != HoldStartSound.None) yield return new Sound("sndHeldbeatStart" + s.Start, a + offset, s.Volume);
-                if (s.Loop != HoldLoopSound.None) yield return new Sound("sndHeldbeatLoop" + s.Loop, a + offset, s.Volume, b + offset);
+                if (s.Start != HoldStartSound.None) yield return new Sound(HoldStartName(s.Start), a + offset, s.Volume);
+                if (s.Loop != HoldLoopSound.None) yield return new Sound(HoldLoopName(s.Loop), a + offset, s.Volume, b + offset);
             }
             if (s.Mid != HoldMidSound.None)
             {
-                string name = "sndHeldbeatMid" + s.Mid;
+                string name = HoldMidName(s.Mid);
                 double lead = s.Mid switch { HoldMidSound.Fuse => .107, HoldMidSound.SingSing => .212, _ => 0 };
                 double lo = a - lead + offset, hi = b - lead + offset;
                 float delay = s.Delay / pitch;
@@ -366,7 +398,7 @@ internal static class VirtualAudioBridge
             }
             double end = b - (s.End == HoldEndSound.Fuse ? .099 : 0) + offset;
             if (!f.MidSpin && s.End != HoldEndSound.None && end > now)
-                yield return new Sound("sndHeldbeatEnd" + s.End, end, s.Volume);
+                yield return new Sound(HoldEndName(s.End), end, s.Volume);
         }
     }
 

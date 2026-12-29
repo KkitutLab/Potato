@@ -143,7 +143,53 @@ internal sealed unsafe class HitsoundFft
                 px[jj] = tr;
                 px[jj + 1] = ti;
             }
-            for (int half = 1; half < n; half <<= 1)
+            if (n >= 2)
+            {
+                for (int a = 0; a < len; a += 4)
+                {
+                    float ar = px[a], ai = px[a + 1], br = px[a + 2], bi = px[a + 3];
+                    px[a] = ar + br;
+                    px[a + 1] = ai + bi;
+                    px[a + 2] = ar - br;
+                    px[a + 3] = ai - bi;
+                }
+            }
+            if (n >= 4)
+            {
+                if (inverse)
+                {
+                    for (int a = 0; a < len; a += 8)
+                    {
+                        float a0r = px[a], a0i = px[a + 1], b0r = px[a + 4], b0i = px[a + 5];
+                        px[a] = a0r + b0r;
+                        px[a + 1] = a0i + b0i;
+                        px[a + 4] = a0r - b0r;
+                        px[a + 5] = a0i - b0i;
+                        float a1r = px[a + 2], a1i = px[a + 3], b1r = px[a + 6], b1i = px[a + 7];
+                        px[a + 2] = a1r - b1i;
+                        px[a + 3] = a1i + b1r;
+                        px[a + 6] = a1r + b1i;
+                        px[a + 7] = a1i - b1r;
+                    }
+                }
+                else
+                {
+                    for (int a = 0; a < len; a += 8)
+                    {
+                        float a0r = px[a], a0i = px[a + 1], b0r = px[a + 4], b0i = px[a + 5];
+                        px[a] = a0r + b0r;
+                        px[a + 1] = a0i + b0i;
+                        px[a + 4] = a0r - b0r;
+                        px[a + 5] = a0i - b0i;
+                        float a1r = px[a + 2], a1i = px[a + 3], b1r = px[a + 6], b1i = px[a + 7];
+                        px[a + 2] = a1r + b1i;
+                        px[a + 3] = a1i - b1r;
+                        px[a + 6] = a1r - b1i;
+                        px[a + 7] = a1i + b1r;
+                    }
+                }
+            }
+            for (int half = 4; half < n; half <<= 1)
             {
                 int step = n / (half << 1);
                 int span = half << 1;
@@ -184,6 +230,7 @@ internal sealed unsafe class HitsoundConvolver
     private float[] outChunkVol;
     private long next = long.MinValue;
     private long stageStart = long.MinValue;
+    private bool tailActive;
 
     // Max single-hit volume for each 64-sample chunk of the most recent Render call (0 when no hit landed).
     internal float[] ChunkVolumes => outChunkVol;
@@ -302,7 +349,7 @@ internal sealed unsafe class HitsoundConvolver
         if (start != next)
         {
             // Started or moved: rebuild only the history blocks each clip actually spans.
-            Array.Clear(tail, 0, tail.Length);
+            if (tailActive) { Array.Clear(tail, 0, tail.Length); tailActive = false; }
             foreach (var train in trains)
             {
                 Array.Clear(train.Filled, 0, train.Filled.Length);
@@ -380,46 +427,98 @@ internal sealed unsafe class HitsoundConvolver
                     int s = baseSlot - p;
                     if (s < 0) s += len;
                     if (!train.Filled[s]) continue;
-                    if (!any) { Array.Clear(sum, 0, sumLen); any = true; }
                     fixed (float* px = train.Input[s], ph = parts[p])
                     {
-                        for (int i = 0; i < sumLen; i += 2)
+                        if (!any)
                         {
-                            float a = px[i], b = px[i + 1], c = ph[i], d = ph[i + 1];
-                            py[i] += a * c - b * d;
-                            py[i + 1] += a * d + b * c;
+                            any = true;
+                            for (int i = 0; i < sumLen; i += 2)
+                            {
+                                float a = px[i], b = px[i + 1], c = ph[i], d = ph[i + 1];
+                                py[i] = a * c - b * d;
+                                py[i + 1] = a * d + b * c;
+                            }
+                        }
+                        else
+                        {
+                            for (int i = 0; i < sumLen; i += 2)
+                            {
+                                float a = px[i], b = px[i + 1], c = ph[i], d = ph[i + 1];
+                                py[i] += a * c - b * d;
+                                py[i + 1] += a * d + b * c;
+                            }
                         }
                     }
                 }
             }
         }
-        float scale = any ? 1f / fft.Size : 0;
-        if (any) fft.Run(sum, true);
+        if (!any)
+        {
+            if (tailActive)
+            {
+                if (output != null)
+                {
+                    if (channels == 1)
+                    {
+                        for (int i = 0; i < block; i++)
+                            output[offset + i] += (tail[i * 2] + tail[i * 2 + 1]) * .5f;
+                    }
+                    else
+                    {
+                        for (int i = 0, dst = offset; i < block; i++, dst += channels)
+                        {
+                            output[dst] += tail[i * 2];
+                            output[dst + 1] += tail[i * 2 + 1];
+                        }
+                    }
+                }
+                Array.Clear(tail, 0, tail.Length);
+                tailActive = false;
+            }
+            return;
+        }
+        float scale = 1f / fft.Size;
+        fft.Run(sum, true);
         if (output != null)
         {
-            if (channels == 1)
+            if (tailActive)
             {
-                for (int i = 0; i < block; i++)
+                if (channels == 1)
                 {
-                    float l = tail[i * 2] + sum[i * 2] * scale;
-                    float r = tail[i * 2 + 1] + sum[i * 2 + 1] * scale;
-                    output[offset + i] += (l + r) * .5f;
+                    for (int i = 0; i < block; i++)
+                    {
+                        float l = tail[i * 2] + sum[i * 2] * scale;
+                        float r = tail[i * 2 + 1] + sum[i * 2 + 1] * scale;
+                        output[offset + i] += (l + r) * .5f;
+                    }
                 }
+                else
+                {
+                    for (int i = 0, dst = offset; i < block; i++, dst += channels)
+                    {
+                        output[dst] += tail[i * 2] + sum[i * 2] * scale;
+                        output[dst + 1] += tail[i * 2 + 1] + sum[i * 2 + 1] * scale;
+                    }
+                }
+            }
+            else if (channels == 1)
+            {
+                float halfScale = scale * .5f;
+                for (int i = 0; i < block; i++)
+                    output[offset + i] += (sum[i * 2] + sum[i * 2 + 1]) * halfScale;
             }
             else
             {
                 for (int i = 0, dst = offset; i < block; i++, dst += channels)
                 {
-                    output[dst] += tail[i * 2] + sum[i * 2] * scale;
-                    output[dst + 1] += tail[i * 2 + 1] + sum[i * 2 + 1] * scale;
+                    output[dst] += sum[i * 2] * scale;
+                    output[dst + 1] += sum[i * 2 + 1] * scale;
                 }
             }
         }
         int tailBase = block * 2;
-        if (any)
-            for (int i = 0; i < tail.Length; i++) tail[i] = sum[tailBase + i] * scale;
-        else
-            Array.Clear(tail, 0, tail.Length);
+        for (int i = 0; i < tail.Length; i++) tail[i] = sum[tailBase + i] * scale;
+        tailActive = true;
     }
 }
 
@@ -501,6 +600,32 @@ internal sealed class HitsoundLeveler
         for (int at = 0, chunk = 0; at < frames; at += Step, chunk++)
         {
             int count = Math.Min(Step, frames - at);
+            float v = chunkVol != null && chunk < chunkVol.Length ? chunkVol[chunk] : 0f;
+            if (gainLow == 1f && gainHigh == 1f && lastInL == 0f && lastInR == 0f &&
+                lastOutL == 0f && lastOutR == 0f && lpfL == 0f && lpfR == 0f)
+            {
+                bool silent = true;
+                if (channels == 1)
+                {
+                    for (int i = 0; i < count; i++) if (output[at + i] != 0f) { silent = false; break; }
+                }
+                else
+                {
+                    for (int i = 0, idx = at * channels; i < count; i++, idx += channels)
+                        if (output[idx] != 0f || output[idx + 1] != 0f) { silent = false; break; }
+                }
+                if (silent)
+                {
+                    envLow *= relA;
+                    envHigh *= relA;
+                    if (envLow < 1e-20f) envLow = 0f;
+                    if (envHigh < 1e-20f) envHigh = 0f;
+                    AdvanceVol(v, lastChunkRms);
+                    lastChunkRms = 0f;
+                    continue;
+                }
+            }
+            bool unityStart = gainLow == 1f && gainHigh == 1f;
             float sumLowSq = 0f, sumHighSq = 0f;
             if (channels == 1)
             {
@@ -514,6 +639,7 @@ internal sealed class HitsoundLeveler
                     float hi = lastOutL - lpfL;
                     lowL[i] = lpfL;
                     highL[i] = hi;
+                    if (unityStart) output[at + i] = lastOutL;
                     sumLowSq += lpfL * lpfL;
                     sumHighSq += hi * hi;
                 }
@@ -538,10 +664,19 @@ internal sealed class HitsoundLeveler
                     highL[i] = hiL;
                     lowR[i] = lpfR;
                     highR[i] = hiR;
+                    if (unityStart)
+                    {
+                        output[idx] = lastOutL;
+                        output[idx + 1] = lastOutR;
+                    }
                     sumLowSq += lpfL * lpfL + lpfR * lpfR;
                     sumHighSq += hiL * hiL + hiR * hiR;
                 }
             }
+            if (Math.Abs(lastOutL) < 1e-20f) lastOutL = 0f;
+            if (Math.Abs(lastOutR) < 1e-20f) lastOutR = 0f;
+            if (Math.Abs(lpfL) < 1e-20f) lpfL = 0f;
+            if (Math.Abs(lpfR) < 1e-20f) lpfR = 0f;
 
             float norm = 1f / (count * (channels == 1 ? 1f : 2f));
             float rmsLow = (float)Math.Sqrt(sumLowSq * norm);
@@ -549,7 +684,6 @@ internal sealed class HitsoundLeveler
             envLow = rmsLow > envLow ? atkA * envLow + atkB * rmsLow : relA * envLow + relB * rmsLow;
             envHigh = rmsHigh > envHigh ? atkA * envHigh + atkB * rmsHigh : relA * envHigh + relB * rmsHigh;
 
-            float v = chunkVol != null && chunk < chunkVol.Length ? chunkVol[chunk] : 0f;
             float effectiveVol = AdvanceVol(v, lastChunkRms);
             lastChunkRms = Math.Max(rmsLow, rmsHigh);
 
@@ -558,22 +692,7 @@ internal sealed class HitsoundLeveler
             float targetLow = envLow > lowCap ? Math.Max(MinGain, lowCap / envLow) : 1f;
             float targetHigh = envHigh > highCap ? Math.Max(MinGain, highCap / envHigh) : 1f;
 
-            if (gainLow == 1f && targetLow == 1f && gainHigh == 1f && targetHigh == 1f)
-            {
-                if (channels == 1)
-                {
-                    for (int i = 0; i < count; i++) output[at + i] = lowL[i] + highL[i];
-                }
-                else
-                {
-                    for (int i = 0, idx = at * channels; i < count; i++, idx += channels)
-                    {
-                        output[idx] = lowL[i] + highL[i];
-                        output[idx + 1] = lowR[i] + highR[i];
-                    }
-                }
-            }
-            else
+            if (!unityStart || targetLow != 1f || targetHigh != 1f)
             {
                 float gl = gainLow, sl = (targetLow - gainLow) / count;
                 float gh = gainHigh, sh = (targetHigh - gainHigh) / count;

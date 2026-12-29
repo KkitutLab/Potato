@@ -246,7 +246,7 @@ internal static partial class DecoBatch
         private MeshRenderer occluders;
         private Material depthMaterial;
         private Matrix4x4 screen;
-        private bool occluding;
+        private bool occluding, screenValid;
 
         private void CreateOccluders()
         {
@@ -302,6 +302,7 @@ internal static partial class DecoBatch
         // Runs after every update of the rows. A frame without one keeps all quads, so the last occluders stay right.
         private void Occlude()
         {
+            screenValid = false;
             if (occluders is null) return;
 #if POTATO_PROFILE
             if (DecoGpuStats.NoOcclusion) { ResetOcclusion(); return; }
@@ -309,6 +310,7 @@ internal static partial class DecoBatch
             // The camera must clear old depths, and the page order must be the draw order.
             if (!planar || Camera.clearFlags == CameraClearFlags.Nothing) { ResetOcclusion(); return; }
             screen = Camera.projectionMatrix * Camera.worldToCameraMatrix;
+            screenValid = true;
             if (screen.m20 != 0 || screen.m21 != 0 || screen.m22 == 0 || screen.m30 != 0 || screen.m31 != 0 || screen.m32 != 0 || screen.m33 != 1)
             {
                 ResetOcclusion();

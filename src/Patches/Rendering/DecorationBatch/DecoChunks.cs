@@ -731,9 +731,10 @@ internal static partial class DecoBatch
             bool ok = grabbers >= 2;
             if (ok)
             {
-                vp = Camera.projectionMatrix * Camera.worldToCameraMatrix;
+                vp = screenValid ? screen : Camera.projectionMatrix * Camera.worldToCameraMatrix;
                 ok = vp.m30 == 0 && vp.m31 == 0 && vp.m32 == 0 && vp.m33 == 1;
             }
+            screenValid = false;
             if (!ok)
             {
                 for (int i = 0; i < blendedPages.Length; i++) blendedPages[i].SetGrabShared(this, false);

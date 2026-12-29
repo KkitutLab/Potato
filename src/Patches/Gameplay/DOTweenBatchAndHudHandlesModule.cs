@@ -75,9 +75,15 @@ public sealed partial class DOTweenBatchAndHudHandlesModule : IPotatoModule
     private static int cursor;
     private static int level;
     private static bool sized;
-    private static int textFrame = -1, tickFrame = -1;
+    private static int textFrame = -1, tickFrame = -1, textCursor;
     private static scrHitTextMesh frameText;
     private static scrHitErrorMeter frameMeter;
+    private static bool fastMeterReset;
+
+    private static void CheckMeterReset() => fastMeterReset =
+        RenderGuard.Exclusive(Method<scrHitErrorMeter>("Reset")) &&
+        RenderGuard.Exclusive(Method<ErrorMeterTick>("Show", typeof(HitMargin), typeof(Color?), typeof(string), typeof(float))) &&
+        RenderGuard.Exclusive(Method<scrHitErrorMeter>("AddHit", typeof(float), typeof(HitMargin), typeof(float), typeof(scrPlanet), typeof(scrFloor)));
 
     public void OnResetCaches()
     {
@@ -87,6 +93,7 @@ public sealed partial class DOTweenBatchAndHudHandlesModule : IPotatoModule
         level = LevelLifecycle.LevelGeneration;
         labels.Clear();
         stockUpdate = !RenderGuard.Exclusive(Method<scrHitTextMesh>("Update"));
+        CheckMeterReset();
         cursor = 0;
         FixedFrameOverhead.Forget();
         EngineLoop.Reset();
@@ -106,9 +113,10 @@ public sealed partial class DOTweenBatchAndHudHandlesModule : IPotatoModule
         harmony.Patch(Method<scrHitTextMesh>("Update"), transpiler: Patch(nameof(Hud)));
         harmony.Patch(Method<scrHitErrorMeter>("AddHit", typeof(float), typeof(HitMargin), typeof(float),
             typeof(scrPlanet), typeof(scrFloor)), prefix: Patch(nameof(Tick)), transpiler: Patch(nameof(Hand)));
-        harmony.Patch(Method<scrHitErrorMeter>("Reset"), prefix: Patch(nameof(ResetMeter)));
+        harmony.Patch(Method<scrHitErrorMeter>("Reset"), prefix: Patch(nameof(ResetErrorMeter)));
         harmony.Patch(Method<ErrorMeterTick>("Show", typeof(HitMargin), typeof(Color?), typeof(string), typeof(float)),
             prefix: Patch(nameof(ShowTick)));
+        CheckMeterReset();
         harmony.Patch(AccessTools.DeclaredMethod(typeof(DOTween).Assembly.GetType("DG.Tweening.Core.DOTweenComponent", true),
             "Update"), postfix: Patch(nameof(Animate)));
         harmony.Patch(Method<ffxFlashPlus>("DoFlash"), transpiler: Patch(nameof(Hud)));
@@ -179,9 +187,15 @@ public sealed partial class DOTweenBatchAndHudHandlesModule : IPotatoModule
                 planet.transform.position + ADOBase.controller.camy.transform.up;
             return null;
         }
-        foreach (var mesh in meshes)
+        int len = meshes.Length;
+        int start = (uint)textCursor < (uint)len ? textCursor : 0;
+        for (int n = 0; n < len; n++)
         {
+            int idx = start + n;
+            if (idx >= len) idx -= len;
+            var mesh = meshes[idx];
             if (!available(mesh)) continue;
+            textCursor = idx + 1;
             if (merge)
             {
                 framePool = meshes;
@@ -310,6 +324,7 @@ public sealed partial class DOTweenBatchAndHudHandlesModule : IPotatoModule
         if (key == null || key is UnityEngine.Object obj && !obj) return DOTween.Kill(key, complete);
         Observe();
         if (!groups.TryGetValue(key, out var g)) groups.Add(key, g = new Group { uncertain = true });
+        if (!g.uncertain && !g.killing && g.handles.Count == 0) return 0;
         if (g.killing) { g.uncertain = true; return DOTween.Kill(key, complete); }
         bool direct = Matches(key, g);
         g.killing = true;

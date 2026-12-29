@@ -20,6 +20,7 @@ internal static unsafe class ParticleMips
         internal byte[][] Blocks;
         internal int Waiting;
         internal bool Failed;
+        internal volatile bool Dropped;
         internal Task Encoding;
         internal readonly HashSet<Material> Users = new();
     }
@@ -132,23 +133,31 @@ internal static unsafe class ParticleMips
         {
             if (current != null)
             {
-                if (current.Waiting > 0) return;
-                if (!current.Failed && current.Encoding == null)
+                if (current.Dropped)
                 {
-                    var next = current;
-                    next.Encoding = Task.Run(() => Encode(next));
+                    current.Failed = true;
+                    current = null;
                 }
-                if (!current.Failed && !current.Encoding.IsCompleted) return;
-                if (!current.Failed && current.Encoding.Exception == null && current.Source && made.ContainsValue(current)) Upload(current);
-                current.Blocks = null;
-                current.Encoding = null;
-                current = null;
-                return;
+                else
+                {
+                    if (current.Waiting > 0) return;
+                    if (!current.Failed && current.Encoding == null)
+                    {
+                        var next = current;
+                        next.Encoding = Task.Run(() => Encode(next));
+                    }
+                    if (!current.Failed && !current.Encoding.IsCompleted) return;
+                    if (!current.Failed && !current.Dropped && current.Encoding.Exception == null && current.Source && made.ContainsValue(current)) Upload(current);
+                    current.Blocks = null;
+                    current.Encoding = null;
+                    current = null;
+                    return;
+                }
             }
             while (queue.Count > 0 && current == null)
             {
                 var next = queue.Dequeue();
-                if (next.Source) Start(current = next);
+                if (!next.Dropped && next.Source) Start(current = next);
             }
             if (current == null) Stop();
         }
@@ -177,7 +186,7 @@ internal static unsafe class ParticleMips
             int level = i;
             AsyncGPUReadback.Request(chain, level, GraphicsFormat.R8G8B8A8_UNorm, request =>
             {
-                if (request.hasError) mips.Failed = true;
+                if (mips.Dropped || request.hasError) mips.Failed = true;
                 else mips.Blocks[level] = request.GetData<byte>().ToArray();
                 mips.Waiting--;
             });
@@ -187,7 +196,11 @@ internal static unsafe class ParticleMips
 
     private static void Encode(Mips mips)
     {
-        for (int i = 1; i < mips.Levels; i++) mips.Blocks[i] = Encode(mips.Blocks[i], mips.Width >> i, mips.Height >> i);
+        for (int i = 1; i < mips.Levels; i++)
+        {
+            if (mips.Dropped) return;
+            mips.Blocks[i] = Encode(mips.Blocks[i], mips.Width >> i, mips.Height >> i);
+        }
     }
 
     // A level whose sides are not multiples of 4 repeats its last row and column to fill the blocks.
@@ -226,6 +239,7 @@ internal static unsafe class ParticleMips
 
     private static void Drop(Mips mips)
     {
+        mips.Dropped = true;
         foreach (var user in mips.Users)
             if (user && mips.Result && ReferenceEquals(user.mainTexture, mips.Result)) user.mainTexture = mips.Source;
         if (mips.Result) UnityEngine.Object.Destroy(mips.Result);
@@ -233,9 +247,11 @@ internal static unsafe class ParticleMips
 
     private static void Restore()
     {
+        if (current != null) { Drop(current); current = null; }
         foreach (var mips in made.Values) Drop(mips);
         made.Clear();
         queue.Clear();
+        if (pumping) Stop();
     }
 
     // The game has unloaded these images.
