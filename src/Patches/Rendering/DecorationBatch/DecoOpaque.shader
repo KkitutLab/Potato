@@ -19,7 +19,8 @@ float4 frag(float4 position : SV_Position) : SV_Target0 {
     int2 size, cell = int2(position.xy);
     _MainTex.GetDimensions(size.x, size.y);
     int2 low = (cell * size >> 6) - 1, high = (cell + 1) * size + 63 >> 6;
-    float least = low.x >= 0 && low.y >= 0 && high.x < size.x && high.y < size.y ? 1.0 : 0.0, most = 0.0;
+    // Beyond the border it reads the other side, as a repeating image does. A clamped one reads its last texels again.
+    float least = 1.0, most = 0.0;
     [loop] for (int y = low.y; y <= high.y; y++)
         [loop] for (int x = low.x; x <= high.x; x++) {
             int2 at = int2(x, y);
