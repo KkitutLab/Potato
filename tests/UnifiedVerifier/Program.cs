@@ -496,6 +496,9 @@ static partial class Program
         if (name == "CameraFilterPackLegacy_Blur_Focus.OnRenderImage")
             return info.Prefixes.Single().PatchMethod == AccessTools.Method(typeof(FilterRenderOptModule), "Fuse") &&
                 info.Postfixes.Count + info.Finalizers.Count == 0;
+        // The divisor hook saves its state for a finalizer, so it has to run before the one that skips.
+        if (name == "CameraFilterPack_Blur_Movie.OnRenderImage")
+            return PatchProcessor.GetSortedPatchMethods(target, info.Prefixes.ToArray()).Select(m => m.Name).SequenceEqual(new[] { "BeginDivisor", "Fuse" });
         // Physical bursts leave virtual levels alone, and virtual bursts leave physical ones alone.
         if (name == "scrPlayer.OttoHoldHit")
             return skips.Length == 2 && skips.Select(p => p.PatchMethod.DeclaringType).OrderBy(t => t.Name)

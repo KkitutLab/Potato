@@ -83,13 +83,16 @@ internal static class FilterFusion
         // Only filters with a rule or a program can be skipped, by the module that rewrites them. GrayScale, both legacy blurs,
         // CameraMotionBlur and VideoBloom ask inside their rewritten body instead, so the pass counter still sees every call.
         var fuse = new HarmonyMethod(typeof(FilterRenderOptModule), nameof(FilterRenderOptModule.Fuse)) { priority = Priority.First };
+        // Harmony leaves out later hooks after a skip, but not their finalizer. The divisor hook of this filter has to come first.
+        var last = new HarmonyMethod(typeof(FilterRenderOptModule), nameof(FilterRenderOptModule.Fuse)) { priority = Priority.Last };
         var redirect = new HarmonyMethod(typeof(FilterFusion), nameof(Redirect)) { priority = Priority.First };
         foreach (var type in effects)
         {
             var method = FilterGpuPassModule.Render(type);
             if (method == null || FilterGpuPassModule.Fused.Contains(method) || !hooked.Add(method) || type == typeof(VideoBloom) || type == typeof(CameraMotionBlur)) continue;
             if (HasPotatoSkippingPrefix(method)) continue;
-            harmony.Patch(method, prefix: supported.ContainsKey(type) || FilterIdle.Rules.ContainsKey(type) ? fuse : redirect);
+            harmony.Patch(method, prefix: type == typeof(CameraFilterPack_Blur_Movie) ? last :
+                supported.ContainsKey(type) || FilterIdle.Rules.ContainsKey(type) ? fuse : redirect);
         }
         harmony.Patch(AccessTools.DeclaredMethod(typeof(scrCamera), "Start", Type.EmptyTypes),
             postfix: new HarmonyMethod(typeof(FilterFusion), nameof(Prepare)));

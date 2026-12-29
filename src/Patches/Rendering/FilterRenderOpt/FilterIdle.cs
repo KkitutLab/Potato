@@ -26,7 +26,7 @@ internal static class FilterIdle
         {
             if (!idle(effect)) return false;
             if (name == null) return true;
-            if (!original) original = Shader.Find("CameraFilterPackLegacy/" + name);
+            if (!original) original = Shader.Find(name);
             return original && ReferenceEquals(current(effect), original);
         }
     }
@@ -54,15 +54,48 @@ internal static class FilterIdle
         Add<CameraFilterPackLegacy_Blur_Blurry>("Blur_Blurry", true, e => e.SCShader, e => e.Amount == 0f && e.FastFilter <= 1);
         Add<CameraFilterPackLegacy_Blur_GaussianBlur>("Blur_GaussianBlur", true, e => e.SCShader, e => e.Size == 0f);
         Add<CameraFilterPackLegacy_Distortion_FishEye>("Distortion_FishEye", true, e => e.SCShader, e => e.Distortion == .5f);
+        // The same filters and others from the game's advanced filter event.
+        Add<CameraFilterPack_Colors_Brightness>("Colors_Brightness", true, e => e.SCShader, e => e._Brightness == 1f);
+        Add<CameraFilterPack_Color_Contrast>("Color_Contrast", true, e => e.SCShader, e => e.Contrast == 1f);
+        Add<CameraFilterPack_Color_Sepia>("Color_Sepia", true, e => e.SCShader, e => e._Fade == 0f);
+        Add<CameraFilterPack_Color_GrayScale>("Color_GrayScale", true, e => e.SCShader, e => e._Fade == 0f);
+        Add<CameraFilterPack_Color_Chromatic_Aberration>("Color_Chromatic_Aberration", false, e => e.SCShader, e => e.Offset == 0f);
+        Add<CameraFilterPack_Sharpen_Sharpen>("Sharpen_Sharpen", false, e => e.SCShader, e => e.Value2 == 0f);
+        Add<CameraFilterPack_TV_WideScreenHorizontal>("TV_WideScreenHorizontal", true, e => e.SCShader, e => Outside(e.Size, e.Smooth));
+        Add<CameraFilterPack_TV_WideScreenVertical>("TV_WideScreenVertical", true, e => e.SCShader, e => Outside(e.Size, e.Smooth));
+        Add<CameraFilterPack_TV_WideScreenHV>("TV_WideScreenHV", true, e => e.SCShader, e => Outside(e.Size, e.Smooth));
+        Add<CameraFilterPack_TV_WideScreenCircle>("TV_WideScreenCircle", true, e => e.SCShader, e => Outside(e.Size, e.Smooth));
+        Add<CameraFilterPack_TV_PlanetMars>("TV_PlanetMars", true, e => e.SCShader, e => e.Fade == 0f && e.Distortion != 0f);
+        Add<CameraFilterPack_Atmosphere_Rain_Pro>("Atmosphere_Rain_Pro", false, e => e.SCShader,
+            e => e.Fade == 0f || e.Intensity == 0f && e.DropOnOff == 0f);
+        Add<CameraFilterPack_Blur_Bloom>("Blur_Bloom", true, e => e.SCShader, e => e.Glow == 0f);
+        Add<CameraFilterPack_Blur_Radial>("Blur_Radial", false, e => e.SCShader, e => e.Intensity == 0f);
+        Add<CameraFilterPack_Blur_Radial_Fast>("Blur_Radial_Fast", false, e => e.SCShader, e => e.Intensity == 0f);
+        // Every sample at the pixel itself. A larger divisor also shrinks the picture.
+        Add<CameraFilterPack_Blur_Movie>("Blur_Movie", false, e => e.SCShader,
+            e => e.Radius == 0f && e.FastFilter == 1 && e.Factor is >= 0f and < 1e6f);
         Add<CameraMotionBlur>(null, false, null, FilterChain.Still);
         // The game itself only copies the picture then.
         Add<VideoBloom>(null, false, null, e => e.MasterAmount == 0f || e.MediumAmount == 0f && e.LargeAmount == 0f);
     }
 
-    private static void Add<T>(string name, bool opaque, Func<T, Shader> current, Func<T, bool> idle) where T : MonoBehaviour =>
-        Rules.Add(typeof(T), new Rule(name, opaque, current == null ? null : e => current((T)e), e => idle((T)e)));
+    // The black border starts behind the corners. The shader divides by Smooth.
+    private static bool Outside(float size, float smooth) => 1f / smooth > 0f && size - smooth is > .7072f and < 1e6f;
 
-    // True for the filters of the game's own filter event, whose colours never depend on alpha.
+    private static void Add<T>(string name, bool opaque, Func<T, Shader> current, Func<T, bool> idle) where T : MonoBehaviour =>
+        Rules.Add(typeof(T), new Rule(name == null ? null : typeof(T).Name[..^name.Length].TrimEnd('_') + "/" + name, opaque,
+            current == null ? null : e => current((T)e), e => idle((T)e)));
+
+    // True for filters whose colours never depend on alpha: all of the game's own filter event, and all hooked ones of the
+    // advanced event but these. Look at the shader before hooking another one.
     internal static bool Blind(Type type) => type == typeof(VideoBloom) || type == typeof(CameraMotionBlur) ||
-        type == typeof(PolarScreen) || type.Name.StartsWith("CameraFilterPackLegacy_", StringComparison.Ordinal);
+        type == typeof(PolarScreen) || type.Name.StartsWith("CameraFilterPackLegacy_", StringComparison.Ordinal) ||
+        type.Name.StartsWith("CameraFilterPack_", StringComparison.Ordinal) && !readers.Contains(type);
+
+    private static readonly HashSet<Type> readers = new()
+    {
+        typeof(CameraFilterPack_Distortion_FishEye), typeof(CameraFilterPack_Edge_Edge_filter), typeof(CameraFilterPack_Light_Water2),
+        typeof(CameraFilterPack_AAA_SuperComputer), typeof(CameraFilterPack_TV_Old_Movie_2), typeof(CameraFilterPack_Atmosphere_Rain_Pro),
+        typeof(CameraFilterPack_Blur_Bloom)
+    };
 }
