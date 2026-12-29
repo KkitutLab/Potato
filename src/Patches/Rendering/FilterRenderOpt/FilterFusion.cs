@@ -144,10 +144,13 @@ internal static class FilterFusion
             return;
         }
         // FilterFusionTest checks these far more strictly than a small self-test would.
-        var shaders = GpuPrograms.Load(FilterFuseProgram.Bundle, _ => true,
-            "filterfuse0", "filterfuse1", "filterfuse2", "filterfuse3", "movieblur0", "movieblur1");
+        var names = new List<string> { "filterfuse0", "filterfuse1", "filterfuse2", "filterfuse3" };
+        // The portable bundles do not have these.
+        bool movie = SystemInfo.graphicsDeviceType == GraphicsDeviceType.OpenGLCore;
+        if (movie) names.AddRange(new[] { "movieblur0", "movieblur1" });
+        var shaders = GpuPrograms.Load(FilterFuseProgram.Bundle, _ => true, names.ToArray());
         if (shaders == null) return;
-        if (SystemInfo.graphicsDeviceType == GraphicsDeviceType.OpenGLCore) MovieBlur.Load(shaders[4], shaders[5], originals[Movie]);
+        if (movie) MovieBlur.Load(shaders[4], shaders[5], originals[Movie]);
         for (int i = 0; i < Programs; i++)
             programs[i] = new Material(shaders[i]) { hideFlags = HideFlags.HideAndDontSave };
         var clock = System.Diagnostics.Stopwatch.StartNew();

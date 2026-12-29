@@ -44,13 +44,13 @@ internal static class MovieBlur
     {
         int width = source.width, height = source.height, most = width / Border;
         float step = 2 * radius / width;
-        if (!join || failed || factor != 0f || !(Math.Abs(step) >= .5f) || !(Math.Abs(step) * 5 + 2 <= most) ||
-            source.filterMode != FilterMode.Bilinear || source.wrapMode != TextureWrapMode.Clamp) return false;
+        if (!join || failed || factor != 0f || !(Math.Abs(step) >= .5f) || !(Math.Abs(step) * 5 <= most - 2) ||
+            source.filterMode != FilterMode.Bilinear || source.wrapModeU != TextureWrapMode.Clamp || source.wrapModeV != TextureWrapMode.Clamp) return false;
         if (!Prepare(width + 2 * most, height + 2 * most)) return false;
         int border = Mathf.CeilToInt(Math.Abs(step) * 5) + 2, even = Weigh(step, out int count);
         spread.SetTexture(mainId, source);
         spread.SetVector(texelId, new Vector4(1f / width, 1f / height));
-        for (int i = 0; i < 2; i++)
+        for (int i = 0; i < (even < count ? 2 : 1); i++)
         {
             spread.SetVector(shiftId, new Vector4(i * .5f - border, i * -.5f - border, step));
             Graphics.SetRenderTarget(images[i]);
@@ -105,7 +105,7 @@ internal static class MovieBlur
 
     private static bool Prepare(int width, int height)
     {
-        if (images[1] && images[0].width == width && images[0].height == height && images[0].IsCreated() && images[1].IsCreated()) return true;
+        if (images[0] && images[1] && images[0].width == width && images[0].height == height && images[0].IsCreated() && images[1].IsCreated()) return true;
         Release();
         for (int i = 0; i < 2; i++)
         {
