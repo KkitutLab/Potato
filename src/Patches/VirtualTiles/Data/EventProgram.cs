@@ -206,7 +206,6 @@ internal sealed partial class VirtualFloorStore
                         item.Manual = true;
                         hitboxCommands.Add((int)item.Key);
                     }
-                    if (type is E.MoveTrack or E.RecolorTrack) AddRange(in item, e);
                     commands.Add(item);
                 }
             }

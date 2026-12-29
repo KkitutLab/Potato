@@ -180,13 +180,14 @@ internal sealed partial class VirtualFloorStore
         EaseField = new("ease"), PositionOffset = new("positionOffset"), RotationOffset = new("rotationOffset"),
         ScaleField = new("scale"), OpacityField = new("opacity");
 
-    private Paint DecodePaint(LevelEvent e, int origin) => new()
+    // The caller sets the texture.
+    private static Paint DecodePaint(LevelEvent e, int origin) => new()
     {
         A = PaintValues[0].TryGet(e, out string a) ? a.HexToColor() : e.GetColor("trackColor"),
         B = PaintValues[1].TryGet(e, out string b) ? b.HexToColor() : e.GetColor("secondaryTrackColor"),
         Mode = PaintValues[2].Get<TrackColorType>(e), Duration = PaintValues[3].Get<float>(e),
         Pulse = PaintValues[4].Get<TrackColorPulse>(e), Length = PaintValues[5].Get<int>(e), Origin = origin,
-        Style = PaintValues[6].Get<TrackStyle>(e), Texture = Texture(PaintValues[7].Get<string>(e)),
+        Style = PaintValues[6].Get<TrackStyle>(e),
         TextureScale = PaintValues[8].Get<float>(e), Glow = PaintValues[9].Get(e, 100f) / 100f
     };
 
@@ -222,7 +223,9 @@ internal sealed partial class VirtualFloorStore
         if (legacy || e.eventType == E.ColorTrack)
         {
             var paint = paints[legacy ? carry.Paint : a.Paint];
-            PatchPaint(ref paint, DecodePaint(e, e.floor), legacy ? 127 : PaintMask(e), false);
+            var change = DecodePaint(e, e.floor);
+            change.Texture = Texture(PaintValues[7].Get<string>(e));
+            PatchPaint(ref paint, in change, legacy ? 127 : PaintMask(e), false);
             if (!legacy && Enabled(e, "floorIconOutlines")) paint.Outline = e.GetBool("floorIconOutlines");
             a.Paint = paints.Count;
             paints.Add(paint);
@@ -270,7 +273,53 @@ internal sealed partial class VirtualFloorStore
         };
     }
 
-    private void AddRange(in VirtualEvent item, LevelEvent e)
+    // The tables lie all over the heap, so several threads read them. Textures are numbered in the order of the commands.
+    private void AddRanges()
+    {
+        int count = 0;
+        foreach (var item in commands) if (item.Type is E.MoveTrack or E.RecolorTrack) count++;
+        if (count == 0) return;
+        var keys = new int[count];
+        var found = new Range[count];
+        count = 0;
+        for (int i = 0; i < commands.Count; i++)
+            if (commands[i].Type is E.MoveTrack or E.RecolorTrack)
+            {
+                keys[count] = i;
+                found[count++] = new Range();
+            }
+        void Part(int part)
+        {
+            for (int i = part * 512, end = Math.Min(count, i + 512); i < end; i++)
+            {
+                var item = commands[keys[i]];
+                ReadRange(in item, sources[item.SourceId], found[i]);
+            }
+        }
+        int parts = (count + 511) / 512;
+        bool read = false;
+        if (parts >= 4)
+        {
+            try
+            {
+                System.Threading.Tasks.Parallel.For(0, parts, Part);
+                read = true;
+            }
+            catch (AggregateException) { } // Below the first bad event throws its own error.
+        }
+        if (!read) for (int i = 0; i < parts; i++) Part(i);
+        for (int i = 0; i < count; i++)
+        {
+            var range = found[i];
+            if (range.Descriptor.Type == E.RecolorTrack)
+                range.Paint.Texture = Texture(PaintValues[7].Get<string>(sources[commands[keys[i]].SourceId]));
+            range.Writes = Writes(range.Descriptor, range.Paint);
+            descriptors.Add(range.Descriptor);
+            ranges.Add(range.Descriptor.Key, range);
+        }
+    }
+
+    private void ReadRange(in VirtualEvent item, LevelEvent e, Range range)
     {
         int a = Relative(StartTile.Get<Tuple<int, TileRelativeTo>>(e), item.FloorId),
             b = Relative(EndTile.Get<Tuple<int, TileRelativeTo>>(e), item.FloorId);
@@ -278,7 +327,8 @@ internal sealed partial class VirtualFloorStore
         if (stride < 1) throw new FormatException("Invalid range stride");
         var d = new VirtualRangeDescriptor { Lo = Math.Min(a, b), Hi = Math.Max(a, b), Stride = stride,
             Key = item.Key, Type = item.Type };
-        var range = new Range { Duration = item.Duration, Ease = EaseField.Get(e, Ease.Linear) };
+        range.Duration = item.Duration;
+        range.Ease = EaseField.Get(e, Ease.Linear);
         if (item.Type == E.MoveTrack)
         {
             d.Mask = (Enabled(e, PositionOffset, "positionOffset") ? 1 : 0) | (Enabled(e, RotationOffset, "rotationOffset") ? 2 : 0) |
@@ -294,15 +344,13 @@ internal sealed partial class VirtualFloorStore
             range.Paint = DecodePaint(e, d.Lo);
         }
         range.Descriptor = d;
-        range.Writes = Writes(d, range.Paint);
         range.Lo = d.Lo;
         range.Hi = d.Hi;
-        descriptors.Add(d);
-        ranges.Add(item.Key, range);
     }
 
     private void IndexRanges()
     {
+        AddRanges();
         // Keep the first camera sweep allocation-free, including sparse jumps on huge tracks.
         for (int page = 0; page < samples.Length && page * 32 < Count; page++)
         {
