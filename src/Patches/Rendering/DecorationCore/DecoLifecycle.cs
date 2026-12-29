@@ -219,7 +219,13 @@ internal sealed partial class DecoStore
         for (int id = 0; id < store.Count; id++)
         {
             ref var row = ref store.states[id];
-            if (row.Native is not null) continue;
+            if (row.Native is not null)
+            {
+                // Its image has loaded by now, so it takes part in the order of its depth again.
+                if (store.Reasons[id] == Reject.Missing && store.groups?[id] == null && row.Native is scrVisualDecoration { spriteRenderer: { } renderer } &&
+                    renderer && renderer.sprite && !ReferenceEquals(renderer.sprite, __instance.defaultSprite)) store.prepared = null;
+                continue;
+            }
             if (row.External)
             {
                 if (store.objects?[id] == null) { store.CreateNative(id, false); continue; }

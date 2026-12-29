@@ -535,7 +535,9 @@ internal sealed partial class DecoStore
             if (image == null || !image.sprite || !image.texture)
             {
                 RejectRow(id, Reject.Missing);
-                (missing ??= new()).Add(id);
+                // The game shows its default image instead, except while the editor plays.
+                var e = s.Source;
+                if (!edit && idle[id] || (edit || preparing.HasValue) && (!e.visible || OpacityField.Get<float>(e) == 0)) (missing ??= new()).Add(id);
                 continue;
             }
             Setup(ref s, image, floors.Count);
@@ -561,7 +563,7 @@ internal sealed partial class DecoStore
                 if (!ImageFile(name) || !DecoBatch.Supports(in next)) RejectRow(id, Reject.Swap, i);
             }
         }
-        // A row without an image draws nothing, so it blocks no image of its depth.
+        // These draw nothing, so they block no image of their depth.
         if (missing != null) foreach (int id in missing) groups[id] = null;
         files = new string[loaded.Count];
         loaded.Keys.CopyTo(files, 0);

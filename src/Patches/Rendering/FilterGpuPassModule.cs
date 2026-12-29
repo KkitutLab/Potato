@@ -62,7 +62,7 @@ public sealed class FilterGpuPassModule : IPotatoModule
             if (!RenderGuard.Exclusive(method)) continue;
             RenderGuard.Watch(method);
             harmony.Patch(method, prefix: Hook(nameof(BeginDivisor)), finalizer: Hook(nameof(EndDivisor)),
-                transpiler: FilterIdle.Rules.ContainsKey(type) ? Hook(nameof(Ask)) : null);
+                transpiler: ctx.Settings.FilterPropertyIds && FilterIdle.Rules.ContainsKey(type) ? Hook(nameof(Ask)) : null);
         }
     }
 
