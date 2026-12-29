@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the managed checks against the installed game on Linux or macOS. Needs a Release_UMM build, dotnet, mono and python3.
+# Runs the managed checks against the installed game on Linux or macOS. Needs a Release build, dotnet, mono and python3.
 # A missing private fixture fails the run. To leave its checks out, ask by name:
 #   SeedbeanChart=none   the Seedbean chart
 #   QuartzFixture=none   every Quartz build, and the companion mods loaded beside it
@@ -22,7 +22,7 @@ export QuartzFixture GameDir="$game"
 # Mono maps assemblies in place. Keep concurrent builds and test runs off those files.
 release=$(mktemp -d "$PWD/obj/tests.XXXXXXXX")
 trap 'rm -rf -- "$release"' EXIT
-cp bin/Release_UMM/netstandard2.1/Potato.dll "$release/"
+cp bin/Release/netstandard2.1/Potato.dll "$release/"
 [[ ! -f native/bin/Release/net10.0/win-x64/publish/PotatoNative.dll ]] || cp native/bin/Release/net10.0/win-x64/publish/PotatoNative.dll "$release/"
 if [[ -n ${SeedbeanChart:-} && $SeedbeanChart != none ]]; then
     # Preserve spaces and apostrophes for the file-URI tests.

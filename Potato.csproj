@@ -8,7 +8,7 @@
     <Version>$(InfoVersion)</Version>
     <LangVersion>latest</LangVersion>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <Configurations>Debug_ML;Release_ML;Debug_UMM;Release_UMM</Configurations>
+    <Configurations>Debug;Release;Debug_ML;Release_ML</Configurations>
     <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
     <AutomaticallyUseReferenceAssemblyPackages>false</AutomaticallyUseReferenceAssemblyPackages>
     <NoStdLib>true</NoStdLib>
@@ -42,7 +42,7 @@
   <PropertyGroup Condition="$(Configuration.Contains('ML'))">
     <DefineConstants>$(DefineConstants);ML</DefineConstants>
   </PropertyGroup>
-  <PropertyGroup Condition="$(Configuration.Contains('UMM'))">
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug' or '$(Configuration)' == 'Release'">
     <DefineConstants>$(DefineConstants);UMM</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
@@ -53,7 +53,7 @@
     <Reference Include="$(Managed)/UnityEngine*.dll;$(Managed)/Unity.TextMeshPro.dll;$(Managed)/Unity.Addressables.dll;$(Managed)/Unity.ResourceManager.dll" Private="false" />
     <Reference Include="$(Managed)/Assembly-CSharp.dll;$(Managed)/Assembly-CSharp-firstpass.dll;$(Managed)/RDTools.dll;$(Managed)/DOTween.dll;$(Managed)/SkyHook.Unity.dll;$(Managed)/Rewired_Core.dll" Private="false" />
   </ItemGroup>
-  <ItemGroup Condition="$(Configuration.Contains('UMM'))">
+  <ItemGroup Condition="'$(Configuration)' == 'Debug' or '$(Configuration)' == 'Release'">
     <Reference Include="UnityModManager"><HintPath>$(UMM)/UnityModManager.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="0Harmony"><HintPath>$(UMM)/0Harmony.dll</HintPath><Private>false</Private></Reference>
   </ItemGroup>
@@ -68,7 +68,7 @@
     <WriteLinesToFile File="$(MSBuildProjectDirectory)/Info.json" Lines="$(InfoJson)" Overwrite="true" WriteOnlyWhenDifferent="true" />
   </Target>
   <!-- UMM: one zip for Windows, macOS and Linux, unpacked into Mods/. PotatoNative.dll goes in if it was published before. -->
-  <Target Name="PackageUMM" AfterTargets="Build" Condition="'$(Configuration)' == 'Release_UMM'">
+  <Target Name="PackageUMM" AfterTargets="Build" Condition="'$(Configuration)' == 'Release'">
     <PropertyGroup>
       <PackageFolder>$(IntermediateOutputPath)package/</PackageFolder>
     </PropertyGroup>

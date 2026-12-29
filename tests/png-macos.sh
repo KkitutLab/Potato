@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # The PNG checks alone, on macOS: Managed=<game's Managed folder> tests/png-macos.sh
-# Needs a Release_UMM build, dotnet and mono. Reads the game's assemblies and writes only below obj.
+# Needs a Release build, dotnet and mono. Reads the game's assemblies and writes only below obj.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 umm="$Managed/UnityModManager"
 mkdir -p obj
 out=$(mktemp -d "$PWD/obj/png.XXXXXXXX")
 trap 'rm -rf -- "$out"' EXIT
-cp bin/Release_UMM/netstandard2.1/Potato.dll "$out/"
+cp bin/Release/netstandard2.1/Potato.dll "$out/"
 sdk=$(dotnet --version)
 csc=$(dotnet --list-sdks | awk -v v="$sdk" '$1==v {sub(/^[^ ]+ \[/, ""); sub(/\]$/, ""); print}')
 refs=("$out/Potato.dll" "$umm/0Harmony.dll" "$umm/UnityModManager.dll"

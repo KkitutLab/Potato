@@ -1,8 +1,8 @@
 using System;
 using Potato;
 
-// From Potato/ after a Release_UMM build, with MANAGED set to the player's Managed directory:
-// dotnet /usr/share/dotnet/sdk/$(dotnet --version)/Roslyn/bincore/csc.dll -nostdlib+ -noconfig -optimize+ -out:obj/CoreChecks.exe -r:bin/Release_UMM/netstandard2.1/Potato.dll -r:"$MANAGED/mscorlib.dll" -r:"$MANAGED/System.Core.dll" tests/CoreChecks.cs
+// From Potato/ after a Release build, with MANAGED set to the player's Managed directory:
+// dotnet /usr/share/dotnet/sdk/$(dotnet --version)/Roslyn/bincore/csc.dll -nostdlib+ -noconfig -optimize+ -out:obj/CoreChecks.exe -r:bin/Release/netstandard2.1/Potato.dll -r:"$MANAGED/mscorlib.dll" -r:"$MANAGED/System.Core.dll" tests/CoreChecks.cs
 // MONO_PATH="$PWD/bin/Release/netstandard2.1" mono obj/CoreChecks.exe
 static class CoreChecks
 {

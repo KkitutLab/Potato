@@ -89,10 +89,10 @@ Install the .NET SDK and the mod loader you use (MelonLoader or Unity Mod Manage
 
 ```sh
 dotnet build Potato.csproj -c Release_ML   # MelonLoader
-dotnet build Potato.csproj -c Release_UMM  # Unity Mod Manager
+dotnet build Potato.csproj -c Release      # Unity Mod Manager
 ```
 
-`Release_ML` makes `bin/Release_ML/Potato.zip`, which unpacks over the game directory (`Mods/Potato.dll`). `Release_UMM` makes `bin/Release_UMM/Potato.zip`, which unpacks into `Mods/` under the game directory. The same zips are for Windows, macOS and Linux, and any of them can build them. Debug builds are `Debug_ML` and `Debug_UMM`. MelonLoader builds have no settings GUI; their settings load from `UserData/Potato/Settings.xml` if present. The mod name, version and author live in `src/Core/Info.cs`; builds update the assembly version and `Info.json` from it.
+`Release_ML` makes `bin/Release_ML/Potato.zip`, which unpacks over the game directory (`Mods/Potato.dll`). `Release` makes `bin/Release/Potato.zip`, which unpacks into `Mods/` under the game directory. The same zips are for Windows, macOS and Linux, and any of them can build them. Debug builds are `Debug_ML` and `Debug`. MelonLoader builds have no settings GUI; their settings load from `UserData/Potato/Settings.xml` if present. The mod name, version and author live in `src/Core/Info.cs`; builds update the assembly version and `Info.json` from it.
 
 > [!TIP]
 > The build reads game and mod manager assemblies from the default Steam installation. For another location, append `-p:GameDir="/path/to/game"` to the command. On macOS, use the folder that contains `ADanceOfFireAndIce.app`, not the app itself.
