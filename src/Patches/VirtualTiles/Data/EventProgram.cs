@@ -54,9 +54,43 @@ internal sealed partial class VirtualFloorStore
     private static readonly EventField EventTag = new("eventTag"), BackgroundImage = new("bgImage"), AngleOffset = new("angleOffset"),
         MinimumOnly = new("minVfxOnly"), DurationField = new("duration");
 
+    // What the compiler reads of every event.
+    private struct Reading
+    {
+        internal string Tag;
+        internal float Angle, Duration;
+        internal bool Minimum, Image;
+    }
+
+    // The tables lie all over the heap, so this mostly waits for memory. Several threads wait at the same time.
+    private Reading[] ReadSources()
+    {
+        var result = new Reading[sources.Count];
+        void Part(int part)
+        {
+            for (int i = part * 1024, end = Math.Min(result.Length, i + 1024); i < end; i++)
+            {
+                var e = sources[i];
+                ref var to = ref result[i];
+                to.Image = !string.IsNullOrEmpty(BackgroundImage.Get<string>(e));
+                if (!to.Image && e.eventType is not (E.SetHitsound or E.SetHoldSound) && EventRouteTable.Route(e.eventType) is not
+                    (VirtualEventRoute.Host or VirtualEventRoute.Pinned or VirtualEventRoute.Range)) continue;
+                to.Tag = EventTag.Get<string>(e);
+                to.Angle = AngleOffset.Get<float>(e);
+                to.Duration = DurationField.Get<float>(e);
+                to.Minimum = MinimumOnly.Get<bool>(e);
+            }
+        }
+        int parts = (result.Length + 1023) / 1024;
+        if (parts < 4) for (int i = 0; i < parts; i++) Part(i);
+        else System.Threading.Tasks.Parallel.For(0, parts, Part);
+        return result;
+    }
+
     private void CompileEvents()
     {
         int srcCount = sources.Count;
+        var read = ReadSources();
         if (commands.Capacity < srcCount + 1) commands.Capacity = srcCount + 1;
         commands.Add(new VirtualEvent { Type = E.MoveCamera, SourceId = -1, DisableIfMin = !cameraLow });
         bool checkHitbox = !hasManager || hitboxTags.Count != 0;
@@ -91,14 +125,14 @@ internal sealed partial class VirtualFloorStore
                 bool sound = type is E.SetHitsound or E.SetHoldSound;
                 if (image)
                 {
-                    if (string.IsNullOrEmpty(BackgroundImage.Get<string>(e))) continue;
+                    if (!read[id].Image) continue;
                     type = E.CustomBackground;
                 }
                 else if (!e.active || (!sound && EventRouteTable.Route(type) is not
                     (VirtualEventRoute.Host or VirtualEventRoute.Pinned or VirtualEventRoute.Range))) continue;
                 if (type == E.SetInputEvent) hasInputEvents = true;
                 int floor = e.floor;
-                string tag = EventTag.Get<string>(e);
+                string tag = read[id].Tag;
                 LevelEvent rule = null;
                 if (hasRepeat && (tag != null || image))
                 {
@@ -125,10 +159,10 @@ internal sealed partial class VirtualFloorStore
                 }
                 if (gap < 0 || count < 0) throw new FormatException("Invalid repetition");
                 if (solo || mask != 0 || image && declaration != null) count = 0;
-                float baseAngle = AngleOffset.Get<float>(e);
-                float baseDur = image ? 0 : DurationField.Get<float>(e);
+                float baseAngle = read[id].Angle;
+                float baseDur = image ? 0 : read[id].Duration;
                 bool max = type == E.MoveTrack && e.GetBool("maxVfxOnly");
-                bool min = MinimumOnly.Get<bool>(e);
+                bool min = read[id].Minimum;
                 bool disableIfMin = max || (!min && type is E.MoveCamera or E.SetFilter && !e.GetBool("dontDisable"));
                 bool hifi = max || type is E.SetFilter or E.SetFilterAdvanced or E.SetObject or E.CustomBackground or E.MoveDecorations;
                 bool runOnHit = type == E.Checkpoint || sound;
@@ -193,7 +227,7 @@ internal sealed partial class VirtualFloorStore
                 int i = prep[p];
                 var item = commands[i];
                 if (item.SourceId < 0 || item.BackgroundImage) continue;
-                string tag = EventTag.Get<string>(sources[item.SourceId]);
+                string tag = read[item.SourceId].Tag;
                 if (string.IsNullOrEmpty(tag)) continue;
                 if (tag.IndexOf(' ') < 0)
                 {

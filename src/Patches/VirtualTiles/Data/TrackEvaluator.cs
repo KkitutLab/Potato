@@ -174,19 +174,30 @@ internal sealed partial class VirtualFloorStore
         Revision++;
     }
 
+    // In the order of PaintKeys.
+    private static readonly EventField[] PaintValues = Array.ConvertAll(PaintKeys, key => new EventField(key));
+    private static readonly EventField StartTile = new("startTile"), EndTile = new("endTile"), GapLength = new("gapLength"),
+        EaseField = new("ease"), PositionOffset = new("positionOffset"), RotationOffset = new("rotationOffset"),
+        ScaleField = new("scale"), OpacityField = new("opacity");
+
     private Paint DecodePaint(LevelEvent e, int origin) => new()
     {
-        A = e.GetColor("trackColor"), B = e.GetColor("secondaryTrackColor"),
-        Mode = e.Get<TrackColorType>("trackColorType"), Duration = e.GetFloat("trackColorAnimDuration"),
-        Pulse = e.Get<TrackColorPulse>("trackColorPulse"), Length = e.GetInt("trackPulseLength"), Origin = origin,
-        Style = e.Get<TrackStyle>("trackStyle"), Texture = Texture(e.GetString("trackTexture")),
-        TextureScale = e.GetFloat("trackTextureScale"), Glow = e.Get("trackGlowIntensity", 100f) / 100f
+        A = PaintValues[0].TryGet(e, out string a) ? a.HexToColor() : e.GetColor("trackColor"),
+        B = PaintValues[1].TryGet(e, out string b) ? b.HexToColor() : e.GetColor("secondaryTrackColor"),
+        Mode = PaintValues[2].Get<TrackColorType>(e), Duration = PaintValues[3].Get<float>(e),
+        Pulse = PaintValues[4].Get<TrackColorPulse>(e), Length = PaintValues[5].Get<int>(e), Origin = origin,
+        Style = PaintValues[6].Get<TrackStyle>(e), Texture = Texture(PaintValues[7].Get<string>(e)),
+        TextureScale = PaintValues[8].Get<float>(e), Glow = PaintValues[9].Get(e, 100f) / 100f
     };
+
+    // Enabled through a field that remembers its place in the table.
+    private static bool Enabled(LevelEvent e, EventField field, string key) =>
+        (!field.TrySwitch(e, out bool disabled) || !disabled) && (field.TryGet(e, out object _) || e.ContainsKey(key));
 
     private static int PaintMask(LevelEvent e)
     {
         int mask = 0;
-        for (int i = 0; i < PaintKeys.Length; i++) if (Enabled(e, PaintKeys[i])) mask |= 1 << i;
+        for (int i = 0; i < PaintKeys.Length; i++) if (Enabled(e, PaintValues[i], PaintKeys[i])) mask |= 1 << i;
         return mask;
     }
 
@@ -261,20 +272,21 @@ internal sealed partial class VirtualFloorStore
 
     private void AddRange(in VirtualEvent item, LevelEvent e)
     {
-        int a = Relative(e.GetTile("startTile"), item.FloorId), b = Relative(e.GetTile("endTile"), item.FloorId);
-        int stride = checked(e.GetInt("gapLength") + 1);
+        int a = Relative(StartTile.Get<Tuple<int, TileRelativeTo>>(e), item.FloorId),
+            b = Relative(EndTile.Get<Tuple<int, TileRelativeTo>>(e), item.FloorId);
+        int stride = checked(GapLength.Get<int>(e) + 1);
         if (stride < 1) throw new FormatException("Invalid range stride");
         var d = new VirtualRangeDescriptor { Lo = Math.Min(a, b), Hi = Math.Max(a, b), Stride = stride,
             Key = item.Key, Type = item.Type };
-        var range = new Range { Duration = item.Duration, Ease = e.Get("ease", Ease.Linear) };
+        var range = new Range { Duration = item.Duration, Ease = EaseField.Get(e, Ease.Linear) };
         if (item.Type == E.MoveTrack)
         {
-            d.Mask = (Enabled(e, "positionOffset") ? 1 : 0) | (Enabled(e, "rotationOffset") ? 2 : 0) |
-                (Enabled(e, "scale") ? 4 : 0) | (Enabled(e, "opacity") ? 8 : 0);
-            d.Offset = e.Get<Vector2>("positionOffset") * tileSize;
-            d.Rotation = e.GetFloat("rotationOffset");
-            d.Scale = e.Get<Vector2>("scale") / 100f;
-            d.Opacity = e.GetFloat("opacity") / 100f;
+            d.Mask = (Enabled(e, PositionOffset, "positionOffset") ? 1 : 0) | (Enabled(e, RotationOffset, "rotationOffset") ? 2 : 0) |
+                (Enabled(e, ScaleField, "scale") ? 4 : 0) | (Enabled(e, OpacityField, "opacity") ? 8 : 0);
+            d.Offset = PositionOffset.Get<Vector2>(e) * tileSize;
+            d.Rotation = RotationOffset.Get<float>(e);
+            d.Scale = ScaleField.Get<Vector2>(e) / 100f;
+            d.Opacity = OpacityField.Get<float>(e) / 100f;
         }
         else
         {
