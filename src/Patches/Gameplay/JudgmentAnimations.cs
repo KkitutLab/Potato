@@ -22,11 +22,14 @@ public sealed partial class DOTweenBatchAndHudHandlesModule
     private static readonly AccessTools.FieldRef<TMP_Text, Color32> FontColor32 =
         AccessTools.FieldRefAccess<TMP_Text, Color32>("m_fontColor32");
 
+    private static string plain; // the last text without tags; most labels share it
+
     // The manager already has 100 objects per margin. TMP's text setter checks equality;
     // the color setter and re-enabling the object both invalidate the entire layout.
     private static bool Simple(TMP_Text text) => !text.havePropertiesChanged && !text.enableVertexGradient &&
         text.textInfo is { materialCount: 1, meshInfo: { Length: > 0 } meshes } && meshes[0].vertexCount > 0 &&
-        text.textPreprocessor == null && text.text is string value && value.IndexOf('<') < 0;
+        text.textPreprocessor == null && text.text is string value &&
+        (ReferenceEquals(value, plain) || value.IndexOf('<') < 0 && (plain = value) != null);
 
     private static void LabelColor(TMP_Text text, Color color)
     {

@@ -247,9 +247,9 @@ internal sealed partial class VirtualFloorRenderer
         }
         else
         {
-            if (page.Hit != VirtualTileRuntime.HitRevision && VirtualTileRuntime.Pool != null)
-                for (int i = 0; i < count; i++)
-                    if (Lit(page.First + i) != page.Slots[i].Lit) dirty[i >> 5] |= 1u << i;
+            // With these two styles a hit changes no light. Another style starts the pages afresh.
+            if (page.Hit != VirtualTileRuntime.HitRevision && VirtualTileRuntime.Pool != null &&
+                lastStyle is not (TileFlashStyle.AlwaysOn or TileFlashStyle.AlwaysBlack)) Hits(page, dirty);
             for (int word = 0; !same && word < FloorPage.Words; word++)
                 for (uint bits = page.Ticking[word]; bits != 0; bits &= bits - 1)
                 {
@@ -308,6 +308,21 @@ internal sealed partial class VirtualFloorRenderer
         return true;
     }
 
+    // Every hit runs this for each page on screen, so it reads bits instead of the large slots.
+    private static void Hits(FloorPage page, Span<uint> dirty)
+    {
+        var history = VirtualDrawBuffers.History();
+        var slots = VirtualTileRuntime.Pool.Slots;
+        int start = VirtualTileRuntime.StartId, first = page.First, count = page.Count;
+        for (int i = 0, word = 0; i < count; word++)
+        {
+            uint lit = 0;
+            for (int bit = 0; bit < 32 && i < count; bit++, i++)
+                if (history[first + i] >= 128 || first + i <= start || slots[first + i] is { hasLit: true }) lit |= 1u << bit;
+            dirty[word] |= lit ^ page.Lit[word];
+        }
+    }
+
     private static bool Lit(int id) => id <= VirtualTileRuntime.StartId || VirtualDrawBuffers.History()[id] >= 128 ||
         VirtualTileRuntime.Pool.Slots[id] is { hasLit: true };
 
@@ -338,7 +353,7 @@ internal sealed partial class VirtualFloorRenderer
         s.Opacity = pose.Opacity;
         s.Glow = pose.Glow;
         if (s.Hole != hole) FloorPage.Set(page.Holes, i, s.Hole = hole);
-        if (VirtualTileRuntime.Pool != null) s.Lit = Lit(id);
+        if (VirtualTileRuntime.Pool != null) FloorPage.Set(page.Lit, i, Lit(id));
         if (!s.Shaped || s.Style != pose.Style)
         {
             Dimensions(dimensions, floor, pose.Style, out float width, out float length);

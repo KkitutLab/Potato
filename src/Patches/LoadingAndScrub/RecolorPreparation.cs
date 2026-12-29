@@ -128,12 +128,14 @@ public sealed partial class EditorSnapshotAndBatchModule
         var styles = new byte[floors.Count];
         bool? inset = null;
         int visits = 0;
-        bool Verify(Geometry g)
+        bool Verify(Geometry g, out string key)
         {
+            key = null;
             if (!g.Valid) return false;
-            if (known.TryGetValue(g.Key, out var prior)) return g.Same(prior);
+            key = g.Key;
+            if (known.TryGetValue(key, out var prior)) return g.Same(prior);
             if (known.Count >= 8192) return false;
-            known.Add(g.Key, g);
+            known.Add(key, g);
             return true;
         }
         static Geometry Current(FloorMesh m) => new()
@@ -151,7 +153,7 @@ public sealed partial class EditorSnapshotAndBatchModule
                 r.floorMesh._isSprite || r.floorMesh._isHexagon) return null;
             var current = Current(r.floorMesh);
             inset ??= current.Inset;
-            if (inset != current.Inset || !Verify(current)) return null;
+            if (inset != current.Inset || !Verify(current, out _)) return null;
         }
         foreach (var source in floors)
         foreach (var fx in source.plusEffects)
@@ -167,13 +169,13 @@ public sealed partial class EditorSnapshotAndBatchModule
             for (long i = first; i <= last; i += step)
             {
                 if (++visits > 250000) return null;
+                int bit = 1 << (int)recolor.style;
+                if ((styles[i] & bit) != 0) continue;
                 var f = floors[(int)i];
                 var current = Current(((FloorMeshRenderer)f.floorRenderer).floorMesh);
                 var g = Recolor(f, current, size, recolor.style);
-                if (!Verify(g)) return null;
+                if (!Verify(g, out string key)) return null;
                 // Repeated ranges can execute in either order. Reject order-dependent setter retention.
-                int bit = 1 << (int)recolor.style;
-                if ((styles[i] & bit) != 0) continue;
                 for (int s = 0; s <= (int)TrackStyle.Minimal; s++)
                 {
                     if ((styles[i] & (1 << s)) == 0) continue;
@@ -182,8 +184,8 @@ public sealed partial class EditorSnapshotAndBatchModule
                         !earlier.Same(Recolor(f, g, size, (TrackStyle)s))) return null;
                 }
                 styles[i] |= (byte)bit;
-                if (FloorMesh.cache.ContainsKey(g.Key)) continue;
-                if (missing.TryAdd(g.Key, g) && missing.Count > 1024) return null;
+                if (FloorMesh.cache.ContainsKey(key)) continue;
+                if (missing.TryAdd(key, g) && missing.Count > 1024) return null;
             }
         }
         return missing;

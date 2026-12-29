@@ -82,8 +82,8 @@ internal static class IdleUi
     // Skip IMGUI's layout pass where nothing uses automatic layout.
     internal static void BeforeGui()
     {
-        if (editor && editor.useGUILayout && !editorLayout) { editorLayout = true; editor.useGUILayout = false; }
-        if (input && input.useGUILayout && !inputLayout) { inputLayout = true; input.useGUILayout = false; }
+        if (!editorLayout && editor && editor.useGUILayout) { editorLayout = true; editor.useGUILayout = false; }
+        if (!inputLayout && input && input.useGUILayout) { inputLayout = true; input.useGUILayout = false; }
         if (!manager) return;
         bool needed = manager.Opened || popups.Count != 0 || windows.Count != 0;
         // A mod can be switched on or add its window in the middle of an attempt.
@@ -91,7 +91,7 @@ internal static class IdleUi
             foreach (var mod in UnityModManager.modEntries)
                 if (mod.OnFixedGUI != null) { needed = true; break; }
         if (needed && managerLayout) { managerLayout = false; manager.useGUILayout = true; }
-        else if (!needed && manager.useGUILayout) { managerLayout = true; manager.useGUILayout = false; }
+        else if (!needed && !managerLayout && manager.useGUILayout) { managerLayout = true; manager.useGUILayout = false; }
     }
 
     internal static void Release()
@@ -100,6 +100,7 @@ internal static class IdleUi
         if (managerLayout && manager) manager.useGUILayout = true;
         if (inputLayout && input) input.useGUILayout = true;
         editorLayout = managerLayout = inputLayout = false;
+        hidden.Clear();
         skippedFrame = -1;
         busy = true;
     }
@@ -109,11 +110,12 @@ internal static class IdleUi
     {
         if (!EngineLoop.Active || !events || forced) return true;
         var position = Input.mousePosition;
-        bool now = position != pointer || Input.GetMouseButton(0) || Input.GetMouseButton(1) || Input.GetMouseButton(2) ||
-            Input.touchCount != 0 || Input.mouseScrollDelta != Vector2.zero;
+        bool now = position != pointer || Input.touchCount != 0 || Input.mouseScrollDelta != Vector2.zero;
         pointer = position;
-        // Presses can start and end inside one frame.
-        if (!now) now = Input.GetMouseButtonDown(0) || Input.GetMouseButtonDown(1) || Input.GetMouseButtonDown(2) ||
+        // Both also count the mouse buttons.
+        if (!now && Input.anyKey) now = Input.GetMouseButton(0) || Input.GetMouseButton(1) || Input.GetMouseButton(2);
+        // Presses can start and end inside one frame. Any other release follows a frame that was busy with the button.
+        if (!now && (busy || Input.anyKeyDown)) now = Input.GetMouseButtonDown(0) || Input.GetMouseButtonDown(1) || Input.GetMouseButtonDown(2) ||
             Input.GetMouseButtonUp(0) || Input.GetMouseButtonUp(1) || Input.GetMouseButtonUp(2);
         bool run = now || busy || __instance.currentSelectedGameObject || Time.unscaledTime >= nextHover ||
             !Stock(__instance.currentInputModule);

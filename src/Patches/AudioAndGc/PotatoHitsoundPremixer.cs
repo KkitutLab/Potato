@@ -9,7 +9,7 @@ namespace Potato;
 
 internal sealed class HitsoundClipBank
 {
-    private readonly Dictionary<AudioClip, HitsoundPcm> cache = new();
+    private readonly Dictionary<AudioClip, HitsoundPcm> cache = new(RefComparer<AudioClip>.Instance);
     private const int Budget = 16 * 1024 * 1024; // 64 MiB of retained PCM per level.
     private int remaining = Budget;
     internal readonly int Rate;
@@ -74,6 +74,8 @@ internal sealed class PotatoHitsoundPremixer : MonoBehaviour
     private static float pitch;
     private static string lastName;
     private static HitsoundPcm lastPcm;
+    // The sounds of the schedule being built. Asking the game for one builds its path each time.
+    private static readonly Dictionary<string, HitsoundPcm> named = new();
     private static readonly List<(string name, double time, double end, float volume, int priority)> fallback = new();
     private static int next;
     private HitsoundDsp dsp;
@@ -228,6 +230,7 @@ internal sealed class PotatoHitsoundPremixer : MonoBehaviour
         building = ticks = null;
         lastName = null;
         lastPcm = null;
+        named.Clear();
         owner = null;
         next = 0;
         fallback.Clear();
@@ -354,7 +357,11 @@ internal sealed class PotatoHitsoundPremixer : MonoBehaviour
         // PlayWithEndTime uses MakeSource's original routing, unlike AudioManager.Play.
         if (end <= 0 && name != lastName)
         {
-            lastPcm = bank.Read(AudioManager.Instance.FindOrLoadAudioClip(name));
+            if (!named.TryGetValue(name, out lastPcm))
+            {
+                lastPcm = bank.Read(AudioManager.Instance.FindOrLoadAudioClip(name));
+                if (lastPcm != null) named.Add(name, lastPcm);
+            }
             lastName = name;
         }
         if (end > 0 || lastPcm == null)
@@ -388,6 +395,7 @@ internal sealed class PotatoHitsoundPremixer : MonoBehaviour
         building = ticks = null;
         lastName = null;
         lastPcm = null;
+        named.Clear();
         if (fallback.Count > 1) fallback.Sort(static (a, b) => a.time.CompareTo(b.time));
         Drain(owner);
     }

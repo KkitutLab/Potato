@@ -40,7 +40,6 @@ internal static class TickColors
         if (!image) return;
         ref var current = ref shown(image);
         if (!rebind && current.r == color.r && current.g == color.g && current.b == color.b && current.a == color.a) return;
-        var rect = image.rectTransform.rect;
         if (!marks.TryGetValue(image, out var mark))
         {
             mark = new Mark { Plain = image.GetType() == typeof(Image) && image.GetComponent<IMeshModifier>() == null,
@@ -50,6 +49,16 @@ internal static class TickColors
             if (mark.Plain) image.RegisterDirtyVerticesCallback(mark.ReleaseTint);
         }
         var cr = mark.Renderer;
+        // A new size, sprite or canvas first makes the vertices dirty, which releases the tint.
+        if (mark.Applied && !rebind && !stale(image))
+        {
+            current = color;
+            if (mark.Packed.r == packed.r && mark.Packed.g == packed.g && mark.Packed.b == packed.b && mark.Packed.a == packed.a) return;
+            cr.SetColor(packed);
+            mark.Packed = packed;
+            return;
+        }
+        var rect = image.rectTransform.rect;
         if (!mark.Plain || stale(image) || !image.isActiveAndEnabled || rect.width <= 0 || rect.height <= 0 ||
             !mark.Applied && cr.GetColor() != Color.white)
         {
@@ -66,24 +75,13 @@ internal static class TickColors
             if (mark.Mesh is null) mark.Mesh = new Mesh { hideFlags = HideFlags.HideAndDontSave };
             helper.FillMesh(mark.Mesh);
             (mark.Sprite, mark.Rect) = (sprite, rect);
-            cr.SetMesh(mark.Mesh);
-            cr.SetColor(color);
-            mark.Packed = packed;
-            mark.Applied = true;
-            return;
         }
         current = color;
-        if (rebind || !mark.Applied)
-        {
-            cr.SetMesh(mark.Mesh);
-            cr.SetColor(color);
-            mark.Packed = packed;
-            mark.Applied = true;
-            return;
-        }
-        if (mark.Packed.r == packed.r && mark.Packed.g == packed.g && mark.Packed.b == packed.b && mark.Packed.a == packed.a) return;
-        cr.SetColor(color);
+        cr.SetMesh(mark.Mesh);
+        // Stock stores the colour in whole steps of 1/255.
+        cr.SetColor(packed);
         mark.Packed = packed;
+        mark.Applied = true;
     }
 
     internal static void Clear()

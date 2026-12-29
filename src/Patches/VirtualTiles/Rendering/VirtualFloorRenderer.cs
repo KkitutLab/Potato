@@ -424,6 +424,7 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
                 if (!pack || !tree.Resume(focus, count)) tree.Begin(view, songTime, focus, count);
             }
             double clock = weaving ? store.ClockAt(songTime) : 0;
+            if (weaving && !full) settled = store.SettledBy(clock);
             while (!complete && tree.Next(out int id, out bool priority))
             {
                 if (full && Woven(id) || Packed(id)) continue;

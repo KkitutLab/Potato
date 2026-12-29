@@ -40,6 +40,9 @@ internal sealed partial class VirtualFixture
             Exceptions45();
             Seam45();
             Sparse45();
+            Strips45();
+            Hits45();
+            Styles45();
         }
         finally { scrFloor.randomOffsets = offsets; }
     }
@@ -469,6 +472,120 @@ internal sealed partial class VirtualFixture
         }
         Check(pages.Data.Pages.Sum(p => p.Holes.Sum(Bits45)) > 20, "no scattered floor");
         Console.WriteLine("4.5 Scatter: floors at order 97 leave holes, pages stay whole PASS");
+    }
+
+    // A strip has one sorting order. Where a wall ties with its first part, later parts must not share that order.
+    private static void Strips45()
+    {
+        var type = typeof(VirtualDrawBuffers);
+        var buffers = (VirtualDrawBuffers)FormatterServices.GetUninitializedObject(type);
+        void Set(string name, object value) => AccessTools.Field(type, name).SetValue(buffers, value);
+        Set("loose", Array.CreateInstance(type.GetNestedType("Part", System.Reflection.BindingFlags.NonPublic), 0));
+        Set("looseKeys", new long[0]);
+        Set("woven", new FloorInstance[0]);
+        Set("walls", new[] { 5, 20, 40 });
+        buffers.FullDetail = true;
+        var mesh = new FloorTemplateCache.Template(3, new Vector2[0], new[] { 0, 1, 2 });
+        int[] orders = { 5, 5, 10, 15, 20, 25, 30, 35 };
+        foreach (int order in orders)
+            Check(buffers.AppendPart(mesh, default, default, order, false, default, default), "strip part " + order);
+        var strip = FormatterServices.GetUninitializedObject(type.GetNestedType("Strip", System.Reflection.BindingFlags.NonPublic));
+        AccessTools.Field(strip.GetType(), "Next").SetValue(strip, new FloorPage.Run[4]);
+        var cut = AccessTools.Method(type, "Cut");
+        var args = new object[] { strip, 0, 3, 0 };
+        var ends = new List<int>();
+        for (int start = 0; start < orders.Length; ends.Add(start))
+        {
+            args[1] = start;
+            start = (int)cut.Invoke(buffers, args);
+        }
+        Check(string.Join(",", ends) == "2,4,5,8", "strips beside tied walls end at " + string.Join(",", ends));
+        Console.WriteLine("4.5 strips: a part above a tied wall starts its own strip PASS");
+    }
+
+    private delegate void HitScan45(FloorPage page, Span<uint> dirty);
+
+    private static void Hits45()
+    {
+        var runtime = typeof(VirtualTileRuntime);
+        var history = AccessTools.Field(runtime, "history");
+        var pool = AccessTools.Property(runtime, "Pool");
+        var start = AccessTools.Field(runtime, "startId");
+        object oldHistory = history.GetValue(null), oldPool = pool.GetValue(null), oldStart = start.GetValue(null);
+        var scan = (HitScan45)Delegate.CreateDelegate(typeof(HitScan45), AccessTools.Method(typeof(VirtualFloorRenderer), "Hits"));
+        var random = new System.Random(46);
+        try
+        {
+            const int count = 600;
+            var hits = new byte[count];
+            var slots = new List<scrFloor>(new scrFloor[count]);
+            var fake = (VirtualFloorProxyPool)FormatterServices.GetUninitializedObject(typeof(VirtualFloorProxyPool));
+            AccessTools.Field(typeof(VirtualFloorProxyPool), "Slots").SetValue(fake, slots);
+            history.SetValue(null, hits);
+            pool.SetValue(null, fake);
+            start.SetValue(null, 3);
+            for (int i = 0; i < count; i++)
+            {
+                hits[i] = (byte)random.Next(256);
+                if (random.Next(4) != 0) continue;
+                slots[i] = (scrFloor)FormatterServices.GetUninitializedObject(typeof(scrFloor));
+                slots[i].hasLit = random.Next(2) == 0;
+            }
+            Span<uint> dirty = stackalloc uint[FloorPage.Words];
+            foreach (var (first, end) in new[] { (0, 256), (256, 512), (512, 600), (32, 41) })
+            {
+                var page = new FloorPage(0);
+                page.Assign(first, end, count);
+                var before = new bool[page.Count];
+                for (int i = 0; i < page.Count; i++) FloorPage.Set(page.Lit, i, before[i] = random.Next(2) == 0);
+                dirty.Clear();
+                scan(page, dirty);
+                for (int i = 0; i < FloorPage.Words * 32; i++)
+                {
+                    int id = first + i;
+                    bool changed = i < page.Count &&
+                        before[i] != (id <= 3 || hits[id] >= 128 || slots[id] is { hasLit: true });
+                    Check(((dirty[i >> 5] >> i) & 1) != 0 == changed, "hit scan " + id);
+                }
+            }
+        }
+        finally
+        {
+            history.SetValue(null, oldHistory);
+            pool.SetValue(null, oldPool);
+            start.SetValue(null, oldStart);
+        }
+        Console.WriteLine("4.5 hit scan: exactly the floors whose light changed PASS");
+    }
+
+    // The walk over the runs of a leaf must find what the search finds for each floor.
+    private static void Styles45()
+    {
+        using var s = Tiny(new float[511]);
+        var random = new System.Random(47);
+        for (int i = 0, id = 0; id < 511; i++, id += random.Next(1, 9))
+            s.Add(Event(id, E.ColorTrack, new() { ["trackColorType"] = TrackColorType.Single, ["trackColor"] = "ff0000",
+                ["secondaryTrackColor"] = "ffffff", ["trackColorAnimDuration"] = 2f, ["trackColorPulse"] = TrackColorPulse.None,
+                ["trackPulseLength"] = 10, ["trackStyle"] = (TrackStyle)random.Next(4) }), i);
+        Build(s);
+        s.Seek(0, 0, new VirtualFixture());
+        Step45(s, .1);
+        double song = .1, clock = s.ClockAt(song), settled = s.SettledBy(clock);
+        int run = s.RunAt(0), shifted = 0;
+        TilePose found = default;
+        for (int id = 0; id < s.Count; id += random.Next(1, 4))
+        {
+            run = s.RunFrom(run, id);
+            Check(run == s.RunAt(id), "run of floor " + id);
+            float alpha = s.StaticAlpha(id, song, clock, settled, run);
+            Check(alpha.Equals(s.StaticAlpha(id, song, clock, double.NegativeInfinity)) && !float.IsNaN(alpha), "opacity of floor " + id);
+            s.FillStatic(id, alpha, ref found, run);
+            Check(s.ReadStatic(id, song, clock, settled, out var pose) && pose.Style == found.Style && pose.Color.Equals(found.Color) &&
+                s.Shifted(run) == (pose.Style == TrackStyle.Standard), "style of floor " + id);
+            if (s.Shifted(run)) shifted++;
+        }
+        Check(run > 50 && shifted > 5, $"style coverage {run} {shifted}");
+        Console.WriteLine("4.5 style walk equals the search PASS");
     }
 
     private static int Bits45(uint value)

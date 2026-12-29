@@ -83,6 +83,8 @@ internal sealed class VirtualDecorationScheduler
                 {
                     var sprites = scrDecorationManager.instance.imageHolder.customSprites;
                     sprite = d is scrParticleDecoration && File.Length != 0 ? sprites[File] : sprites.GetValueOrDefault(File, null);
+                    Sprite = sprite;
+                    Generation = LevelLifecycle.DecorationGeneration;
                 }
                 if (d is scrParticleDecoration particle) particle.SetSprite(File.Length == 0 ? null : sprite);
                 if (d is scrVisualDecoration visual) visual.SetSprite(sprite);

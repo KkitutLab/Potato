@@ -7,6 +7,7 @@ using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using ADOFAI;
+using DG.Tweening;
 using GDMiniJSON;
 using HarmonyLib;
 using UnityEngine;
@@ -216,7 +217,7 @@ public sealed class FastJsonAndDecodeModule : IPotatoModule
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal static int Hash(string name, int mask) =>
-            (mask < 64 ? name.Length * 31 + name[0] : name.GetHashCode()) & mask;
+            (mask < 64 ? name.Length * 31 + name[0] + name[name.Length - 1] * 7 : name.GetHashCode()) & mask;
 
         internal void Add(string name, object value)
         {
@@ -263,8 +264,9 @@ public sealed class FastJsonAndDecodeModule : IPotatoModule
             if (type == null) return null;
             if (!types.TryGetValue(type, out var values))
             {
-                if (Count >= 4096 || type == typeof(LevelEventType) || type.Assembly != typeof(LevelEvent).Assembly || !type.IsEnum)
-                    return null;
+                // The game's own enums, and the two of other assemblies that it gives to event fields.
+                if (Count >= 4096 || type == typeof(LevelEventType) || type.Assembly != typeof(LevelEvent).Assembly &&
+                    type != typeof(Ease) && type != typeof(ParticleSystemShapeMultiModeValue) || !type.IsEnum) return null;
                 types.Add(type, values = new());
             }
             lastType = type;

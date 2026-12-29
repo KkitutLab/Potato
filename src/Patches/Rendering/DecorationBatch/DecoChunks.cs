@@ -15,7 +15,8 @@ internal static partial class DecoBatch
     private static int[] runCapacity;
     // The layers of the members of a page that shares its depth with native images.
     private static int[][] pageLayers;
-    private static bool[] nativeAtSlot;
+    // A native image can lie at the depth of a page. One with a blend mode copies the screen before the rows of the page.
+    private static bool[] nativeAtSlot, copyAtSlot;
     private static (int Slot, int Page, int Offset)[][] multiOffsets;
     private static int[] lastSlot;
     private static (int Page, int Offset)[] lastOffset;
@@ -40,6 +41,30 @@ internal static partial class DecoBatch
             }
         }
         throw new KeyNotFoundException($"Missing page offset for decoration {id} slot {slot}");
+    }
+
+    private static void AddNative(int id, int page)
+    {
+        nativeAtSlot[page] = true;
+        if (owner.Blends(id)) copyAtSlot[page] = true;
+    }
+
+    // A row that leaves the batch is from now on drawn between its pages.
+    private static void Hand(int id)
+    {
+        if (lastSlot == null || lastSlot[id] == -1) return;
+        if (multiOffsets?[id] is { } list) foreach (var at in list) Add(at.Page);
+        else Add(lastOffset[id].Page);
+
+        void Add(int page)
+        {
+            AddNative(id, page);
+            foreach (var view in views) view.Recheck(page);
+            if (barrierBefore == null) return;
+            int rank = ranks[page];
+            barrierBefore[rank] = true;
+            if (rank + 1 < barrierBefore.Length) barrierBefore[rank + 1] = true;
+        }
     }
 
     private static void CompileSlots(DecoStore store)
@@ -98,6 +123,7 @@ internal static partial class DecoBatch
         runCapacity = new int[pages.Length];
         pageLayers = new int[pages.Length][];
         nativeAtSlot = new bool[pages.Length];
+        copyAtSlot = new bool[pages.Length];
         for (int page = 0; page < pages.Length; page++)
         {
             pageLayers[page] = store.Layers(pageSlots[page], pages[page]);
@@ -109,8 +135,7 @@ internal static partial class DecoBatch
                     if (ns.Mask == MaskingType.Mask) continue;
                     var t = ns.Source?.eventType;
                     if (t is ADOFAI.LevelEventType.AddParticle or ADOFAI.LevelEventType.AddText) continue;
-                    nativeAtSlot[page] = true;
-                    break;
+                    AddNative(id, page);
                 }
         }
         for (int page = 0; page < pages.Length; page++)
@@ -575,6 +600,8 @@ internal static partial class DecoBatch
             foreach (var material in variants) add(material);
         }
 
+        internal void Recheck(int page) => direct[page]?.Recheck();
+
         private Page Queue(int page)
         {
             var chunk = chunks[page];
@@ -903,6 +930,8 @@ internal static partial class DecoBatch
             internal int PageIndex => pageIndex;
             internal int Layer => layer;
             internal bool WantsGrab => Drawn && wantsGrab;
+            internal bool Copies => Visible && wantsGrab;
+            internal void Recheck() => moved = true;
             internal bool ConsumeMoved() { if (!moved) return false; moved = false; return true; }
 
             internal Slots(int pageIndex, int[] members, int[] layers, int maxRuns, int first, float depth) : base(members)

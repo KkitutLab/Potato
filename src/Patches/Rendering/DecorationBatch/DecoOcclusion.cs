@@ -32,9 +32,8 @@ internal static partial class DecoBatch
         var slots = pageSlots;
         if (!occlusion || slots.Length == 0 || slots.Length > MaxRanks) return;
         int front = SortingLayer.GetLayerValueFromName("Default"), back = SortingLayer.GetLayerValueFromName("Bg");
-        var keys = new long[slots.Length];
-        for (int i = 0; i < keys.Length; i++)
-            keys[i] = ((long)((slots[i] & 65536) != 0 ? back : front) << 32) + (short)slots[i];
+        long Key(int slot) => ((long)((slot & 65536) != 0 ? back : front) << 32) + (short)slot;
+        var keys = Array.ConvertAll(slots, Key);
         var sorted = (long[])keys.Clone();
         Array.Sort(sorted);
         ranks = new int[keys.Length];
@@ -47,11 +46,15 @@ internal static partial class DecoBatch
         }
         barrierBefore = new bool[keys.Length];
         var natives = new List<long>();
+        // Rows of the game's own renderers keep no order here, but Slots has every depth that they can take.
+        if (owner.Slots != null)
+            foreach (var slot in owner.Slots)
+                foreach (int id in slot.Value)
+                    if (!rows[id].Owned) { natives.Add(Key(slot.Key)); break; }
         for (int id = 0; id < owner.Count; id++)
         {
             ref var s = ref owner.At(id);
-            if (rows[id].Owned && s.Mask != MaskingType.Mask) continue;
-            if (s.Native is null && !s.External && s.Mask != MaskingType.Mask) continue;
+            if (s.Native is not null || !s.External && s.Mask != MaskingType.Mask) continue;
             natives.Add(((long)SortingLayer.GetLayerValueFromID(s.SortingLayer) << 32) + s.Order);
         }
         natives.Sort();
@@ -326,7 +329,10 @@ internal static partial class DecoBatch
 
         private bool Opaque(int id)
         {
-            if (index[id] == 0 || location[id].Page == 0 || direct[location[id].Page - 1] == null) return false;
+            if (index[id] == 0 || location[id].Page == 0) return false;
+            int page = location[id].Page - 1;
+            // A screen copy at this depth comes before its rows and still needs everything below them.
+            if (direct[page] is not { Copies: false } || copyAtSlot[page]) return false;
             ref var s = ref owner.At(id);
             if ((mask & 1 << s.Layer) == 0 || s.Color.a != 1 || s.Opacity != 1 || s.Blend != DecorationBlendMode.None || s.Mask != MaskingType.None) return false;
             return s.Tile.x == 1 && s.Tile.y == 1 || SolidFormat(rows[id].Image?.Texture);
@@ -346,8 +352,8 @@ internal static partial class DecoBatch
                 float x = screen.m00 * q.A.x + screen.m01 * q.A.y + screen.m03, y = screen.m10 * q.A.x + screen.m11 * q.A.y + screen.m13;
                 float x0 = x, x1 = x, y0 = y, y1 = y;
                 Grow(q.B); Grow(q.C); Grow(q.D);
-                float area = (Math.Min(x1, 1) - Math.Max(x0, -1)) * (Math.Min(y1, 1) - Math.Max(y0, -1)) * .25f;
-                if (!(area > Large) || x1 < -1 || y1 < -1) continue;
+                float w = Math.Min(x1, 1) - Math.Max(x0, -1), h = Math.Min(y1, 1) - Math.Max(y0, -1), area = w * h * .25f;
+                if (!(area > Large) || w < 0) continue;
                 if (n == candidates.Length) Array.Resize(ref candidates, n * 2);
                 candidates[n++] = new Candidate { Id = id, Rank = ranks[location[id].Page - 1], Area = area, Opaque = Opaque(id) };
                 below += area;

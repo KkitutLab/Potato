@@ -42,7 +42,7 @@ internal sealed partial class VirtualDrawBuffers
         int n = mesh.Vertices.Length, m = mesh.Indices.Length;
         if (!mesh.Valid || n == 0 || m == 0 || n > ChunkVertices || m > ChunkIndices ||
             !FullDetail && (vertexCount + n > VirtualRenderLimits.Vertices || indexCount + m > VirtualRenderLimits.Indices)) return false;
-        if (parts == loose.Length) GrowParts(parts * 2);
+        if (parts == loose.Length) GrowParts(Math.Max(1024, parts * 2));
         ref var part = ref loose[parts];
         part.Mesh = mesh;
         part.Paint = paint;
@@ -121,7 +121,7 @@ internal sealed partial class VirtualDrawBuffers
         for (int i = 0; i < parts; i++)
         {
             ref var record = ref loose[(int)(looseKeys[i] & IndexMask)].Record;
-            if (FloorInstance.Same(woven[i], record)) continue;
+            if (!changed && FloorInstance.Same(woven[i], record)) continue;
             woven[i] = record;
             changed = true;
         }
@@ -144,11 +144,14 @@ internal sealed partial class VirtualDrawBuffers
     {
         int low = (int)(looseKeys[start] >> 32), n = 0, m = 0, i = start;
         while (wall < others && walls[wall] <= low) wall++;
+        // The strip ties with a wall of its own order. Parts above that wall need a strip of their own.
+        int top = wall > 0 && walls[wall - 1] == low ? low : int.MaxValue;
         strip.NextCount = 0;
         Vector3 min = Vector3.positiveInfinity, max = Vector3.negativeInfinity;
         for (; i < parts; i++)
         {
-            if (wall < others && walls[wall] <= (int)(looseKeys[i] >> 32)) break;
+            int order = (int)(looseKeys[i] >> 32);
+            if (order > top || wall < others && walls[wall] <= order) break;
             ref var part = ref loose[(int)(looseKeys[i] & IndexMask)];
             if (n + part.Mesh.Vertices.Length > ChunkVertices || m + part.Mesh.Indices.Length > ChunkIndices) break;
             // A light reads only its own texture, which every run binds.

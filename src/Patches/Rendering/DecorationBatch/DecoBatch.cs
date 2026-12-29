@@ -359,6 +359,7 @@ internal static partial class DecoBatch
         Finish();
         ref var row = ref rows[id];
         row.Owned = false;
+        Hand(id);
         if (Effective(id)) SetLive(id, false);
         if (marks[id] == 0) pending[count++] = id;
         marks[id] = DecoDirty.All;
@@ -440,7 +441,7 @@ internal static partial class DecoBatch
         ranks = null;
         rankOrder = null;
         barrierBefore = null;
-        nativeAtSlot = null;
+        nativeAtSlot = copyAtSlot = null;
         runCapacity = null;
         multiOffsets = null;
         lastSlot = null;

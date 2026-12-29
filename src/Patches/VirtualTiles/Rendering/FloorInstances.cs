@@ -55,7 +55,7 @@ internal sealed class FloorPage
         internal TrackStyle Style;
         internal int Start, Run, LightFrame;
         // Tracked slots own their LightState. A hole is drawn by the dynamic path at its own order.
-        internal bool Shaped, Shown, LightOn, Tracked, Hole, Lit, Phase;
+        internal bool Shaped, Shown, LightOn, Tracked, Hole, Phase;
     }
 
     internal struct Run
@@ -97,7 +97,8 @@ internal sealed class FloorPage
     internal readonly int Index;
     internal readonly Slot[] Slots = new Slot[Capacity];
     internal readonly Run[] Runs = new Run[BoundsHierarchy.LeafSize];
-    internal readonly uint[] Unsettled = new uint[Words], Holes = new uint[Words], Ticking = new uint[Words], Deferred = new uint[Words];
+    internal readonly uint[] Unsettled = new uint[Words], Holes = new uint[Words], Ticking = new uint[Words], Deferred = new uint[Words],
+        Lit = new uint[Words];
     internal readonly Vector3[] Min = new Vector3[Words], Max = new Vector3[Words];
     internal readonly List<Material> Materials = new(8);
     internal int First = -1, End, LightEnd, Low, Stamp, RunCount, Vertices, Indices, BoundsDirty, Idle;
@@ -123,6 +124,7 @@ internal sealed class FloorPage
         Array.Clear(Holes, 0, Words);
         Array.Clear(Ticking, 0, Words);
         Array.Clear(Deferred, 0, Words);
+        Array.Clear(Lit, 0, Words);
         BoundsDirty = (1 << Words) - 1;
         LastFrame = int.MinValue;
         RunCount = Idle = 0;

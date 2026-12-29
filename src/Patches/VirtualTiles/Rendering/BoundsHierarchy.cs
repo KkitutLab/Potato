@@ -249,6 +249,16 @@ internal sealed class FrustumCull
         int n = 0;
         if (planar && pw4 >= 0 && pw5 >= 0)
         {
+            if (aligned)
+            {
+                for (int id = first; id < end; id++)
+                {
+                    double u = x[id], v = y[id];
+                    if (px0 * u + pw0 < 0 || px1 * u + pw1 < 0 || py2 * v + pw2 < 0 || py3 * v + pw3 < 0) continue;
+                    ids[n++] = id;
+                }
+                return n;
+            }
             for (int id = first; id < end; id++)
             {
                 double u = x[id], v = y[id];
@@ -756,12 +766,11 @@ internal sealed class BoundsHierarchy
         var rect = new Rect(0, 0, 1, 1);
         if (float.IsFinite(size.x + size.y + size.z))
         {
-            var box = new Bounds(n.Min * .5f + n.Max * .5f, size);
             // Cull against the original endpoints. Center/extents can lose the low bits at large positions.
             // A drag can leave a connector crossing the screen with both endpoints outside.
             if (Frustum.Outside(n.Min, n.Max) && (previewDelta == Vector3.zero ||
                 Frustum.Outside(Vector3.Min(n.Min, n.Min + previewDelta), Vector3.Max(n.Max, n.Max + previewDelta)))) return;
-            Frustum.Project(box, out rect, tested: true);
+            Frustum.Project(new Bounds(n.Min * .5f + n.Max * .5f, size), out rect, tested: true);
         }
         int distance = focus < n.First ? n.First - focus : focus >= n.End ? focus - n.End + 1 : 0;
         var item = new Candidate { Index = index, Score = (1 + rect.width * rect.height) / (1f + distance) };

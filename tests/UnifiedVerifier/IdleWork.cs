@@ -28,6 +28,7 @@ internal sealed partial class VirtualFixture
         FixedFrameOverhead.Forget();
         Console.WriteLine("Hidden title, resting joystick and audio blocks PASS");
         ParallaxRows();
+        Program.InputPaths();
     }
 
     // A row whose parallax an event moves is visited on every frame until that tween is over, and not for the rest of the level.

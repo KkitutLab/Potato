@@ -4,6 +4,7 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.Serialization;
+using ADOFAI;
 using HarmonyLib;
 using Potato;
 using UnityEngine;
@@ -25,6 +26,7 @@ internal sealed partial class VirtualFixture
             Records45();
             SmallPrograms();
             OverdrawOpt45();
+            Screens45();
             Guard45();
             Uniforms45();
             FocusSize();
@@ -430,6 +432,86 @@ internal sealed partial class VirtualFixture
         Check(page.ActiveWord(0) == (1u << 3) && page.ActiveWord(1) == (1u << 3), "active word masks");
     }
 
+    private delegate int LayerName45(ref (IntPtr Text, int Length) name);
+    private static readonly LayerName45 layer45 = (ref (IntPtr Text, int Length) name) => name.Length;
+
+    // A blended row reads the screen under its depth: natives between two depths and opaque rows must not change what it sees.
+    private static void Screens45()
+    {
+        // "Bg" lies below "Default".
+        mono_add_internal_call("UnityEngine.SortingLayer::GetLayerValueFromName_Injected", layer45);
+        FieldInfo Field(string name) => AccessTools.Field(typeof(DecoBatch), name);
+        var view = AccessTools.Inner(typeof(DecoBatch), "View");
+        var slots = AccessTools.Inner(view, "Slots");
+        // Rows 0 to 4 have the depths 40 to 0. Row 5 is a text between 40 and 30, row 6 a native blended image at 20.
+        int[] depths = { 40, 30, 20, 10, 0, 35, 20 };
+        var store = new DecoStore(depths.Length);
+        var map = new Dictionary<int, HashSet<int>>();
+        for (int i = 0; i < depths.Length; i++)
+        {
+            store.At(i) = new DecoState { Source = new LevelEvent(0, i == 5 ? LevelEventType.AddText : LevelEventType.AddDecoration), Color = Color.white, Opacity = 1, Tile = Vector2.one, Layer = 7 };
+            int slot = DecoStore.Slot(depths[i]);
+            if (!map.TryGetValue(slot, out var set)) map.Add(slot, set = new());
+            set.Add(i);
+        }
+        AccessTools.Property(typeof(DecoStore), "Slots").SetValue(store, map);
+        AccessTools.Field(typeof(DecoStore), "blending").SetValue(store, new[] { false, false, false, false, false, false, true });
+        DecoBatch.owner = store;
+        DecoBatch.rows = new DecoBatch.Row[depths.Length];
+        for (int i = 0; i < 5; i++) DecoBatch.rows[i].Owned = true;
+        Field("effective").SetValue(null, new uint[1]);
+        Field("pending").SetValue(null, new int[depths.Length]);
+        Field("marks").SetValue(null, new DecoDirty[depths.Length]);
+        var occlusion = Field("occlusion");
+        try
+        {
+            occlusion.SetValue(null, true);
+            AccessTools.Method(typeof(DecoBatch), "CompileSlots").Invoke(null, new object[] { store });
+            AccessTools.Method(typeof(DecoBatch), "CompileRanks").Invoke(null, null);
+            string Barriers() => string.Concat(((bool[])Field("barrierBefore").GetValue(null)).Select(b => b ? '1' : '0'));
+            Check(((int[])Field("ranks").GetValue(null)).SequenceEqual(Enumerable.Range(0, 5)), "depth ranks");
+            Check(Barriers() == "11110", "natives between depths: " + Barriers());
+
+            object eyes = FormatterServices.GetUninitializedObject(view);
+            void Set(string name, object value) => AccessTools.Field(view, name).SetValue(eyes, value);
+            var direct = Array.CreateInstance(slots, 5);
+            for (int i = 0; i < 5; i++) direct.SetValue(FormatterServices.GetUninitializedObject(slots), i);
+            Set("direct", direct);
+            Set("index", Enumerable.Repeat(1, depths.Length).ToArray());
+            Set("location", Enumerable.Range(1, depths.Length).Select(i => (i, 0)).ToArray());
+            Set("mask", 1 << 7);
+            var opaque = AccessTools.DeclaredMethod(view, "Opaque");
+            string Opaque() => string.Concat(Enumerable.Range(0, 5).Select(i => (bool)opaque.Invoke(eyes, new object[] { i }) ? '1' : '0'));
+            Check(Opaque() == "11011", "opaque rows beside a native blended one: " + Opaque());
+            foreach (string name in new[] { "Visible", "wantsGrab" }) AccessTools.Field(slots, name).SetValue(direct.GetValue(1), true);
+            Check(Opaque() == "10011", "opaque rows at a depth that copies the screen: " + Opaque());
+
+            // The upper right corner of the screen is the lower left one of row 0, and row 1 lies beyond it.
+            var quads = new DecoBatch.Quad[depths.Length];
+            for (int i = 0; i < 2; i++) quads[i] = new() { A = new(i + .5f, i + .5f), B = new(i + .5f, i + 1.5f), C = new(i + 1.5f, i + 1.5f), D = new(i + 1.5f, i + .5f) };
+            Set("quads", quads);
+            Set("ids", new[] { 0, 1 });
+            Set("used", 2);
+            Set("screen", Matrix4x4.identity);
+            var candidates = Array.CreateInstance(AccessTools.Inner(view, "Candidate"), 4);
+            Set("candidates", candidates);
+            AccessTools.DeclaredMethod(view, "Choose").Invoke(eyes, null);
+            float Area(int i) => (float)AccessTools.Field(candidates.GetType().GetElementType(), "Area").GetValue(candidates.GetValue(i));
+            Check(Area(0) == .0625f && Area(1) == 0, $"rows beyond the upper right corner: {Area(0)} {Area(1)}");
+
+            ((System.Collections.IList)Field("views").GetValue(null)).Add(eyes);
+            DecoBatch.Remove(4);
+            Check(Barriers() == "11111" && ((bool[])Field("nativeAtSlot").GetValue(null))[4], "a row that turns native: " + Barriers());
+            Check((bool)AccessTools.Field(slots, "moved").GetValue(direct.GetValue(4)), "its depth is checked again");
+        }
+        finally
+        {
+            ((System.Collections.IList)Field("views").GetValue(null)).Clear();
+            occlusion.SetValue(null, false);
+            DecoBatch.Clear();
+        }
+    }
+
     private static void Guard45()
     {
         var modules = Registry45();
@@ -578,6 +660,8 @@ internal sealed partial class VirtualFixture
     static extern void mono_add_internal_call(string name, Color45 callback);
     [DllImport("__Internal")]
     static extern void mono_add_internal_call(string name, Size45 callback);
+    [DllImport("__Internal")]
+    static extern void mono_add_internal_call(string name, LayerName45 callback);
     private delegate void Compose45(ref Vector3 p, ref Quaternion q, ref Vector3 s, out Matrix4x4 m);
     private delegate void Euler45(ref Vector3 radians, out Quaternion q);
     private delegate void Conjugate45(ref Quaternion a, out Quaternion q);

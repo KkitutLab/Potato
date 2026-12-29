@@ -22,6 +22,8 @@ internal sealed partial class DecoStore
     private bool[] layered, blending;
     private int[] layers;
 
+    internal bool Blends(int id) => blending != null && blending[id];
+
     internal int Queue(int id) => layers == null || layers[id] == 0 ? 3000 : FirstLayer + layers[id];
 
     private Group[] groups;

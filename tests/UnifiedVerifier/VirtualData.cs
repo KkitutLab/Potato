@@ -211,6 +211,22 @@ internal sealed partial class VirtualFixture
         Check(sink.emitted == 2, "conditional dispatch");
     }
 
+    // Rows of one floor and one ordinal keep the order in which they came.
+    private static void SealOrder()
+    {
+        using var s = Tiny(new float[99]);
+        for (int i = 0; i < 100; i++) s.Add(Event(i / 2, E.Pause, new()), i);
+        for (int i = 0; i < 100; i++) s.Add(Event(40 - i / 50, E.Pause, new()), int.MaxValue);
+        s.Seal();
+        var rows = (System.Collections.IList)AccessTools.Field(typeof(VirtualFloorStore), "rows").GetValue(s);
+        T Get<T>(int i, string name) => (T)AccessTools.Field(rows[i].GetType(), name).GetValue(rows[i]);
+        for (int i = 1; i < rows.Count; i++)
+        {
+            int floor = Get<int>(i - 1, "Id") - Get<int>(i, "Id");
+            Check(floor < 0 || floor == 0 && Get<int>(i - 1, "Index") < Get<int>(i, "Index"), "row order " + i);
+        }
+    }
+
     internal static void Synthetic()
     {
         Streaming();
@@ -224,6 +240,7 @@ internal sealed partial class VirtualFixture
             Check(double.IsPositiveInfinity(a.Speed) && a.EntryTime == b.EntryTime && b.Speed == 1 &&
                 c.EntryTime == b.EntryTime + .5, "overflow tie and absolute BPM recovery");
         }
+        SealOrder();
         Triggers();
         var rng = new System.Random(30);
         for (int i = 0; i < 1_000_000; i++)

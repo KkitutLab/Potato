@@ -812,7 +812,7 @@ internal sealed partial class VirtualFloorStore : IDisposable
         return ref runs[RunAt(id)];
     }
 
-    private int RunAt(int id)
+    internal int RunAt(int id)
     {
         int block = id / Block, lo = runIndex[block];
         int hi = block + 1 < runIndex.Length ? runIndex[block + 1] + 1 : runs.Count;

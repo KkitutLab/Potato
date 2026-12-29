@@ -139,10 +139,13 @@ public sealed class InputAndPlayerZeroAllocModule : IPotatoModule
     private static readonly Func<KeyLabel, ButtonState, bool> AsyncCheck = (Func<KeyLabel, ButtonState, bool>)Delegate.CreateDelegate(
         typeof(Func<KeyLabel, ButtonState, bool>), Method<RDInputType_AsyncKeyboard>("CheckKeyState", typeof(KeyLabel), typeof(ButtonState)));
     private static ConditionalWeakTable<KeyCode[], Mapping> mappings = new();
-    private static bool fastWentDown, fastSpecial;
+    private static bool fastHeld, fastWentDown, fastSpecial, fastAsyncSpecial, fastRelease;
 
     private static void RefreshInputGuards()
     {
+        fastHeld = RenderGuard.Exclusive(UnityCheck.Method) &&
+            RenderGuard.Exclusive(AccessTools.PropertyGetter(typeof(Input), nameof(Input.anyKey))) &&
+            RenderGuard.Exclusive(AccessTools.Method(typeof(Input), nameof(Input.GetKey), new[] { typeof(KeyCode) }));
         fastWentDown = RenderGuard.Exclusive(UnityCheck.Method) &&
             RenderGuard.Exclusive(AccessTools.PropertyGetter(typeof(Input), nameof(Input.anyKeyDown))) &&
             RenderGuard.Exclusive(AccessTools.Method(typeof(Input), nameof(Input.GetKeyDown), new[] { typeof(KeyCode) }));
@@ -151,12 +154,25 @@ public sealed class InputAndPlayerZeroAllocModule : IPotatoModule
             RenderGuard.Exclusive(Method<RDInputType_Keyboard>("Cancel", typeof(ButtonState))) &&
             RenderGuard.Exclusive(Method<RDInputType_Keyboard>("Left", typeof(ButtonState))) &&
             RenderGuard.Exclusive(Method<RDInputType_Keyboard>("Right", typeof(ButtonState)));
+        fastAsyncSpecial = RenderGuard.Exclusive(AsyncCheck.Method) &&
+            RenderGuard.Exclusive(Method<RDInputType_AsyncKeyboard>("GetSpecialInput", typeof(List<AsyncKeyCode>))) &&
+            RenderGuard.Exclusive(Method<RDInputType_AsyncKeyboard>("Cancel", typeof(ButtonState))) &&
+            RenderGuard.Exclusive(Method<RDInputType_AsyncKeyboard>("Left", typeof(ButtonState))) &&
+            RenderGuard.Exclusive(Method<RDInputType_AsyncKeyboard>("Right", typeof(ButtonState)));
+        fastRelease = RenderGuard.Exclusive(HeldKeys) && RenderGuard.Exclusive(AccessTools.DeclaredMethod(typeof(RDInput), "GetStateKeys")) &&
+            RenderGuard.Exclusive(AccessTools.DeclaredMethod(typeof(RDInput), "GetMain")) &&
+            RenderGuard.Exclusive(Method<RDInputType_Keyboard>("Main", typeof(ButtonState))) &&
+            RenderGuard.Exclusive(Method<RDInputType_Keyboard>("MainIgnoreActive", typeof(ButtonState))) &&
+            RenderGuard.Exclusive(Method<RDInputType_AsyncKeyboard>("Main", typeof(ButtonState))) &&
+            RenderGuard.Exclusive(Method<RDInputType_Joystick>("Main", typeof(ButtonState))) &&
+            RenderGuard.Exclusive(Method<RDInputType_Mouse>("Main", typeof(ButtonState)));
     }
 
     public void OnResetCaches()
     {
         mappings = new();
         hitboxes = null;
+        inputEvents = null;
         RefreshInputGuards();
     }
 
@@ -177,7 +193,10 @@ public sealed class InputAndPlayerZeroAllocModule : IPotatoModule
         harmony.Patch(AccessTools.DeclaredMethod(typeof(scrDecoration), "Setup"), finalizer: Patch(nameof(FoundHitbox)));
         harmony.Patch(Method<scrPlanet>("SwitchChosen", typeof(long?)), transpiler: Patch(nameof(ReviveQuery)));
         harmony.Patch(Method<scrPlayer>("HitInputEvent", typeof(bool), typeof(InputEventState), typeof(bool)),
-            prefix: new HarmonyMethod(typeof(InputAndPlayerZeroAllocModule), nameof(AutoInput)) { priority = Priority.Last });
+            prefix: new HarmonyMethod(typeof(InputAndPlayerZeroAllocModule), nameof(NoInputEvent)) { priority = Priority.Last });
+        inputEvents = null;
+        harmony.Patch(Method<ffxSetInputEventPlus>("Decode", typeof(ADOFAI.LevelEvent)), prefix: Patch(nameof(FoundInputEvent)));
+        harmony.Patch(Method<ffxSetInputEventPlus>("StartEffect", typeof(scrPlanet)), prefix: Patch(nameof(FoundInputEvent)));
         if (RenderGuard.Exclusive(AccessTools.PropertyGetter(typeof(ADOBase), nameof(ADOBase.sceneName))))
             harmony.Patch(AccessTools.PropertyGetter(typeof(ADOBase), nameof(ADOBase.playerIsOnIntroScene)),
                 prefix: Patch(nameof(Intro)));
@@ -196,7 +215,7 @@ public sealed class InputAndPlayerZeroAllocModule : IPotatoModule
         RefreshInputGuards();
         harmony.Patch(Method<RDInputType_Keyboard>("CountSpecialInput"),
             prefix: fastSpecial ? Patch(nameof(NoSpecialDown)) : null, transpiler: Patch(nameof(Special)));
-        harmony.Patch(Method<RDInputType_AsyncKeyboard>("GetSpecialInput", typeof(List<AsyncKeyCode>)), transpiler: Patch(nameof(Special)));
+        harmony.Patch(Method<RDInputType_AsyncKeyboard>("GetSpecialInput", typeof(List<AsyncKeyCode>)), prefix: Patch(nameof(NoSpecialAsync)), transpiler: Patch(nameof(Special)));
         harmony.Patch(Method<RDInputType_Keyboard>("MainIgnoreActive", typeof(ButtonState)), transpiler: Patch(nameof(Keys)));
         harmony.Patch(Method<RDInputType_AsyncKeyboard>("Main", typeof(ButtonState)), transpiler: Patch(nameof(Keys)));
         var joystick = Method<RDInputType_Joystick>("Main", typeof(ButtonState));
@@ -220,10 +239,14 @@ public sealed class InputAndPlayerZeroAllocModule : IPotatoModule
         return false;
     }
 
-    // The original returns true for auto after allocating the manual-input closure.
-    private static bool AutoInput(bool __0, ref bool __result)
+    // Null until the next hit scans the scene. Stays true from the first Set Input Event on.
+    private static bool? inputEvents;
+    private static void FoundInputEvent() => inputEvents = true;
+
+    // Without such an event the original asks for some 40 keys and then returns true, as it does for auto.
+    private static bool NoInputEvent(bool __0, ref bool __result)
     {
-        if (!__0) return true;
+        if (!__0 && (inputEvents ??= UnityEngine.Object.FindAnyObjectByType<ffxSetInputEventPlus>(FindObjectsInactive.Include))) return true;
         __result = true;
         return false;
     }
@@ -293,7 +316,9 @@ public sealed class InputAndPlayerZeroAllocModule : IPotatoModule
 
     private static Collider2D[] ReviveOverlaps(Vector2 point, float radius)
     {
-        // SwitchChosen only examines revive bubbles. Keep the ordered snapshot for Pop and nested hits.
+        // SwitchChosen only examines revive bubbles, and only co-op puts a player in one.
+        if (!scrController.coopMode) return Array.Empty<Collider2D>();
+        // Keep the ordered snapshot for Pop and nested hits.
         using var hits = ScratchList<Collider2D>.Rent();
         var filter = new ContactFilter2D { useTriggers = Physics2D.queriesHitTriggers };
         filter.SetLayerMask(Physics2D.DefaultRaycastLayers);
@@ -418,7 +443,18 @@ public sealed class InputAndPlayerZeroAllocModule : IPotatoModule
         Require(start >= 0 && any > start && c[start+3].LoadsField(AccessTools.Field(typeof(AnyKeyCode), "value")) &&
                 c[any-4].IsLdloc() && c[any+1].opcode == OpCodes.Brtrue_S, "async hold");
         Replace(c, start, any+1, c[any-4].Clone(), c[start+2].Clone(), Call<InputAndPlayerZeroAllocModule>(nameof(StillHeld)));
+        int read = c.FindIndex(i => i.Calls(HeldKeys));
+        Require(read > 0, "held keys");
+        Replace(c, read, read+1, new(OpCodes.Ldarg_0), Call<InputAndPlayerZeroAllocModule>(nameof(ReadHeld)));
         return c;
+    }
+
+    private static readonly MethodInfo HeldKeys = AccessTools.DeclaredMethod(typeof(RDInput), "GetMainHeldKeys");
+
+    // The original compares the list only with the keys that hold a tile.
+    private static void ReadHeld(List<AnyKeyCode> keys, scrPlayer player)
+    {
+        if (!fastRelease || player.holdKeys.Count != 0) RDInput.GetMainHeldKeys(keys);
     }
 
     public static bool StillHeld(List<AnyKeyCode> keys, AnyKeyCode item)
@@ -494,6 +530,14 @@ public sealed class InputAndPlayerZeroAllocModule : IPotatoModule
         return false;
     }
 
+    // The original only leaves these keys out of the ones that went down.
+    private static bool NoSpecialAsync(List<AsyncKeyCode> __0)
+    {
+        if (!fastAsyncSpecial || AsyncInputManager.keyDownMask.Count != 0) return true;
+        __0.Clear();
+        return false;
+    }
+
     private static readonly MethodInfo StartsWithCulture =
         AccessTools.DeclaredMethod(typeof(string), nameof(string.StartsWith), new[] { typeof(string) });
     private static readonly MethodInfo StartsWithComparison =
@@ -542,7 +586,7 @@ public sealed class InputAndPlayerZeroAllocModule : IPotatoModule
     private static KeyCode[] Filter(KeyCode[] keys, HashSet<KeyCode> allowed, ButtonState state)
     {
         // The caller already cleared and stamped the held-key cache. Releases still need a full scan.
-        if (state == ButtonState.IsDown && !Input.anyKey || fastWentDown && state == ButtonState.WentDown && !Input.anyKeyDown)
+        if (fastHeld && state == ButtonState.IsDown && !Input.anyKey || fastWentDown && state == ButtonState.WentDown && !Input.anyKeyDown)
             return Array.Empty<KeyCode>();
         if (allowed.Count == 0 || !RDInput.useKeyLimiter) return keys;
         var map = mappings.GetOrCreateValue(keys);
@@ -600,10 +644,7 @@ public sealed class InputAndPlayerZeroAllocModule : IPotatoModule
             Require(main > 2 && c[main-2].opcode == OpCodes.Stloc_2 &&
                 c[main-3].Calls(AccessTools.PropertyGetter(typeof(KeysSetting), "unityKeysCache")), "keyboard mapping");
             c.Insert(main+1, new(OpCodes.Ldloc_2));
-            bool native = RenderGuard.Exclusive(UnityCheck.Method) &&
-                RenderGuard.Exclusive(AccessTools.PropertyGetter(typeof(Input), nameof(Input.anyKey))) &&
-                RenderGuard.Exclusive(AccessTools.Method(typeof(Input), nameof(Input.GetKey), new[] { typeof(KeyCode) }));
-            c.Insert(main+2, native ? new(OpCodes.Ldarg_1) : new(OpCodes.Ldc_I4_M1));
+            c.Insert(main+2, new(OpCodes.Ldarg_1));
             c.Insert(main+3, Call<InputAndPlayerZeroAllocModule>(nameof(Filter)));
         }
         return c;

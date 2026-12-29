@@ -87,7 +87,8 @@ internal sealed partial class EditorDocument
             if (text[i] == '}') return fields;
             int start = i;
             StringEnd();
-            string key = (string)FastJsonParser.Parse(text.Substring(start, i - start));
+            string key = text.Substring(start + 1, i - start - 2);
+            if (!Plain(key)) key = (string)FastJsonParser.Parse(text.Substring(start, i - start));
             while (text[i++] != ':') { }
             start = i;
             int depth = 0;
@@ -102,13 +103,22 @@ internal sealed partial class EditorDocument
         }
     }
 
+    // The same in JSON as in memory.
+    private static bool Plain(string text)
+    {
+        foreach (char c in text) if (c is < ' ' or > '~' or '"' or '\\') return false;
+        return true;
+    }
+
     private static byte[] Encode(Dictionary<string, string> fields)
     {
         var text = new StringBuilder("{");
         foreach (var pair in fields)
         {
             if (text.Length > 1) text.Append(',');
-            text.Append(Json(pair.Key)).Append(':').Append(pair.Value);
+            if (Plain(pair.Key)) text.Append('"').Append(pair.Key).Append('"');
+            else text.Append(Json(pair.Key));
+            text.Append(':').Append(pair.Value);
             if (text.Length > 32 << 20) throw new FormatException("Oversized editor record");
         }
         byte[] bytes = Utf8.GetBytes(text.Append('}').ToString());

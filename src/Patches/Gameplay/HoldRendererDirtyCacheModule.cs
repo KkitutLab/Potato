@@ -27,9 +27,10 @@ public sealed class HoldRendererDirtyCacheModule : IPotatoModule
         internal MeshRenderer renderer;
         internal Material material;
         internal scrFloor head, start, tail;
+        internal Transform headAt, startAt, tailAt;
         internal bool geometry, color, fill, enabledKnown, enabled;
         internal Vector3 a, b, c, end;
-        internal float widthA, widthC, tileSize, startScale, endScale, extension, startSize, endSize;
+        internal float widthA, widthC, tileSize, startScale, endScale, startSize, endSize;
         internal double angle;
         internal Color tint;
         internal float completion, startAlpha, endAlpha;
@@ -49,6 +50,7 @@ public sealed class HoldRendererDirtyCacheModule : IPotatoModule
             if (ReferenceEquals(head, h) && ReferenceEquals(start, hold.startFloor) &&
                 ReferenceEquals(tail, t) && ReferenceEquals(mesh, hold.m_mesh)) return;
             Invalidate();
+            (headAt, startAt, tailAt) = (h.transform, hold.startFloor.transform, t.transform);
             head = h;
             start = hold.startFloor;
             tail = t;
@@ -59,8 +61,9 @@ public sealed class HoldRendererDirtyCacheModule : IPotatoModule
     private static ConditionalWeakTable<scrHoldRenderer, State> cache = new();
     private static readonly Dictionary<int, Topology> topologies = new();
     private static int cachedSegments;
-    private static bool topologySafe;
+    private static bool topologySafe, meshSafe;
     [ThreadStatic] private static scrHoldRenderer frameColor;
+    [ThreadStatic] private static State frameState;
     public void OnResetCaches()
     {
         cache = new();
@@ -68,7 +71,11 @@ public sealed class HoldRendererDirtyCacheModule : IPotatoModule
         cachedSegments = 0;
         topologySafe = false;
         frameColor = null;
+        frameState = null;
+        CheckMesh();
     }
+
+    private static void CheckMesh() => meshSafe = RenderGuard.Exclusive(Method<scrHoldRenderer>("UpdateMesh"));
 
     public void Apply(Harmony harmony, PotatoContext ctx)
     {
@@ -79,6 +86,7 @@ public sealed class HoldRendererDirtyCacheModule : IPotatoModule
         harmony.Patch(Method<scrHoldRenderer>("UpdateMesh"), prefix: Patch(nameof(Geometry)));
         harmony.Patch(Method<scrHoldRenderer>("UpdateColor", typeof(Color), typeof(float)), transpiler: Patch(nameof(ColorBody)));
         harmony.Patch(Method<scrHoldRenderer>("DrawEndCircle", typeof(Color), typeof(float)), prefix: Patch(nameof(Circle)));
+        CheckMesh();
     }
 
     private static void Invalidate(scrHoldRenderer __instance)
@@ -196,6 +204,7 @@ public sealed class HoldRendererDirtyCacheModule : IPotatoModule
     private static bool Geometry(scrHoldRenderer __instance)
     {
         var hold = __instance;
+        frameState = null;
         var tail = Tail(hold);
         if (!hold.m_mesh || !hold.m_meshRenderer || !tail) return false;
         var head = Head(hold);
@@ -203,15 +212,16 @@ public sealed class HoldRendererDirtyCacheModule : IPotatoModule
         var s = cache.GetOrCreateValue(hold);
         s.Bind(hold, head, tail);
         float size = scrController.instance.tileSize;
-        Vector3 a = head.transform.position, b = start.transform.position, c = tail.transform.position;
+        Vector3 a = s.headAt.position, b = s.startAt.position, c = s.tailAt.position;
         float left = head.floorRenderer.transform.localScale.x, right = tail.floorRenderer.transform.localScale.x;
-        float extension = Extension(hold);
         bool boundsDirty = !s.geometry || !Same(s.a, a) || !Same(s.b, b) || !Same(s.c, c);
         if (!boundsDirty && SameBits(s.widthA, left) && SameBits(s.widthC, right) && SameBits(s.tileSize, size) &&
             SameBits(s.startScale, start.radiusScale) && SameBits(s.endScale, tail.radiusScale) &&
-            BitConverter.DoubleToInt64Bits(s.angle) == BitConverter.DoubleToInt64Bits(start.exitangle) &&
-            SameBits(s.extension, extension))
+            BitConverter.DoubleToInt64Bits(s.angle) == BitConverter.DoubleToInt64Bits(start.exitangle))
+        {
+            frameState = s;
             return false;
+        }
         bool valid = s.geometry;
         s.geometry = false;
         var offset = size * tail.radiusScale * new Vector3(Mathf.Sin((float)start.exitangle), Mathf.Cos((float)start.exitangle), 0f);
@@ -237,8 +247,9 @@ public sealed class HoldRendererDirtyCacheModule : IPotatoModule
         s.startSize = startSize; s.endSize = endSize; s.end = end;
         s.widthA = left; s.widthC = right;
         s.tileSize = size; s.startScale = start.radiusScale; s.endScale = tail.radiusScale;
-        s.angle = start.exitangle; s.extension = extension;
+        s.angle = start.exitangle;
         s.geometry = true;
+        frameState = s;
         return false;
     }
 
@@ -274,13 +285,17 @@ public sealed class HoldRendererDirtyCacheModule : IPotatoModule
     {
         bool fromUpdate = ReferenceEquals(hold, frameColor);
         frameColor = null;
-        var s = cache.GetOrCreateValue(hold);
+        // UpdateMesh bound this hold a moment ago.
+        var s = fromUpdate && meshSafe ? frameState : null;
+        frameState = null;
+        bool bound = s != null && ReferenceEquals(s.mesh, hold.m_mesh);
+        if (!bound) s = cache.GetOrCreateValue(hold);
         if (!fromUpdate) s.Invalidate();
         var tail = Tail(hold);
         if (!hold.m_mesh || !hold.m_meshRenderer || !tail) return false;
         var head = Head(hold);
         var start = hold.startFloor;
-        s.Bind(hold, head, tail);
+        if (!bound) s.Bind(hold, head, tail);
         float left = s.geometry ? s.widthA : head.floorRenderer.transform.localScale.x;
         float right = s.geometry ? s.widthC : tail.floorRenderer.transform.localScale.x;
         bool visible = !((head.opacity <= 0f || left <= 0f) && (tail.opacity <= 0f || right <= 0f));
@@ -308,6 +323,8 @@ public sealed class HoldRendererDirtyCacheModule : IPotatoModule
         return true;
     }
 
+    private static readonly float[] sines = new float[33], cosines = new float[33];
+
     private static bool Circle(scrHoldRenderer __instance, Color __0, float __1,
         LineRenderer ___endCircle, scrFloor ___tailFloor, ref float ___ang)
     {
@@ -318,11 +335,16 @@ public sealed class HoldRendererDirtyCacheModule : IPotatoModule
         ___endCircle.endColor = __0;
         var points = cache.GetOrCreateValue(__instance).circle ??= new Vector3[33];
         var center = ___tailFloor.transform.position;
-        for (int i = 0; i < points.Length; ++i)
-        {
-            ___ang = (float)i / 32f * Mathf.PI * 2f;
-            points[i] = center + __1 * Vector3.up * Mathf.Sin(___ang) + __1 * Vector3.right * Mathf.Cos(___ang);
-        }
+        if (cosines[0] == 0)
+            for (int i = 0; i < points.Length; ++i)
+            {
+                float angle = (float)i / 32f * Mathf.PI * 2f;
+                sines[i] = Mathf.Sin(angle);
+                cosines[i] = Mathf.Cos(angle);
+            }
+        ___ang = Mathf.PI * 2f;
+        Vector3 up = __1 * Vector3.up, right = __1 * Vector3.right;
+        for (int i = 0; i < points.Length; ++i) points[i] = center + up * sines[i] + right * cosines[i];
         ___endCircle.SetPositions(points);
         return false;
     }
