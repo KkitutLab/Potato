@@ -18,7 +18,6 @@ internal static class FilterIdle
         private readonly Func<MonoBehaviour, Shader> current;
         private readonly Func<MonoBehaviour, bool> idle;
         private Shader original;
-        private bool searched;
 
         internal Rule(string name, bool opaque, Func<MonoBehaviour, Shader> current, Func<MonoBehaviour, bool> idle) =>
             (this.name, Opaque, this.current, this.idle) = (name, opaque, current, idle);
@@ -27,7 +26,7 @@ internal static class FilterIdle
         {
             if (!idle(effect)) return false;
             if (name == null) return true;
-            if (!original && !searched) { searched = true; original = Shader.Find("CameraFilterPackLegacy/" + name); }
+            if (!original) original = Shader.Find("CameraFilterPackLegacy/" + name);
             return original && ReferenceEquals(current(effect), original);
         }
     }
