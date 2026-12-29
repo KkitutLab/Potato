@@ -475,8 +475,9 @@ internal sealed class VirtualFloorProxyPool
             var f = Residents[i];
             bool anchored = anchorEnd >= 0 ? i < anchorEnd : anchors.Count != 0 && anchors.Contains(f.seqID);
             if (staticTrack && !NeedsVisuals(f, anchored)) continue;
-            // Hits recolor the tiles around the planets. Any other foreign write lasts until that tile's turn.
-            if (known && turn-- != 0 && Math.Abs(f.seqID - current) > 8)
+            // Hits recolor the renderers around the planets. Any other foreign write lasts until that tile's turn.
+            int far = Math.Abs(f.seqID - current);
+            if (known && turn-- != 0 && (far > 8 || far > 1 && !NeedsVisuals(f, anchored)))
             {
                 int b = f.seqID >> 5, slot = b & 15;
                 uint moved;
