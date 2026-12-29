@@ -426,8 +426,9 @@ internal static class FilterFusion
     private static bool Starts(in Slot slot, RenderTexture source)
     {
         if (slot.Kind < Tv && (joins == null || slot.Kind != Aberration)) return false;
-        // Other offsets sample between pixels, where a few of them round differently on NVIDIA.
-        if (slot.Effect is CameraFilterPackLegacy_Sharpen_Sharpen { Value2: not (0f or 1f) }) return false;
+        // Offsets between pixels: a few of them round differently on NVIDIA. Whole ones only read other pixels.
+        if (slot.Effect is CameraFilterPackLegacy_Sharpen_Sharpen { Value2: var offset and not (0f or 1f) } &&
+            (joins == null || offset != Mathf.Floor(offset) || !(Mathf.Abs(offset) < 65536f))) return false;
         if (joins != null)
         {
             // No run starts with the old television: a few of its pixels round differently on NVIDIA.
