@@ -401,14 +401,13 @@ internal static partial class DecoBatch
             repeats.Clear();
         }
         View view = null;
-        foreach (var v in views) if (ReferenceEquals(v.Camera, camera)) { view = v; break; }
+        foreach (var v in views)
+            if (ReferenceEquals(v.Camera, camera)) view = v;
+            // This camera would draw the rows of that view too.
+            else if (v.On && (v.Layers & mask) != 0) v.Enable(false);
         if (view == null) views.Add(view = new View(camera));
-        if (current != view)
-        {
-            current?.Enable(false);
-            current = view;
-            view.Enable(true);
-        }
+        current = view;
+        if (!view.On) view.Enable(true);
         Flush(view);
         view.Draw(mask);
     }

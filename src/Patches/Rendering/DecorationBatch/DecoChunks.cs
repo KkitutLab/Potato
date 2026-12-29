@@ -804,8 +804,13 @@ internal static partial class DecoBatch
             return nx1 >= -.995f && nx0 <= .995f && ny1 >= -.995f && ny0 <= .995f;
         }
 
+        // A view that is on shows rows of the layers of its last draw only.
+        internal bool On { get; private set; }
+        internal int Layers => mask;
+
         internal void Enable(bool value)
         {
+            On = value;
             foreach (var chunk in chunks) if (chunk.Drawn) chunk.Renderer.enabled = value;
             if (occluding) occluders.enabled = value;
         }
@@ -1071,8 +1076,9 @@ internal static partial class DecoBatch
                 {
                     place = v.places[first + offset];
                     v.recordPtr[place] = page.Records[offset];
-                    boxDirty = true;
-                    if (HasLinearBlend) moved = true;
+                    // Other threads read this cache line all the time.
+                    if (!boxDirty) boxDirty = true;
+                    if (HasLinearBlend && !moved) moved = true;
                     return hit;
                 }
                 place = 0;
