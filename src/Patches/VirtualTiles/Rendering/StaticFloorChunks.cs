@@ -74,6 +74,8 @@ internal sealed partial class VirtualDrawBuffers
 
     private const MeshUpdateFlags Quiet = MeshUpdateFlags.DontRecalculateBounds | MeshUpdateFlags.DontValidateIndices;
 
+    internal void Warm(FloorPage page) => (page.Batch ??= new Chunk()).PrepareBack();
+
     // Bring a page's mesh, submeshes and bounds up to date. Its records upload separately.
     internal void Prepare(FloorPage page, Template light, Texture lightTexture, Texture clear, int layer, int sorting)
     {
@@ -82,9 +84,11 @@ internal sealed partial class VirtualDrawBuffers
         if (page.MeshDirty)
         {
             Build(page, light, chunk.Writable());
-            page.MeshDirty = false;
+            page.TakeReshaped(out _, out _);
+            page.MeshDirty = page.Reindexed = false;
             page.RunsDirty = true;
         }
+        else if (page.TakeReshaped(out int low, out int high)) Reshape(page, light, chunk.Mesh, low, high);
         if (!chunk.Bound || !chunk.State.SamePaint(state))
         {
             chunk.Owner.layer = layer;
@@ -154,11 +158,53 @@ internal sealed partial class VirtualDrawBuffers
         {
             // Unity draws the sprite shader first when a light ties with the body two floors behind it.
             if (i + 2 < page.Count) AddShape(light, start + FloorInstances.LightBase + i + 2);
-            AddShape(page.Slots[i].Body, start + i);
+            AddBody(page.Slots[i], start + i);
         }
         if (page.First == 0)
             for (int i = Math.Min(1, page.Count - 1); i >= 0; i--) AddShape(light, start + FloorInstances.LightBase + i);
         UploadShapes(mesh);
+    }
+
+    // Replaces the bodies from low to high. The mesh keeps its size and runs, and mostly its indices.
+    private void Reshape(FloorPage page, Template light, Mesh mesh, int low, int high)
+    {
+        int start = page.Index * FloorInstances.PageRecords, lit = light?.Vertices.Length ?? 0, litIndices = light?.Indices.Length ?? 0;
+        v = ix = 0;
+        for (int i = page.Bodies - 1; i > high; i--)
+        {
+            bool lamp = i + 2 < page.Count;
+            v += (lamp ? lit : 0) + page.Slots[i].VertexRoom;
+            ix += (lamp ? litIndices : 0) + page.Slots[i].IndexRoom;
+        }
+        int first = v, firstIndex = ix;
+        for (int i = high; i >= low; i--)
+        {
+            if (i + 2 < page.Count) AddShape(light, start + FloorInstances.LightBase + i + 2);
+            AddBody(page.Slots[i], start + i);
+        }
+        UploadVertices(mesh, first);
+        if (page.Reindexed) UploadIndices(mesh, firstIndex);
+        page.Reindexed = false;
+        v = ix = 0;
+    }
+
+    // Both buffers from first to the end of what was added.
+    private unsafe void UploadVertices(Mesh mesh, int first)
+    {
+        mesh.SetVertexBufferData(NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<ShapeVertex>(shapePtr + first * ShapeWords, v - first,
+            Allocator.None), 0, first, v - first, 0, Quiet);
+        FloorGpuStats.VertexUploads++;
+        FloorGpuStats.VertexBytes += (long)(v - first) * ShapeWords * 8;
+    }
+
+    private unsafe void UploadIndices(Mesh mesh, int first)
+    {
+        fixed (int* ip = indices)
+            mesh.SetIndexBufferData(NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<ushort>((ushort*)ip + first, ix - first,
+                Allocator.None), 0, first, ix - first, Quiet);
+        IndexUploads++;
+        FloorGpuStats.IndexUploads++;
+        FloorGpuStats.IndexBytes += (long)(ix - first) * 2;
     }
 
     // One 40-byte vertex: position, white, edge UV with the record index in w, local UV.
@@ -173,10 +219,10 @@ internal sealed partial class VirtualDrawBuffers
     private NativeArray<ulong> shapes;
     private unsafe ulong* shapePtr;
 
-    private unsafe void AddShape(Template part, int record)
+    private unsafe void AddVertices(Template part, int record)
     {
         if (part == null) return;
-        int n = part.Vertices.Length, m = part.Indices.Length;
+        int n = part.Vertices.Length;
         float index = record;
         ulong white = 0xFFFFFFFFUL << 32, tail = (ulong)*(uint*)&index << 32;
         ulong* at = shapePtr + v * ShapeWords;
@@ -191,16 +237,41 @@ internal sealed partial class VirtualDrawBuffers
                 at[4] = *(ulong*)(local + i);
             }
         }
-        fixed (int* from = part.Indices) fixed (int* to = &indices[ix])
-        {
-            // Two indices at a time. Neither half can carry.
-            ulong both = (ulong)(uint)v << 32 | (uint)v;
-            int i = 0;
-            for (; i + 1 < m; i += 2) *(ulong*)(to + i) = *(ulong*)(from + i) + both;
-            if (i < m) to[i] = v + from[i];
-        }
         v += n;
+    }
+
+    private unsafe void AddShape(Template part, int record)
+    {
+        if (part == null) return;
+        int m = part.Indices.Length, first = v;
+        AddVertices(part, record);
+        // A chunk has at most 65,535 vertices. The array holds two indices per element here.
+        fixed (int* from = part.Indices, array = indices)
+        {
+            ushort* to = (ushort*)array + ix;
+            // Four indices at a time. No part can carry.
+            ulong all = (ulong)(uint)first * 0x0001000100010001UL;
+            int i = 0;
+            for (; i + 3 < m; i += 4)
+            {
+                ulong a = *(ulong*)(from + i), b = *(ulong*)(from + i + 2);
+                *(ulong*)(to + i) = ((uint)(a | a >> 16) | (b | b >> 16) << 32) + all;
+            }
+            for (; i < m; i++) to[i] = (ushort)(first + from[i]);
+        }
         ix += m;
+    }
+
+    // A body smaller than its place leaves vertices that nothing uses, and triangles without area.
+    private unsafe void AddBody(in FloorPage.Slot s, int record)
+    {
+        int end = v + s.VertexRoom, stop = ix + s.IndexRoom;
+        ushort corner = (ushort)v;
+        AddShape(s.Body, record);
+        for (ulong* at = shapePtr + v * ShapeWords, last = shapePtr + end * ShapeWords; at < last; at++) *at = 0;
+        v = end;
+        fixed (int* array = indices)
+            for (; ix < stop; ix++) ((ushort*)array)[ix] = corner;
     }
 
     private unsafe void UploadShapes(Mesh mesh)
@@ -216,19 +287,11 @@ internal sealed partial class VirtualDrawBuffers
         }
         for (int i = 0, total = mesh.subMeshCount; i < total; i++) mesh.SetSubMesh(i, default, Quiet);
         mesh.SetVertexBufferParams(v, shapeLayout);
-        mesh.SetIndexBufferParams(ix, IndexFormat.UInt32);
-        mesh.SetVertexBufferData(NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<ShapeVertex>(shapePtr, v, Allocator.None),
-            0, 0, v, 0, Quiet);
-        fixed (int* ip = indices)
-            mesh.SetIndexBufferData(NativeArrayUnsafeUtility.ConvertExistingDataToNativeArray<int>(ip, ix, Allocator.None),
-                0, 0, ix, Quiet);
+        mesh.SetIndexBufferParams(ix, IndexFormat.UInt16);
+        UploadVertices(mesh, 0);
+        UploadIndices(mesh, 0);
         Uploads++;
-        IndexUploads++;
         FloorGpuStats.Rebuilds++;
-        FloorGpuStats.VertexUploads++;
-        FloorGpuStats.IndexUploads++;
-        FloorGpuStats.VertexBytes += (long)v * ShapeWords * 8;
-        FloorGpuStats.IndexBytes += (long)ix * 4;
         v = ix = 0;
     }
 

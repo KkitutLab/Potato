@@ -161,10 +161,14 @@ internal static unsafe class BlockCodec
                     }
                 }
                 else
-                    for (int i = 0; i < 16; i++)
+                    for (int i = 0; i < 16; i += 4)
                     {
-                        byte* p = from + (i >> 2) * stride + (i & 3) * 3;
-                        block[i] = p[0] | (uint)p[1] << 8 | (uint)p[2] << 16 | 0xff000000;
+                        uint* p = (uint*)(from + (i >> 2) * stride);
+                        uint a = p[0], b = p[1], c = p[2];
+                        block[i] = a | 0xff000000;
+                        block[i + 1] = a >> 24 | b << 8 | 0xff000000;
+                        block[i + 2] = b >> 16 | c << 16 | 0xff000000;
+                        block[i + 3] = c >> 8 | 0xff000000;
                     }
                 Measure((ulong*)block, 0, ends);
                 Measure((ulong*)block, 8, ends + 3);

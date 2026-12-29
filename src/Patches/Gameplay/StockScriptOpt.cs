@@ -23,6 +23,7 @@ internal static class StockScriptOpt
         AccessTools.DeclaredMethod(typeof(RDString), "Get", new[] { typeof(string), typeof(Dictionary<string, object>) });
     private static readonly Dictionary<string, string> labels = new();
     private static SystemLanguage language;
+    private static bool gamepad;
 
     // Each lookup builds three strings, and two status labels are looked up every frame. At thousands of frames per
     // second that garbage starts a collection mid-chart. The original still runs once for each key.
@@ -30,7 +31,7 @@ internal static class StockScriptOpt
     {
         __state = false;
         if (!EngineLoop.Active || __0 == null || __1 != null) return true;
-        if (language != RDString.language) ForgetLabels();
+        if (language != RDString.language || gamepad != ADOBase.isGamepad) ForgetLabels();
         if (labels.TryGetValue(__0, out __result)) return false;
         return __state = true;
     }
@@ -44,6 +45,7 @@ internal static class StockScriptOpt
     {
         labels.Clear();
         language = RDString.language;
+        gamepad = ADOBase.isGamepad;
     }
 
     private static IEnumerable<CodeInstruction> FrameId(IEnumerable<CodeInstruction> instructions)

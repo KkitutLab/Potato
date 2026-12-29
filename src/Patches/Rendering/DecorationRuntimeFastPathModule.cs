@@ -51,9 +51,12 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
     private static ConditionalWeakTable<PlanetRenderer, Appearance> appearances = new();
     private static TextGenerator generator;
     [ThreadStatic] private static int measurementDepth;
-    [ThreadStatic] private static TagQuery lastQuery;
+    [ThreadStatic] private static TagQuery[] queryRing;
+    [ThreadStatic] private static int nextQuery;
     [ThreadStatic] private static TagCursor spareCursor;
     [ThreadStatic] private static TagUnion[] unions;
+    [ThreadStatic] private static Dictionary<string, TagUnion> singleUnions;
+    [ThreadStatic] private static int singleUnionGen;
     [ThreadStatic] private static int nextUnion;
     [ThreadStatic] private static int[] slots;
     private static readonly AccessTools.FieldRef<List<scrDecoration>, int> listVersion =
@@ -78,6 +81,8 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
             positionSafe &= RenderGuard.Exclusive(AccessTools.DeclaredMethod(typeof(scrDecoration), name));
         positionSafe &= Owned("SetScale") && RenderGuard.Exclusive(AccessTools.DeclaredMethod(typeof(scrParticleDecoration), "SetScale")) &&
             RenderGuard.Exclusive(AccessTools.DeclaredMethod(typeof(scrParallax), "SetTrans"));
+        offsetSafe = RenderGuard.Exclusive(AccessTools.DeclaredMethod(typeof(scrDecoration), "SetParallaxOffsetX")) &&
+            RenderGuard.Exclusive(AccessTools.DeclaredMethod(typeof(scrDecoration), "SetParallaxOffsetY"));
         if (!polygonSafe) polygons = new();
         if (!appearanceSafe) appearances = new();
     }
@@ -348,10 +353,15 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
 
     public static IEnumerable<scrDecoration> OrderedTags(scrDecorationManager manager, List<string> tags)
     {
-        var query = lastQuery;
-        if (query == null || !ReferenceEquals(query.Manager, manager) || query.Tags != tags)
-            lastQuery = query = new TagQuery(manager, tags);
-        return query;
+        var ring = queryRing ??= new TagQuery[16];
+        for (int i = 0; i < ring.Length; i++)
+        {
+            var q = ring[i];
+            if (q != null && ReferenceEquals(q.Manager, manager) && ReferenceEquals(q.Tags, tags)) return q;
+        }
+        var created = new TagQuery(manager, tags);
+        ring[nextQuery++ & 15] = created;
+        return created;
     }
 
     private sealed class TagQuery : IEnumerable<scrDecoration>
@@ -390,14 +400,27 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
             var tags = query.Tags;
             if (listVersion == null || tags.Count > 128 || query.Manager.taggedDecorations.Comparer != EqualityComparer<string>.Default)
                 return null;
-            var cache = unions ??= new TagUnion[4];
-            foreach (var entry in cache)
+            int gen = LevelLifecycle.DecorationGeneration;
+            if (tags.Count == 1)
             {
-                if (entry == null || entry.Generation != LevelLifecycle.DecorationGeneration ||
-                    entry.Names.Length != tags.Count) continue;
-                int i = 0;
-                while (i < tags.Count && tags[i] == entry.Names[i]) i++;
-                if (i == tags.Count) return entry;
+                string single = tags[0];
+                if (single == null) return null;
+                if (singleUnionGen != gen) { singleUnions?.Clear(); singleUnionGen = gen; }
+                if (singleUnions != null && singleUnions.TryGetValue(single, out var hit) && hit.Generation == gen)
+                    return hit;
+            }
+            else
+            {
+                var cache = unions ??= new TagUnion[32];
+                string first = tags.Count > 0 ? tags[0] : null;
+                foreach (var entry in cache)
+                {
+                    if (entry == null || entry.Generation != gen || entry.Names.Length != tags.Count) continue;
+                    if (tags.Count > 0 && entry.Names[0] != first) continue;
+                    int i = 1;
+                    while (i < tags.Count && tags[i] == entry.Names[i]) i++;
+                    if (i >= tags.Count) return entry;
+                }
             }
 
             var union = new TagUnion(tags);
@@ -444,7 +467,17 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
                 group.End = items.Count;
             }
             union.Items = items.ToArray();
-            cache[nextUnion++ & 3] = union;
+            if (tags.Count == 1)
+            {
+                singleUnions ??= new Dictionary<string, TagUnion>(StringComparer.Ordinal);
+                if (singleUnions.Count >= 512) singleUnions.Clear();
+                singleUnions[tags[0]] = union;
+            }
+            else
+            {
+                var cache = unions ??= new TagUnion[32];
+                cache[nextUnion++ & 31] = union;
+            }
             return union;
         }
     }
@@ -466,6 +499,7 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
             if (active != null && listVersion(active) != version)
             {
                 unions = null;
+                singleUnions?.Clear();
                 throw new InvalidOperationException("Collection was modified; enumeration operation may not execute.");
             }
             if (index == end) return NextGroup();
@@ -489,9 +523,13 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
                 if (union == null || union.Generation != LevelLifecycle.DecorationGeneration ||
                     union.Groups[group].Source != source || (found && (source == null || listVersion(source) != union.Groups[group].Version)))
                 {
-                    if (union != null && unions != null)
-                        for (int i = 0; i < unions.Length; i++)
-                            if (unions[i] == union) unions[i] = null;
+                    if (union != null)
+                    {
+                        if (union.Names.Length == 1) singleUnions?.Remove(union.Names[0]);
+                        else if (unions != null)
+                            for (int i = 0; i < unions.Length; i++)
+                                if (unions[i] == union) unions[i] = null;
+                    }
                     live = Remaining().GetEnumerator();
                     return live.MoveNext();
                 }
@@ -535,8 +573,9 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
 
     internal static void InvalidateTags()
     {
-        lastQuery = null;
+        queryRing = null;
         unions = null;
+        singleUnions?.Clear();
         InvalidateIndex();
     }
 
@@ -613,7 +652,7 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
     {
         // Its tween writes the parallax fields without a setter.
         if (__instance.parallaxUsed && __instance.decManager)
-            foreach (var d in __instance.decManager.GetTaggedDecorations(__instance.targetTags))
+            foreach (var d in Tagged(__instance.decManager, __instance.targetTags))
             {
                 restless.Add(d);
                 Wake(d);
@@ -663,7 +702,7 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
         if (disable && legacy && decoration is scrVisualDecoration sprite)
         {
             if (DecoStore.Leased(sprite)) return;
-            if (empty.Count != 0 && empty.ContainsKey(sprite) && sprite.GetAlpha() == 0f) return;
+            if (empty.Count != 0 && empty.ContainsKey(sprite) && Empty(sprite.GetAlpha(), sprite.scaleVec)) return;
             UpdateRow(sprite, true);
             if (Empty(sprite.GetAlpha(), sprite.scaleVec) && !sprite.useHitbox && !sprite.stickToFloor &&
                 !sprite.syncFloorDepth && !sprite.hasConditionalChange && sprite.followPlanet == null &&
@@ -678,7 +717,7 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
                     r.color.a == sprite.GetAlpha() && !r.HasPropertyBlock())
                 {
                     r.forceRenderingOff = true;
-                    empty.Add(sprite, r);
+                    empty[sprite] = r;
                 }
             }
             return;
@@ -720,10 +759,31 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
         private static Uses Needs(scrDecoration d) => (d.lockRotation ? Uses.Turn : 0) | (d.lockScale ? Uses.Zoom : 0) |
             (d.parallax.clampToScreen ? Uses.View : d.parallax.multiplier.Equals(Vector2.zero) ? 0 : Uses.Move);
 
-        internal readonly bool Matches(scrDecoration d) => ReferenceEquals(row, d) && ReferenceEquals(parallax, d.parallax) &&
-            position.Equals(d.pivotPosVec) && scale.Equals(d.scaleVec) && offset.Equals(d.parallaxOffset) &&
-            multiplier.Equals(parallax.multiplier) && size.Equals(d.trueScaleMultiplier) &&
-            texture.Equals(d.textureScaleMultiplier) && angle == d.rotAngle && start == d.startRot && uses == Needs(d);
+        internal readonly bool MatchesBase(scrDecoration d, out Uses nextUses)
+        {
+            nextUses = Needs(d);
+            return ReferenceEquals(row, d) && ReferenceEquals(parallax, d.parallax) &&
+                position.Equals(d.pivotPosVec) && scale.Equals(d.scaleVec) && size.Equals(d.trueScaleMultiplier) &&
+                texture.Equals(d.textureScaleMultiplier) && angle == d.rotAngle && start == d.startRot &&
+                ((nextUses ^ uses) & (Uses.Turn | Uses.Zoom)) == 0;
+        }
+
+        internal readonly bool MatchesOffset(scrDecoration d, Uses nextUses) =>
+            offset.Equals(d.parallaxOffset) && multiplier.Equals(parallax.multiplier) && uses == nextUses;
+
+        internal void FollowOffset(scrDecoration d, Uses nextUses)
+        {
+            offset = d.parallaxOffset;
+            multiplier = parallax.multiplier;
+            uses = nextUses;
+            if (ADOBase.customLevel != null || parallax.enabled) parallax.SetTrans();
+            if (camera != cameraVersion)
+            {
+                if (Changed(Uses.Turn, turnedAt)) row.SetRotation(angle);
+                if (Changed(Uses.Zoom, zoomedAt)) row.SetScale(scale);
+            }
+            camera = cameraVersion;
+        }
 
         internal readonly bool FollowsCamera => uses != Uses.None;
 
@@ -747,7 +807,10 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
     }
     private static Applied[] applied = Array.Empty<Applied>();
     private static int cursor = -1;
-    private static bool positionSafe;
+    private static bool positionSafe, offsetSafe;
+    internal static bool OffsetSafe => offsetSafe;
+    private static readonly AccessTools.FieldRef<scrDecoration, bool> rendererEnabled =
+        AccessTools.FieldRefAccess<scrDecoration, bool>("rendererEnabled");
     private static int cameraVersion, movedAt, turnedAt, zoomedAt, viewedAt;
     private static Vector3 cameraPosition;
     private static Quaternion cameraTurn;
@@ -790,7 +853,11 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
         if (d.GetVisible())
         {
             ref var last = ref applied[slot];
-            if (last.Matches(d)) last.Follow();
+            if (last.MatchesBase(d, out var nextUses))
+            {
+                if (last.MatchesOffset(d, nextUses)) last.Follow();
+                else last.FollowOffset(d, nextUses);
+            }
             else
             {
                 d.UpdatePosition();
@@ -841,16 +908,20 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
     }
 
     // A move that LateUpdate applies once if the row shows. Particles and planets emit from their transform before that.
-    internal static bool Defer(scrDecoration d, Vector2 position, Vector2 pivot, Vector2 scale, float angle)
+    // A mask event without V15 features draws a hidden image again, and LateUpdate still skips it.
+    internal static bool Defer(scrDecoration d, Vector2 position, Vector2 pivot, Vector2 scale, float angle,
+        Vector2 offset, bool reposition, bool shift)
     {
         if (rowList == null || !RenderGuard.Playing || d.useHitbox || d.stickToFloor || !pivot.Equals(d.pivotOffsetVec) ||
+            shift && !offsetSafe || !rendererEnabled(d) ||
             !(d.GetType() == typeof(scrVisualDecoration) ||
                 d is scrObjectDecoration { objectType: ObjectDecorationType.Floor } && d.GetType() == typeof(scrObjectDecoration)) ||
             !d.parallax || !rowOf.ContainsKey(d)) return false;
         d.pivotPosVec = position;
         d.scaleVec = scale;
         d.rotAngle = angle;
-        clamp(d);
+        if (shift) d.parallaxOffset = offset;
+        if (reposition) clamp(d);
         Dirty(d);
         return true;
     }

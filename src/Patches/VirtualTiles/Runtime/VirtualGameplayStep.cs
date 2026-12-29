@@ -30,10 +30,10 @@ internal sealed partial class VirtualFloorStore
         if (burst == null || burst.Length < length) burst = new BurstPoint[length];
     }
 
-    internal void IndexBursts(int start, float exit, double origin, double beat)
+    internal void IndexBursts(int start, int end, float exit, double origin, double beat)
     {
         SeedBurst(start + 1, exit, origin, beat);
-        ExtendBurst(Count - 1);
+        ExtendBurst(end);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -299,7 +299,8 @@ internal static class VirtualGameplayStep
 
     internal static void Prepare()
     {
-        if (!Running || scrController.coopMode || RDC.useOldAuto) return;
+        // An unrecognised hook keeps every hit native, and no landing goes past the portal.
+        if (!Running || scrController.coopMode || RDC.useOldAuto || VirtualModCompat.Unknown) return;
         var player = ADOBase.controller.playerOne;
         var sys = player.planetarySystem;
         var chosen = sys.chosenPlanet;
@@ -308,7 +309,7 @@ internal static class VirtualGameplayStep
             chosen.currfloor.seqID + 9 >= Store.Count) return;
         float exit = (float)chosen.targetExitAngle;
         double origin = player.lastHit + HitTime(exit, chosen.snappedLastAngle, sys.isCW, beat, sys.speed);
-        Store.IndexBursts(chosen.currfloor.seqID, exit, origin, beat);
+        Store.IndexBursts(chosen.currfloor.seqID, PortalId, exit, origin, beat);
     }
 
     // Two due tiles are enough when the skipped native hit leaves no trace. Otherwise keep up to eight hits native.

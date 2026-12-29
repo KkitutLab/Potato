@@ -290,7 +290,7 @@ internal static partial class StreamingChartLoader
         }
 
         // As MiniJSON: a word with a decimal point is a float, any other an int, and what does not parse is zero.
-        private float Number()
+        private float Number(bool read = true)
         {
             int n = 0;
             bool negative = Peek() == '-';
@@ -316,6 +316,7 @@ internal static partial class StreamingChartLoader
                 pos++;
                 c = Peek();
             } while (!WordEnd(c));
+            if (!read) return 0;
             int bucket = 0;
             for (int i = 0; i < n; i++) bucket = (bucket * 31 + number[i]) & 255;
             var cached = decimalKeys[bucket];
@@ -347,13 +348,77 @@ internal static partial class StreamingChartLoader
             return c is ',' or ']' or '}' or ' ' or '\t' or '\r' or '\n' or '{' or '[' or ':' or '"';
         }
 
+        private struct EventTypeEntry
+        {
+            internal byte[] Utf8;
+            internal uint Hash;
+            internal int TypeId;
+            internal bool EditorValid;
+        }
+
+        private static readonly EventTypeEntry[] EventTypeTable = BuildEventTypeTable();
+
+        private static EventTypeEntry[] BuildEventTypeTable()
+        {
+            string[] names = Enum.GetNames(typeof(LevelEventType));
+            int cap = 1;
+            while (cap < names.Length * 4) cap <<= 1;
+            var table = new EventTypeEntry[cap];
+            int mask = cap - 1;
+            foreach (string name in names)
+            {
+                var e = (LevelEventType)Enum.Parse(typeof(LevelEventType), name);
+                byte[] utf8 = Utf8.GetBytes(name);
+                uint hash = HashUtf8(utf8, 0, utf8.Length);
+                int type = (int)e;
+                bool editorValid = type > 0 && e.ToString() == name && EventRouteTable.Route(e) != VirtualEventRoute.Settings;
+                int slot = (int)(hash & (uint)mask);
+                while (table[slot].Utf8 != null) slot = (slot + 1) & mask;
+                table[slot] = new EventTypeEntry { Utf8 = utf8, Hash = hash, TypeId = type, EditorValid = editorValid };
+            }
+            return table;
+        }
+
+        private static uint HashUtf8(byte[] data, int start, int length)
+        {
+            uint h = 2166136261u;
+            int end = start + length;
+            for (int i = start; i < end; i++) h = (h ^ data[i]) * 16777619u;
+            return h;
+        }
+
+        private static bool TryLookupEventType(byte[] data, int start, int length, out int type, out bool editorValid)
+        {
+            var table = EventTypeTable;
+            int mask = table.Length - 1;
+            uint h = HashUtf8(data, start, length);
+            for (int slot = (int)(h & (uint)mask); ; slot = (slot + 1) & mask)
+            {
+                var entry = table[slot].Utf8;
+                if (entry == null) { type = -1; editorValid = false; return false; }
+                if (table[slot].Hash == h && entry.Length == length)
+                {
+                    int i = 0;
+                    for (; i < length; i++) if (data[start + i] != entry[i]) break;
+                    if (i == length)
+                    {
+                        type = table[slot].TypeId;
+                        editorValid = table[slot].EditorValid;
+                        return true;
+                    }
+                }
+            }
+        }
+
         private readonly Dictionary<string, LevelEventType> eventTypes = new(StringComparer.Ordinal);
 
         private bool ReadGeneral(bool decoration, bool append, int ordinal, out int id)
         {
             if (Peek() != '{') throw Error();
             CaptureValue(2);
-            if (!Fields(out id, out string name) || !decoration && name == "Twirl")
+            int nameStart = -1, nameLength = 0;
+            string name = null;
+            if (!Fields(out id, out nameStart, out nameLength) || !decoration && Spells(nameStart, nameLength, "Twirl"))
             {
                 var data = (Dictionary<string, object>)ChartDraft.Parse(Utf8.GetString(scratch, 0, used)) ?? throw Error();
                 id = data.TryGetValue("floor", out var f) ? (int)f : -1;
@@ -363,17 +428,27 @@ internal static partial class StreamingChartLoader
             }
             if (append)
             {
-                // Resolve extension names against the game's registered metadata on the main thread.
-                bool known = eventTypes.TryGetValue(name, out var e);
-                if (!known && Enum.TryParse(name, out e))
+                int type;
+                if (name == null && TryLookupEventType(scratch, nameStart, nameLength, out type, out bool editorValid))
                 {
-                    known = true;
-                    if (eventTypes.Count < 256) eventTypes.Add(name, e);
+                    if (draft.Extensions != null && !editorValid)
+                        throw Error("Unsupported chart event " + Utf8.GetString(scratch, nameStart, nameLength));
                 }
-                int type = known ? (int)e : -1;
-                if (draft.Extensions != null && (string.IsNullOrWhiteSpace(name) ||
-                    known && (type <= 0 || e.ToString() != name || EventRouteTable.Route(e) == VirtualEventRoute.Settings)))
-                    throw Error("Unsupported chart event " + name);
+                else
+                {
+                    name ??= Utf8.GetString(scratch, nameStart, nameLength);
+                    // Resolve extension names against the game's registered metadata on the main thread.
+                    bool known = eventTypes.TryGetValue(name, out var e);
+                    if (!known && Enum.TryParse(name, out e))
+                    {
+                        known = true;
+                        if (eventTypes.Count < 256) eventTypes.Add(name, e);
+                    }
+                    type = known ? (int)e : -1;
+                    if (draft.Extensions != null && (string.IsNullOrWhiteSpace(name) ||
+                        known && (type <= 0 || e.ToString() != name || EventRouteTable.Route(e) == VirtualEventRoute.Settings)))
+                        throw Error("Unsupported chart event " + name);
+                }
                 draft.Append(decoration ? draft.Decorations : draft.Actions,
                     new ActionRef { Length = used, Floor = id, Ordinal = ordinal, TypeId = type }, scratch);
             }
@@ -381,10 +456,11 @@ internal static partial class StreamingChartLoader
         }
 
         // Finds the two fields in the captured row, which Skip has checked. False leaves an unusual row to the parser.
-        private bool Fields(out int floor, out string name)
+        private bool Fields(out int floor, out int nameStart, out int nameLength)
         {
             floor = -1;
-            name = null;
+            nameStart = -1;
+            nameLength = 0;
             int depth = 0, want = 0;
             bool key = true;
             for (int i = 1; i < used - 1;)
@@ -407,7 +483,8 @@ internal static partial class StreamingChartLoader
                     else if (want != 0)
                     {
                         if (escaped || want == 1) return false;
-                        name = Utf8.GetString(scratch, first, n);
+                        nameStart = first;
+                        nameLength = n;
                         want = 0;
                     }
                     continue;
@@ -434,7 +511,7 @@ internal static partial class StreamingChartLoader
                 else if (c is (byte)'}' or (byte)']') depth--;
                 i++;
             }
-            return want == 0 && name != null;
+            return want == 0 && nameStart >= 0;
         }
 
         private bool Spells(int first, int n, string word)
@@ -588,7 +665,7 @@ internal static partial class StreamingChartLoader
                 return;
             }
             if (c == '"') { Quoted(); return; }
-            if (c == '-' || (uint)(c - '0') <= 9) { Number(); return; }
+            if (c == '-' || (uint)(c - '0') <= 9) { Number(false); return; }
             int n = 0;
             for (; !WordEnd(c); c = Peek())
             {

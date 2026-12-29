@@ -19,24 +19,31 @@ public sealed class GcStutterManagerModule : IPotatoModule
     private static long baseline;
     private static double started;
     private static bool conflict = true;
+    // Another mod sets the collector itself. A hook in scnGame stops only the work of this module.
+    internal static bool HasConflict { get; private set; } = true;
 
     internal static void CheckOwners()
     {
-        conflict = true;
+        conflict = HasConflict = true;
         try { conflict = HasForeignGc(); }
         catch (Exception e) { Main.Warn($"Cannot verify GC ownership: {e.Message}"); }
+        if (HasConflict) GcPace.End();
         if (conflict) Restore();
     }
 
     private static bool HasForeignGc()
     {
+        bool collector = false, scene = false;
         foreach (var method in Harmony.GetAllPatchedMethods())
         {
-            if ((method.DeclaringType == typeof(GarbageCollector) || method.DeclaringType == typeof(GC) ||
-                method.DeclaringType == typeof(scnGame) && method.Name is "LoadLevel" or "Update") &&
-                !RenderGuard.Exclusive(method)) return true;
+            bool direct = method.DeclaringType == typeof(GarbageCollector) || method.DeclaringType == typeof(GC);
+            if (!direct && !(method.DeclaringType == typeof(scnGame) && method.Name is "LoadLevel" or "Update") ||
+                RenderGuard.Exclusive(method)) continue;
+            if (direct) collector = true;
+            else scene = true;
         }
-        return false;
+        HasConflict = collector;
+        return collector || scene;
     }
 
     public void OnResetCaches()
@@ -121,6 +128,7 @@ public sealed class GcStutterManagerModule : IPotatoModule
 
     private static AsyncOperation LoadSweep()
     {
+        GcPace.Loaded();
         var operation = pending;
         pending = null;
         if (operation != null && scene == scnGame.instance && ADOBase.isScnGame && !ADOBase.isLevelEditor &&
@@ -132,14 +140,14 @@ public sealed class GcStutterManagerModule : IPotatoModule
     {
         try
         {
+            var settings = Main.Settings;
+            if (!manual && !settings.ExperimentalDeferGcInPlay && !(loading && settings.EnableGcLoadingSlice)) return;
             if (!ADOBase.isScnGame || ADOBase.isLevelEditor || __instance != scnGame.instance || !Application.isFocused)
             {
                 Restore();
                 return;
             }
-            var settings = Main.Settings;
             if (!settings.GcAndResourceSweepOpt) { Restore(); return; }
-            if (!manual && !settings.ExperimentalDeferGcInPlay && !(loading && settings.EnableGcLoadingSlice)) return;
             if (conflict) { Restore(); return; }
             var controller = ADOBase.controller;
             var conductor = ADOBase.conductor;

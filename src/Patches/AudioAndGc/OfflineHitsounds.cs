@@ -43,7 +43,8 @@ internal sealed class OfflineHitsounds
 // ADOFAI Renderer replaces dspTime and mixes its own voices on the encoder thread.
 internal static class RendererAudio
 {
-    private static MethodInfo instance, mixer;
+    private static Func<object> instance;
+    private static MethodInfo mixer;
     private static FieldInfo voices, categories, clock;
     private static PropertyInfo rate, channels;
     private static int hitIndex, tickIndex;
@@ -64,7 +65,7 @@ internal static class RendererAudio
     internal static double Zero => target?.Zero ?? 0;
     internal static bool SplitTicks => target?.Ticks != null;
     internal static bool MuteTicks => target?.Muted == true;
-    internal static bool Usable => gain != 0 && instance.Invoke(null, null) is UnityEngine.Object manager && manager;
+    internal static bool Usable => gain != 0 && instance() is UnityEngine.Object manager && manager;
 
     // The renderer tells countdown ticks from other hitsounds by the same rule.
     internal static bool IsTick(string name, int priority) => priority == 10 && name == "sndHat";
@@ -77,7 +78,8 @@ internal static class RendererAudio
         var mix = AccessTools.DeclaredMethod(voice, "Mix", new[] { typeof(long), typeof(Span<double>) });
         if (mix != null && Harmony.GetPatchInfo(mix)?.Owners.Contains(harmony.Id) == true) return false;
         gain = 0;
-        instance = AccessTools.PropertyGetter(manager, "Instance");
+        var instanceGetter = AccessTools.PropertyGetter(manager, "Instance");
+        instance = instanceGetter == null ? null : Delegate.CreateDelegate(typeof(Func<object>), instanceGetter, false) as Func<object> ?? (() => instanceGetter.Invoke(null, null));
         mixer = AccessTools.PropertyGetter(manager, "AudioMixer");
         clock = AccessTools.Field(manager, "dspTimeBase");
         voices = AccessTools.Field(offline, "_mixer");
@@ -100,7 +102,7 @@ internal static class RendererAudio
     // No mixer means the video has no audio. The plan is then dropped.
     internal static void Open()
     {
-        var manager = instance.Invoke(null, null);
+        var manager = instance();
         var audio = mixer.Invoke(manager, null);
         if (audio == null) { target = null; return; }
         object hits = voices.GetValue(audio), ticks = null;

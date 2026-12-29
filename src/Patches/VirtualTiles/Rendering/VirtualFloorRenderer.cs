@@ -213,7 +213,14 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
             int capacity = store.Count <= VirtualRenderLimits.Samples || store.AnimatedTrack ? count : VirtualRenderLimits.Bodies;
             bool pages = packLights && !staticTrack && (store.Count <= VirtualRenderLimits.Samples || store.AnimatedTrack) &&
                 CanInstance();
-            if (pages) instances ??= new FloorInstances();
+            if (pages)
+            {
+                instances ??= new FloorInstances(FloorInstances.Buffers);
+                // Create the objects of the first pages now instead of in a frame of play.
+                int leaves = (store.Count + BoundsHierarchy.LeafSize - 1) / BoundsHierarchy.LeafSize;
+                for (int i = 0; i < Math.Min(leaves, instances.Pages.Length); i++)
+                    buffers.Warm(instances.Pages[i]);
+            }
             if (packLights && !staticTrack && CanInstance()) buffers.PrepareStrips();
             buffers.Warm(capacity, 1 + (top.Mesh == null ? 0 : 1) + (bottom.Mesh == null ? 0 : 1),
                 packLights && !pages && (staticTrack || mixed && anyEligible));
@@ -424,6 +431,7 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
                 if (!pack || !tree.Resume(focus, count)) tree.Begin(view, songTime, focus, count);
             }
             double clock = weaving ? store.ClockAt(songTime) : 0;
+            if (weaving && !full) settled = store.SettledBy(clock);
             while (!complete && tree.Next(out int id, out bool priority))
             {
                 if (full && Woven(id) || Packed(id)) continue;
@@ -798,7 +806,7 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
 
     private bool Include(in Bounds local, in Matrix4x4 m, ref Rect rect, ref int passes)
     {
-        if (!Box(local, m, out var c, out var r) || !tree.Frustum.Project(new Bounds(c, 2 * r), out var part)) return false;
+        if (!Box(local, m, out var c, out var r) || !tree.Frustum.Project(in c, in r, out var part)) return false;
         rect = passes++ == 0 ? part : Rect.MinMaxRect(Math.Min(rect.xMin, part.xMin), Math.Min(rect.yMin, part.yMin),
             Math.Max(rect.xMax, part.xMax), Math.Max(rect.yMax, part.yMax));
         return true;
@@ -1006,8 +1014,9 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
         if (!p.Outline) outline = null;
         s.Icon = icon ? icon.texture : gc.tex_clear;
         s.Outline = outline ? outline.texture : gc.tex_clear;
-        Sprite sized = outline ? outline : icon;
-        if (sized) s.IconScale *= (float)sized.texture.width / sized.pixelsPerUnit;
+        // Every read of a sprite's texture is a native call.
+        if (outline) s.IconScale *= (float)s.Outline.width / outline.pixelsPerUnit;
+        else if (icon) s.IconScale *= (float)s.Icon.width / icon.pixelsPerUnit;
         if (editor == null) s.IconColor.a *= p.Opacity;
     }
 

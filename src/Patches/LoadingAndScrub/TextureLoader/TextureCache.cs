@@ -212,17 +212,30 @@ internal static unsafe class TextureCache
             }
             // One entry at a time, so that two of them never take the same room or the same name.
             lock (placing)
-            {
-                if (File.Exists(name)) File.Delete(name);
-                if (!Trim(new FileInfo(temporary).Length, load))
+                try
                 {
-                    File.Delete(temporary);
-                    return false;
+                    File.Delete(name);
+                    if (!Trim(new FileInfo(temporary).Length, load))
+                    {
+                        File.Delete(temporary);
+                        return false;
+                    }
+                    File.Move(temporary, name);
                 }
-                File.Move(temporary, name);
-            }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // Something holds the old entry open. The others can still be written.
+                    File.Delete(temporary);
+                    return true;
+                }
             Use(name, load);
             return true;
+        }
+        catch (System.Threading.ThreadAbortException)
+        {
+            try { File.Delete(temporary); }
+            catch (Exception) { }
+            throw;
         }
         catch (Exception ex)
         {
@@ -277,7 +290,9 @@ internal static unsafe class TextureCache
             // Something still has it open. It goes the next time.
             try { file.Delete(); }
             catch (IOException) { continue; }
-            if ((total -= file.Length) <= Cap) return fits;
+            if ((total -= file.Length) > Cap) continue;
+            lock (gate) counted = total;
+            return fits;
         }
         return false;
     }

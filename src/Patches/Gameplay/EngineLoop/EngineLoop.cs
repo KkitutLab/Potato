@@ -53,6 +53,7 @@ internal static class EngineLoop
     {
         step = 0;
         IdleScripts.Forget();
+        if (!Active) IdleUi.Forget();
         if (RenderGuard.Active<DOTweenBatchAndHudHandlesModule>()) return;
         Restore();
         Main.RenderRestoreHook -= Restore;
@@ -113,6 +114,7 @@ internal static class EngineLoop
             if (loop.subSystemList == null) { failed = true; return; }
             PlayerLoop.SetPlayerLoop(loop);
             Active = true;
+            IdleUi.Check();
             IdleScripts.Pause();
             int workers = JobsUtility.JobWorkerCount;
             // Physical floors are real renderers, and culling them does fill every worker.
@@ -192,6 +194,8 @@ internal static class EngineLoop
         End();
         CameraChain.Release();
         IdleUi.Release();
+        // A pause keeps what the countdown found, so play goes on without another scan.
+        if (step == 0) IdleUi.Forget();
         IdleScripts.Resume();
         StockScriptOpt.ForgetLabels();
     }

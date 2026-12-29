@@ -24,7 +24,8 @@ internal sealed partial class DecoStore
         PivotOffsetField = new("pivotOffset"), CropPivotOffsetField = new("cropPivotOffset"),
         OriginalSizeField = new("originalSize"), TileField = new("tile"), ObjectTypeField = new("objectType"), ParallaxOffsetField = new("parallaxOffset"),
         UseMaskingDepthField = new("useMaskingDepth"), MaskingFrontDepthField = new("maskingFrontDepth"),
-        MaskingBackDepthField = new("maskingBackDepth"), TrackOpacityField = new("trackOpacity");
+        MaskingBackDepthField = new("maskingBackDepth"), TrackOpacityField = new("trackOpacity"),
+        ColorField = new("color");
 
     private static bool ImageFile(string name) =>
         !string.IsNullOrEmpty(name) && name.IndexOf('<') < 0 &&
@@ -43,13 +44,6 @@ internal sealed partial class DecoStore
         !StickToFloorField.Get<bool>(e) && !SyncFloorDepthField.Get<bool>(e) &&
         RelativeToField.Get<DecPlacementType>(e) is DecPlacementType.Tile or DecPlacementType.Global or
             DecPlacementType.Camera or DecPlacementType.CameraAspect or DecPlacementType.RedPlanet or DecPlacementType.BluePlanet or DecPlacementType.GreenPlanet;
-
-    // The game gives every image a material of its own, so a render queue can place it between two runs of the batch. A blended one
-    // copies the screen before its depth is drawn, and its queue would move that copy.
-    private static bool Layered(LevelEvent e) =>
-        e.eventType == E.AddDecoration && BlendModeField.Get<DecorationBlendMode>(e) == DecorationBlendMode.None &&
-        !SyncFloorDepthField.Get<bool>(e) && LeavesMaterial(ComponentsField.Get<string>(e)) &&
-        DecorationImageField.Get<string>(e)?.StartsWith("prefab:", StringComparison.OrdinalIgnoreCase) != true;
 
     // The components that a chart adds can be anything. These two only move an image or switch it off.
     private static bool LeavesMaterial(string components)
@@ -116,28 +110,44 @@ internal sealed partial class DecoStore
                 return;
             }
             var peers = new HashSet<int>();
-            var known = new HashSet<E>((E[])Enum.GetValues(typeof(E)));
             var restricted = new HashSet<int>();
-            foreach (var cmd in floors.Commands)
-                if (cmd.Type == E.SetInputEvent || !known.Contains(cmd.Type)) peers.Add(cmd.FloorId);
-            foreach (var cmd in floors.Commands)
+            var cmds = floors.Commands;
+            for (int i = 0, n = cmds.Count; i < n; i++)
             {
+                var cmd = cmds[i];
+                if (cmd.Type == E.SetInputEvent || !EventRouteTable.IsKnown(cmd.Type)) peers.Add(cmd.FloorId);
+            }
+            bool hasPeers = peers.Count != 0;
+            for (int i = 0, n = cmds.Count; i < n; i++)
+            {
+                var cmd = cmds[i];
                 if (cmd.BackgroundImage) continue;
-                if (cmd.Manual || cmd.ConditionalMask != 0 || peers.Contains(cmd.FloorId))
+                if (cmd.Manual || cmd.ConditionalMask != 0 || hasPeers && peers.Contains(cmd.FloorId))
                     restricted.Add(cmd.SourceId);
                 if (cmd.Type == E.MoveDecorations) Timeline.Add((cmd.StartTime, cmd.FloorId, cmd.Key, cmd.SourceId, cmd.Duration));
             }
-            Timeline.Sort();
-            bool fallback = floors.Commands.Count == 0;
+            Timeline.Sort(static (a, b) =>
+            {
+                int c = a.Time.CompareTo(b.Time);
+                if (c != 0) return c;
+                c = a.Floor.CompareTo(b.Floor);
+                if (c != 0) return c;
+                c = a.Key.CompareTo(b.Key);
+                if (c != 0) return c;
+                c = a.Source.CompareTo(b.Source);
+                return c != 0 ? c : a.Duration.CompareTo(b.Duration);
+            });
+            bool fallback = cmds.Count == 0, hasRestricted = restricted.Count != 0;
             for (int i = 0; i < Count; i++)
             {
                 var e = floors.Materialize(i);
                 if (!e.active) continue;
-                if (e.eventType == E.CallMethod || fallback && (!known.Contains(e.eventType) ||
-                    e.eventType is E.SetInputEvent or E.SetConditionalEvents or E.RepeatEvents)) Script = true;
-                if (e.eventType is not (E.MoveDecorations or E.SetObject or E.SetParticle or E.SetFilterAdvanced or E.SetText)) continue;
-                bool native = restricted.Contains(i) || fallback && !string.IsNullOrEmpty(EventTagField.Get<string>(e));
-                Entries.Add(i, (e, native, e.eventType == E.MoveDecorations && DepthField.Used(e) ? DepthField.Get<int>(e) : null));
+                var type = e.eventType;
+                if (type == E.CallMethod || fallback && (!EventRouteTable.IsKnown(type) ||
+                    type is E.SetInputEvent or E.SetConditionalEvents or E.RepeatEvents)) Script = true;
+                if (type is not (E.MoveDecorations or E.SetObject or E.SetParticle or E.SetFilterAdvanced or E.SetText)) continue;
+                bool native = hasRestricted && restricted.Contains(i) || fallback && !string.IsNullOrEmpty(EventTagField.Get<string>(e));
+                Entries.Add(i, (e, native, type == E.MoveDecorations && DepthField.Used(e) ? DepthField.Get<int>(e) : null));
             }
         }
     }
@@ -160,11 +170,10 @@ internal sealed partial class DecoStore
         return result;
     }
 
-    private static bool Locks(ref DecoState s)
+    private static bool Locks(ref DecoState s, string text)
     {
-        var e = s.Source;
-        var text = ComponentsField.Get<string>(e);
         if (string.IsNullOrWhiteSpace(text)) return true;
+        var e = s.Source;
         var level = scnGame.instance?.levelData;
         if (level == null || level.version > 12 ||
             GDMiniJSON.Json.Deserialize("{" + text.Trim() + "}") is not Dictionary<string, object> { Count: 1 } root ||
@@ -196,7 +205,7 @@ internal sealed partial class DecoStore
             _ => !Basic(e) ? Reject.Source :
                 MaskingTypeField.Get<MaskingType>(e) == MaskingType.Mask ?
                     string.IsNullOrWhiteSpace(ComponentsField.Get<string>(e)) ? Reject.None : Reject.Mask :
-                !Locks(ref s) ? Reject.Components :
+                !Locks(ref s, ComponentsField.Get<string>(e)) ? Reject.Components :
                 BlendModeField.Get<DecorationBlendMode>(e) is not (DecorationBlendMode.None or
                     DecorationBlendMode.LinearDodge or DecorationBlendMode.Difference or DecorationBlendMode.Screen or
                     DecorationBlendMode.Overlay or DecorationBlendMode.SoftLight or DecorationBlendMode.Multiply) ? Reject.Blend : Reject.None
@@ -296,16 +305,22 @@ internal sealed partial class DecoStore
         idle = new bool[Count];
         var blended = blending = new bool[Count];
         var independentScale = new bool[Count];
-        var drawable = new HashSet<long>();
+        var drawable = new HashSet<long>(Count);
         var manifest = Restrictions(floors, edit);
         if (!edit && manager is not null) kit ??= FloorObjectKit.Create(manager);
         bool stockText = StockText(manager);
         layered = interleave ? new bool[Count] : null;
+        int lastSlot = int.MinValue;
+        HashSet<int> lastSlotIds = null;
         void Reserve(int id, int depth, bool canDraw)
         {
             int slot = Slot(depth);
-            if (!Slots.TryGetValue(slot, out var ids)) Slots.Add(slot, ids = new());
-            ids.Add(id);
+            if (slot != lastSlot || lastSlotIds == null)
+            {
+                if (!Slots.TryGetValue(slot, out lastSlotIds)) Slots.Add(slot, lastSlotIds = new());
+                lastSlot = slot;
+            }
+            lastSlotIds.Add(id);
             if (canDraw) drawable.Add(MemberKey(id, slot));
         }
         void ExcludeTag(string tag)
@@ -317,31 +332,81 @@ internal sealed partial class DecoStore
                     RejectRow(id, Reject.NativeReader);
                 }
         }
+        List<int> maskSources = null;
         for (int id = 0; id < Count; id++)
         {
             var e = states[id].Source;
-            var own = Own(ref states[id]);
-            if (kit != null && FloorObject.Supports(e)) { own = Reject.None; states[id].External = true; }
+            var type = e.eventType;
+            Reject own;
+            bool isAddDeco = type == E.AddDecoration;
+            DecorationBlendMode blendMode = DecorationBlendMode.None;
+            MaskingType maskType = MaskingType.None;
+            string comp = null;
+            bool compRead = false, syncDepth = false, syncRead = false;
+            string img = null;
+            bool imgRead = false;
+            if (type == E.AddText) own = Reject.Text;
+            else if (type == E.AddObject) own = Reject.Object;
+            else if (type == E.AddParticle) own = Reject.Particle;
+            else if (!isAddDeco) own = Reject.Source;
+            else
+            {
+                img = DecorationImageField.Get<string>(e); imgRead = true;
+                bool basic = ImageFile(img) &&
+                    HitboxField.Get<HitboxType>(e) == HitboxType.None && !FailHitboxField.Get<bool>(e) &&
+                    !StickToFloorField.Get<bool>(e) && ((syncRead = true) && !(syncDepth = SyncFloorDepthField.Get<bool>(e))) &&
+                    RelativeToField.Get<DecPlacementType>(e) is DecPlacementType.Tile or DecPlacementType.Global or
+                        DecPlacementType.Camera or DecPlacementType.CameraAspect or DecPlacementType.RedPlanet or DecPlacementType.BluePlanet or DecPlacementType.GreenPlanet;
+                maskType = MaskingTypeField.Get<MaskingType>(e);
+                blendMode = BlendModeField.Get<DecorationBlendMode>(e);
+                if (!basic) own = Reject.Source;
+                else if (maskType == MaskingType.Mask)
+                {
+                    comp = ComponentsField.Get<string>(e); compRead = true;
+                    own = string.IsNullOrWhiteSpace(comp) ? Reject.None : Reject.Mask;
+                }
+                else
+                {
+                    comp = ComponentsField.Get<string>(e); compRead = true;
+                    own = !Locks(ref states[id], comp) ? Reject.Components :
+                        blendMode is not (DecorationBlendMode.None or
+                            DecorationBlendMode.LinearDodge or DecorationBlendMode.Difference or DecorationBlendMode.Screen or
+                            DecorationBlendMode.Overlay or DecorationBlendMode.SoftLight or DecorationBlendMode.Multiply) ? Reject.Blend : Reject.None;
+                }
+            }
+            if (kit != null && type == E.AddObject && FloorObject.Supports(e)) { own = Reject.None; states[id].External = true; }
             if (own != Reject.None) RejectRow(id, own);
             else if (manifest.Script) RejectRow(id, Reject.NativeReader);
             hidden[id] = idle[id] = !e.visible;
-            blended[id] = e.eventType == E.AddDecoration && BlendModeField.Get<DecorationBlendMode>(e) != DecorationBlendMode.None;
+            blended[id] = isAddDeco && blendMode != DecorationBlendMode.None;
             // Particles lie under everything else of their depth and text lies on top, so they tie with nothing. Stock orders the floor
             // objects and images of an old chart by material IDs that start anew in each session, so a floor object blocks no image either.
-            source[id] = IsObject(e) || e.eventType == E.AddDecoration && MaskingTypeField.Get<MaskingType>(e) == MaskingType.Mask;
+            if (!isAddDeco) maskType = MaskingTypeField.Get<MaskingType>(e);
+            if (maskType == MaskingType.Mask) (maskSources ??= new()).Add(id);
+            source[id] = IsObject(e) || isAddDeco && maskType == MaskingType.Mask;
             inert[id] = source[id] || own == Reject.Particle || Unsorted(e) ||
                 interleave && own == Reject.Text && stockText && string.IsNullOrWhiteSpace(ComponentsField.Get<string>(e));
-            if (layered != null) layered[id] = Layered(e);
+            if (layered != null && isAddDeco && blendMode == DecorationBlendMode.None)
+            {
+                if (own == Reject.None) layered[id] = true;
+                else
+                {
+                    if (!syncRead) syncDepth = SyncFloorDepthField.Get<bool>(e);
+                    if (!syncDepth)
+                    {
+                        if (!compRead) comp = ComponentsField.Get<string>(e);
+                        if (!imgRead) img = DecorationImageField.Get<string>(e);
+                        layered[id] = LeavesMaterial(comp) && img?.StartsWith("prefab:", StringComparison.OrdinalIgnoreCase) != true;
+                    }
+                }
+            }
             var size = own == Reject.None ? ScaleField.Get<Vector2>(e) : Vector2.one;
             Reserve(id, DepthField.Get<int>(e), Reasons[id] != Reject.None ||
                 (edit ? size.x != 0 && size.y != 0 && OpacityField.Get<float>(e) != 0 : !size.Equals(Vector2.zero)));
         }
-        for (int id = 0; id < Count; id++)
-        {
-            var e = states[id].Source;
-            if (MaskingTypeField.Get<MaskingType>(e) == MaskingType.Mask)
-                ExcludeTag(MaskingTargetField.Get<string>(e));
-        }
+        if (maskSources != null)
+            for (int i = 0; i < maskSources.Count; i++)
+                ExcludeTag(MaskingTargetField.Get<string>(states[maskSources[i]].Source));
         foreach (var entry in manifest.Entries)
         {
             var (e, native, depth) = entry.Value;
@@ -374,9 +439,10 @@ internal sealed partial class DecoStore
         return CloseSlots();
     }
 
-    private static void Setup(ref DecoState s, TextureManager.CustomSprite image, int count)
+    private void Setup(ref DecoState s, TextureManager.CustomSprite image, int count)
     {
         var e = s.Source;
+        float tileSize = ADOBase.controller.tileSize;
         s.Sprite = image?.sprite;
         s.Blend = BlendModeField.Get<DecorationBlendMode>(e);
         s.Mask = MaskingTypeField.Get<MaskingType>(e);
@@ -385,10 +451,10 @@ internal sealed partial class DecoStore
         StartAt(ref s, RelativeToField.Get<DecPlacementType>(e));
         s.Position = s.Start;
         s.StartRotation = RotationField.Get<float>(e);
-        s.Pivot = PivotOffsetField.Get<Vector2>(e) * (CameraRelative(s.Placement) ? 1f : ADOBase.controller.tileSize);
+        s.Pivot = PivotOffsetField.Get<Vector2>(e) * (CameraRelative(s.Placement) ? 1f : tileSize);
         s.Crop = CropPivotOffsetField.Get<Vector2>(e) / 100f;
         s.Scale = ScaleField.Get<Vector2>(e) / 100f;
-        s.Multiplier = Vector2.one * (ScaleMultiplierField.TryGet(e, out float multiplier) ? multiplier : e.Get("scaleMultiplier", 1f));
+        s.Multiplier = Vector2.one * ScaleMultiplierField.Get(e, 1f);
         Vector2 size = OriginalSizeField.Get<Vector2>(e);
         s.TextureScale = size.x == 0 || size.y == 0 ? Vector2.one :
             new Vector2(size.x / PaddedImages.Width(image.texture), size.y / PaddedImages.Height(image.texture));
@@ -397,8 +463,10 @@ internal sealed partial class DecoStore
         s.LockScale = LockScaleField.Get<bool>(e);
         Vector2 parallax = ParallaxField.Get<Vector2>(e);
         s.Parallax = .01f * parallax;
-        if (parallax != Vector2.zero) s.Offset = ParallaxOffsetField.Get<Vector2>(e) * ADOBase.controller.tileSize;
-        s.Color = s.External ? Color.white : e.GetColor("color");
+        if (parallax != Vector2.zero) s.Offset = ParallaxOffsetField.Get<Vector2>(e) * tileSize;
+        s.Color = s.External ? Color.white : ColorField.TryGet(e, out string hex)
+            ? hex == "ffffff" || hex == "FFFFFF" ? Color.white : RDUtils.HexToColor(hex)
+            : e.GetColor("color");
         s.Opacity = (s.External ? TrackOpacityField : OpacityField).Get<float>(e) / 100f;
         s.Visible = e.visible && !HideAll;
         Order(ref s, DepthField.Get<int>(e));
@@ -429,14 +497,19 @@ internal sealed partial class DecoStore
                     foreach (var id in ids) RejectRow(id, Reject.IndexLimit);
         var loaded = refreshed;
         string directory = Path.GetDirectoryName(game.levelPath);
+        string lastName = null;
+        TextureManager.CustomSprite lastImage = null;
         TextureManager.CustomSprite Load(string name)
         {
+            if (lastName != null && (ReferenceEquals(name, lastName) || string.Equals(name, lastName, StringComparison.Ordinal)))
+                return lastImage;
             if (!loaded.TryGetValue(name, out var image))
             {
                 loaded.Add(name, image = game.imgHolder.GetOrAddSprite(name, Path.Combine(directory, name), out var status));
                 if (editor) editor.UpdateImageLoadResult(name, status);
             }
-            return image;
+            lastName = name;
+            return lastImage = image;
         }
         for (int id = 0; id < Count; id++)
         {

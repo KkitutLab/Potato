@@ -39,9 +39,31 @@ public static partial class PlayerCheck
             foreach (var field in t.GetFields(all)) if (field.FieldType == typeof(scrVfxPlus)) field.SetValue(blank, vfx);
         var standard = vfx.filterToComp.Where(p => p.Value && FilterGpuPassModule.Render(p.Value.GetType()) != null).ToArray();
         var bloom = host.GetComponent<VideoBloom>();
-        // The game adds these behind its own. Nothing hooks the last two.
+        // The game adds these behind its own. Nothing hooks the fourth of these.
+        var random = new System.Random(11);
         var added = new MonoBehaviour[] { host.AddComponent<CameraFilterPack_Distortion_FishEye>(), host.AddComponent<CameraFilterPack_Blur_Radial>(),
-            host.AddComponent<CameraFilterPack_Color_GrayScale>(), host.AddComponent<CameraFilterPack_Color_BrightContrastSaturation>() };
+            host.AddComponent<CameraFilterPack_Color_GrayScale>(), host.AddComponent<CameraFilterPack_Color_BrightContrastSaturation>(),
+            host.AddComponent<CameraFilterPack_Color_Noise>() };
+        // Filters of the advanced event, with a value that rests and one that does not.
+        var advanced = new Dictionary<MonoBehaviour, Action<bool>>();
+        void Rests<T>(Action<T, bool> set) where T : MonoBehaviour { var effect = host.AddComponent<T>(); advanced.Add(effect, rest => set(effect, rest)); }
+        Rests<CameraFilterPack_Colors_Brightness>((e, rest) => e._Brightness = rest ? 1 : 1.5f);
+        Rests<CameraFilterPack_Color_Contrast>((e, rest) => e.Contrast = rest ? 1 : 1.7f);
+        Rests<CameraFilterPack_Color_Sepia>((e, rest) => e._Fade = rest ? 0 : .7f);
+        Rests<CameraFilterPack_Color_Chromatic_Aberration>((e, rest) => e.Offset = rest ? 0 : .02f);
+        Rests<CameraFilterPack_Sharpen_Sharpen>((e, rest) => e.Value2 = rest ? 0 : 1);
+        Rests<CameraFilterPack_TV_WideScreenHorizontal>((e, rest) => e.Size = rest ? .8f : .4f);
+        Rests<CameraFilterPack_TV_WideScreenVertical>((e, rest) => e.Size = rest ? .8f : .4f);
+        Rests<CameraFilterPack_TV_WideScreenHV>((e, rest) => e.Size = rest ? .8f : .4f);
+        Rests<CameraFilterPack_TV_WideScreenCircle>((e, rest) => e.Size = rest ? .8f : .4f);
+        Rests<CameraFilterPack_TV_PlanetMars>((e, rest) => e.Fade = rest ? 0 : 1);
+        Rests<CameraFilterPack_Atmosphere_Rain_Pro>((e, rest) => e.Fade = rest ? 0 : 1);
+        Rests<CameraFilterPack_Blur_Bloom>((e, rest) => e.Glow = rest ? 0 : .5f);
+        Rests<CameraFilterPack_Blur_Radial_Fast>((e, rest) => e.Intensity = rest ? 0 : .1f);
+        Rests<CameraFilterPack_Blur_Movie>((e, rest) => (e.Radius, e.FastFilter) = rest ? (0, 1) : (random.Next(2) * 90, random.Next(4)));
+        advanced.Add(added[1], rest => ((CameraFilterPack_Blur_Radial)added[1]).Intensity = rest ? 0 : .1f);
+        advanced.Add(added[2], rest => ((CameraFilterPack_Color_GrayScale)added[2])._Fade = rest ? 0 : .6f);
+        added = added.Union(advanced.Keys).ToArray();
         var effects = host.GetComponents<MonoBehaviour>().Where(e => e && AccessTools.Method(e.GetType(), "OnRenderImage") != null).ToArray();
         var before = effects.Select(e => e.enabled).ToArray();
         bool rests = settings.RestIdleFilters, joins = FilterFusion.Ready, running = EngineLoop.Active;
@@ -51,7 +73,6 @@ public static partial class PlayerCheck
         harmony.Patch(FilterGpuPassModule.Render(typeof(VideoBloom)), new HarmonyMethod(typeof(PlayerCheck), nameof(Wake)),
             new HarmonyMethod(typeof(PlayerCheck), nameof(Sleep)));
         RenderTexture noise = null, image = null;
-        var random = new System.Random(11);
         Dictionary<Type, int> idle = new(), restless = new();
         void Count(Dictionary<Type, int> list, MonoBehaviour effect) => list[effect.GetType()] = list.TryGetValue(effect.GetType(), out int n) ? n + 1 : 1;
         int failures = 0, alpha = 0, draws = 0, saved = 0;
@@ -114,9 +135,10 @@ public static partial class PlayerCheck
                     text.Add("Bloom=" + bloom.MasterAmount + (wakes ? " woken" : ""));
                 }
                 foreach (var effect in added)
-                    if (random.Next(8) == 0)
+                    if (random.Next(12) == 0)
                     {
                         effect.enabled = true;
+                        if (advanced.TryGetValue(effect, out var set)) set(random.Next(2) == 0);
                         text.Add(effect.GetType().Name);
                     }
                 camera.targetTexture = image;

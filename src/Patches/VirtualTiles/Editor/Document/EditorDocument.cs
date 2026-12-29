@@ -154,9 +154,12 @@ internal sealed partial class EditorDocument
         return 0;
     }
 
+    private readonly byte[] activeTypes = new byte[256];
+
     private void BindRows(State s, int start, bool play)
     {
         Store.BeginRows(start, play);
+        Array.Clear(activeTypes, 0, activeTypes.Length);
         // Another mod's decoder may write to what it is given.
         bool lend = play && RenderGuard.Exclusive(HarmonyLib.AccessTools.DeclaredMethod(typeof(ffxMoveDecorationsPlus), "Decode"));
         for (int i = s.Locate(start); i < s.Pages.Count; i++)
@@ -172,11 +175,23 @@ internal sealed partial class EditorDocument
             }
             foreach (var row in p.Rows)
             {
-                if (row.Floor < local || row.Outline is { info: { isActive: false } }) continue;
+                if (row.Floor < local) continue;
+                var outline = row.Outline;
+                if (outline?.info is { } info)
+                {
+                    int t = (int)outline.eventType;
+                    if ((uint)t < (uint)activeTypes.Length)
+                    {
+                        byte state = activeTypes[t];
+                        if (state == 0) activeTypes[t] = state = (byte)(info.isActive ? 2 : 1);
+                        if (state == 1) continue;
+                    }
+                    else if (!info.isActive) continue;
+                }
                 int floor = first + row.Floor;
                 bool borrowed = play && row.Type is not (E.Twirl or E.PositionTrack);
                 Store.EditorAction(floor, borrowed ? PlayCopy(row, floor, lend) :
-                    row.Outline?.floor == floor ? row.Outline : row.Value);
+                    outline?.floor == floor ? outline : row.Value);
             }
         }
     }
@@ -187,7 +202,7 @@ internal sealed partial class EditorDocument
 
     private void Prepare(State s, int start, bool play, Dirty mask)
     {
-        Store.ResizeEditor(s.Count);
+        Store.ResizeEditor(s.Count, play);
         Store.LegacyPath = s.LegacyPath;
         if ((mask & Dirty.Path) != 0)
         {
@@ -197,7 +212,7 @@ internal sealed partial class EditorDocument
                 if (s.Count == current.Count && i < current.Pages.Count && p == current.Pages[i] &&
                     current.First[i] == s.First[i] && s != current) continue;
                 int skip = i == 0 ? 1 : 0;
-                Array.Copy(p.Angles, skip, Store.Angles, s.First[i] + skip - 1, p.Length - skip);
+                Array.Copy(p.Angles, skip, Store.AngleBuffer, s.First[i] + skip - 1, p.Length - skip);
             }
         }
         if ((mask & Dirty.Program) != 0) BindRows(s, start, play);
@@ -377,7 +392,7 @@ internal sealed partial class EditorDocument
             catch (Exception) when (running.IsCanceled || running.IsFaulted) { }
         }
         Store?.Dispose();
-        current = null; clipboard = null; Facade = null;
+        current = null; clipboard = null; Facade = null; shown = null;
         extensions = null; undo.Clear(); redo.Clear();
     }
 }

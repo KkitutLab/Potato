@@ -45,7 +45,7 @@ internal static class IdleScripts
             postfix: new HarmonyMethod(typeof(IdleScripts), nameof(Emitted)));
     }
 
-    // The scans of Pause are slow, so they run during the countdown. It checks again what they found.
+    // The scans of Pause are slow, so they run during the countdown. It checks again what they found, also after a pause.
     private static Component[][] foundPanel;
     private static PlanetSprite[] foundSprites;
     private static PlanetRenderer[] foundBodies;
@@ -131,20 +131,19 @@ internal static class IdleScripts
                 system.Pause(false);
                 particles.Add(system);
             }
-        Forget();
     }
 
     // Call at the time of the scripts' own Update.
     internal static void TickParticles()
     {
-        if (emitters.Length == 0) return;
+        if (emitters.Length == 0 || !ADOBase.conductor || !ADOBase.conductor.song) return;
         float now = ADOBase.conductor.song.pitch;
         bool all = now != pitch;
         pitch = now;
         foreach (ref var item in emitters.AsSpan())
         {
             var row = item.Row;
-            if (!all && !row.autoPlay && item.Speed == row.simulationSpeed && item.Scale.Equals(row.scale) || !row) continue;
+            if (!row || !all && !row.autoPlay && item.Speed == row.simulationSpeed && item.Scale.Equals(row.scale)) continue;
             DecorationRuntimeFastPathModule.Particle(row);
             item.Speed = row.simulationSpeed;
             item.Scale = row.scale;

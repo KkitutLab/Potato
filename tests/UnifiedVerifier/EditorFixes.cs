@@ -21,6 +21,60 @@ internal sealed partial class VirtualFixture
         DisabledRows(dir);
         LargeHistory(dir);
         PumpedProjection(dir);
+        LoaderAndSaveOptimizations(dir);
+        KeptEvents(dir);
+    }
+
+    // An edit keeps the game's events of all other rows, but not one that somebody else changed.
+    static void KeptEvents(string dir)
+    {
+        string path = Path.Combine(dir, "kept.adofai"), saved = path + ".saved";
+        string Event(int floor, string type, string extra) => $"{{\"floor\":{floor},\"eventType\":\"{type}\",\"duration\":1,{extra}}}";
+        File.WriteAllText(path, ChartText("\"version\":19,\"bpm\":120", new[] {
+            Event(1, "MoveDecorations", "\"tag\":\"a\",\"decorationImage\":\"b.png\""), Event(2, "MoveDecorations", "\"tag\":\"a\""),
+            Event(3, "Flash", "\"startOpacity\":50"), Event(4, "MoveCamera", "\"zoom\":70") }.Concat(
+            // Enough rows for the decoder on other threads.
+            Enumerable.Repeat(Event(4, "MoveDecorations", "\"tag\":\"a\",\"decorationImage\":\"c.png\""), 4096)), new[] { Row("a", 1) }));
+        using var d = Open(path);
+        Project(d);
+        static string[] Text(LevelData data) => data.levelEvents.Select(e => $"{e.floor} {e.active} {e}").ToArray();
+        void Edit(Action<IEditorEdit> change, string what)
+        {
+            var edit = d.Begin(d.Revision, LogicalSelection.Range(1, 1), true);
+            change(edit);
+            Commit(d, edit);
+            File.Delete(saved);
+            d.WriteTemp(saved, d.Revision, default);
+            using var reopened = Open(saved);
+            Project(reopened, true);
+            string[] a = Text(d.Facade), b = Text(reopened.Facade);
+            int at = Enumerable.Range(0, Math.Min(a.Length, b.Length)).FirstOrDefault(i => a[i] != b[i]);
+            Check(a.SequenceEqual(b), $"{what}: event {at} of {a.Length}/{b.Length} differs from the saved chart:\n{a[at]}\n{b[at]}");
+        }
+        void Longer(IEditorEdit edit, int floor, E type)
+        {
+            long key = d.RowAt(floor, type, false, 0).Key;
+            var row = d.EditCopy(key);
+            row["duration"] = 5f;
+            edit.Put(key, 0, row, false);
+        }
+        var old = d.Facade.levelEvents.ToArray();
+        Edit(e => Longer(e, 3, E.Flash), "edit");
+        var now = d.Facade.levelEvents;
+        Check(now.Count == 4100 && now[0] == old[0] && now[1] == old[1] && now[2] != old[2] && now[3] == old[3], "events kept by an edit");
+        now[3]["zoom"] = 5f;
+        Edit(e => Longer(e, 1, E.MoveDecorations), "edit after a foreign write");
+        Check(d.Facade.levelEvents[3] != old[3] && d.Facade.levelEvents[1] == old[1], "foreign write");
+        var flash = d.Facade.levelEvents[2];
+        Edit(e => e.Splice(2, 0, new[] { 90f, 0f }), "new tiles");
+        Check(d.Facade.levelEvents[2] == flash && flash.floor == 5 && old[1].floor == 2, "moved events");
+        Edit(e => e.Splice(1, 1, Array.Empty<float>()), "deleted tile");
+        Commit(d, d.History(false));
+        Commit(d, d.History(false));
+        Check(d.Facade.levelEvents.Take(5).Select(e => e.floor).SequenceEqual(new[] { 1, 2, 3, 4, 4 }), "events after undo");
+        Project(d, true);
+        Check(d.Store.Commands.ToArray().Where(c => c.SourceId >= 0).All(c => d.Store.Materialize(c.SourceId).floor == c.FloorId), "floors of played events");
+        Console.WriteLine("Events kept by edits PASS");
     }
 
     // The images of a chart that opens must not wait until its tiles are computed.
@@ -264,5 +318,78 @@ internal sealed partial class VirtualFixture
         Check(File.ReadAllBytes(late).SequenceEqual(File.ReadAllBytes(before)), "a backup holds the state it started with");
         Check(!File.ReadAllBytes(after).SequenceEqual(File.ReadAllBytes(before)), "a save holds the edit");
         Console.WriteLine("Backup beside edits PASS");
+    }
+
+    static void LoaderAndSaveOptimizations(string dir)
+    {
+        // StreamingChartLoader UTF-8 eventType table parity (play & editor, extensions, duplicate keys, invalid editor names).
+        string playPath = Path.Combine(dir, "utf8-play.adofai");
+        File.WriteAllText(playPath, ChartText("\"version\":19,\"bpm\":120", new[] {
+            "{\"floor\":1,\"eventType\":\"Twirl\"}",
+            "{\"floor\":2,\"eventType\":\"SetSpeed\",\"speedType\":\"Multiplier\",\"bpmMultiplier\":2}",
+            "{\"floor\":3,\"eventType\":\"MoveDecorations\",\"tag\":\"a\",\"eventType\":\"MoveDecorations\"}",
+            "{\"floor\":3,\"eventType\":\"CustomModExtension\"}"
+        }, new[] {
+            "{\"eventType\":\"AddDecoration\",\"decorationImage\":\"x.png\",\"tag\":\"a\"}",
+            "{\"eventType\":\"UnknownDecoExt\"}"
+        }));
+        using (var play = StreamingChartLoader.Scan(playPath, default, false))
+        {
+            Check(play.Status == LoadResult.Successful && play.TwirlCount == 1 && play.Actions.Count == 3 &&
+                play.Actions[0].TypeId == (int)E.SetSpeed && play.Actions[1].TypeId == (int)E.MoveDecorations &&
+                play.Actions[2].TypeId == -1 && play.Decorations.Count == 2 &&
+                play.Decorations[0].TypeId == (int)E.AddDecoration && play.Decorations[1].TypeId == -1,
+                "StreamingChartLoader UTF-8 play parity");
+        }
+        foreach (string bad in new[] { "None", "LevelSettings", "1", " " })
+        {
+            string badPath = Path.Combine(dir, "utf8-bad.adofai");
+            File.WriteAllText(badPath, ChartText("\"version\":19,\"bpm\":120",
+                new[] { $"{{\"floor\":1,\"eventType\":\"{bad}\"}}" }, Array.Empty<string>()));
+            using var ed = StreamingChartLoader.Scan(badPath, default, true);
+            Check(ed.Status == LoadResult.Error, "StreamingChartLoader rejects editor eventType " + bad);
+        }
+
+        // EditorSave.TryWriteRebasedFloor fast byte splice edge cases + safe fallbacks.
+        var numBuf = new byte[16];
+        string Rebase(string json, int floor, out bool fast)
+        {
+            using var ms = new MemoryStream();
+            fast = EditorDocument.TryWriteRebasedFloor(ms, System.Text.Encoding.UTF8.GetBytes(json), floor, numBuf);
+            return fast ? System.Text.Encoding.UTF8.GetString(ms.ToArray()) : null;
+        }
+        Check(Rebase("{\"floor\":10,\"eventType\":\"SetSpeed\"}", 42, out bool f1) == "{\"floor\":42,\"eventType\":\"SetSpeed\"}" && f1, "rebase leading floor");
+        Check(Rebase("{\"eventType\":\"SetSpeed\",\"floor\" : -1 }", 7, out bool f2) == "{\"eventType\":\"SetSpeed\",\"floor\" : 7 }" && f2, "rebase trailing spaced floor");
+        Check(Rebase("{\"note\":\"\\\"floor\\\":9\",\"sub\":{\"floor\":8},\"floor\":3,\"x\":1}", 99, out bool f3) ==
+            "{\"note\":\"\\\"floor\\\":9\",\"sub\":{\"floor\":8},\"floor\":99,\"x\":1}" && f3, "rebase ignores nested/string floor");
+        Rebase("{\"floor\":1,\"floor\":2,\"eventType\":\"SetSpeed\"}", 5, out bool dup);
+        Check(!dup, "duplicate floor falls back");
+        Rebase("{\"eventType\":\"AddDecoration\"}", 5, out bool missing);
+        Check(!missing, "missing floor falls back");
+        Rebase("{\"floor\":1.5,\"eventType\":\"SetSpeed\"}", 5, out bool nonInt);
+        Check(!nonInt, "float floor falls back");
+
+        // EditorCompiler slack angles[] avoids realloc on +1/-1 edits while Store.Angles trims lazily to exact Count - 1.
+        string edPath = Path.Combine(dir, "slack-angles.adofai");
+        File.WriteAllText(edPath, ChartText("\"version\":19,\"bpm\":120",
+            new[] { "{\"floor\":2,\"eventType\":\"SetSpeed\",\"speedType\":\"Multiplier\",\"bpmMultiplier\":1.5}" },
+            Array.Empty<string>(), floors: 10));
+        using var doc = Open(edPath);
+        Project(doc);
+        var e1 = doc.Begin(doc.Revision, LogicalSelection.Range(1, 1), true);
+        e1.Splice(1, 0, new[] { 90f });
+        Commit(doc, e1);
+        var buf1 = doc.Store.AngleBuffer;
+        var e2 = doc.Begin(doc.Revision, LogicalSelection.Range(1, 1), true);
+        e2.Splice(1, 0, new[] { 180f });
+        Commit(doc, e2);
+        Check(ReferenceEquals(buf1, doc.Store.AngleBuffer), "angles buffer reused across +1 edits without realloc");
+        Check(doc.Store.Angles.Length == doc.Count - 1, "Store.Angles lazily trims to exact Count - 1");
+        string savedPath = Path.Combine(dir, "slack-saved.adofai");
+        doc.WriteTemp(savedPath, doc.Revision, default);
+        using var reloaded = StreamingChartLoader.Scan(savedPath, default, true);
+        Check(reloaded.Status == LoadResult.Successful && reloaded.Actions.Count == 1 && reloaded.Actions[0].Floor == 4,
+            "rebased action floor saved and reloaded cleanly");
+        Console.WriteLine("Loader and save optimizations PASS");
     }
 }

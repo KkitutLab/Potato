@@ -22,6 +22,10 @@ static partial class Program
         Require(!Visible(), "transparent legacy sprite");
         s.Color = Color.white;
         Require(Visible(), "mirrored reveal");
+        s.Opacity = .0019f;
+        Require(!Visible(), "alpha that rounds to zero");
+        s.Opacity = .002f;
+        Require(Visible(), "alpha of one byte");
         store.Restore(0);
         Require(!Visible(), "restore");
         s.Native = (scrDecoration)FormatterServices.GetUninitializedObject(typeof(scrVisualDecoration));
@@ -71,8 +75,17 @@ internal sealed partial class VirtualFixture
             var e = store.At(i).Source = new LevelEvent(0, i == 1300 ? LevelEventType.AddText : LevelEventType.AddDecoration);
             if (i != 1300) e["decorationImage"] = i < 1200 ? "a.png" : "b.png";
         }
-        Check(store.Ties[0] == 4094 && store.Ties[1] == 4018 && store.Ties[53] == 66 && store.Ties[54] == 4086, "tie wrap");
         int Step(int id) => (store.Ties[id - 1] - store.Ties[id]) & 4095;
+        Check(((store.Ties[0] - store.Ties[53]) & 4095) == 4028 && Step(54) == 76, "tie wrap");
+        // Stock parts two neighbours in one of 54 sessions. The rows between the wraps of 4094 would be parted here.
+        var near = new DecoStore(110);
+        for (int i = 0; i < near.Count; i++)
+        {
+            var e = near.At(i).Source = new LevelEvent(0, LevelEventType.AddDecoration);
+            e["decorationImage"] = "a.png";
+            e["depth"] = i is 53 or 54 ? 5 : 100 + i;
+        }
+        Check(near.Ties[53] > near.Ties[54], "neighbours keep their usual order");
         Check(Step(1199) == 76 && Step(1200) == 80 && Step(1201) == 76 && Step(1300) == 76 && Step(1301) == 40, "tie steps");
         Check(store.Ties[5] == store.Ties[1029], "tie period");
         DecoBatch.owner = store;
@@ -84,7 +97,8 @@ internal sealed partial class VirtualFixture
             var page = ((int[][])AccessTools.Field(typeof(DecoBatch), "pages").GetValue(null)).Single();
             Check(page.SequenceEqual(Enumerable.Range(0, store.Count).OrderBy(i => store.Ties[i]).ThenByDescending(i => i)), "tie draw order");
             int At(int id) => Array.IndexOf(page, id);
-            Check(At(284) < At(277) && At(53) < At(54) && At(1029) < At(5), "row 277 draws over row 284");
+            Check(At(1029) < At(5) && Enumerable.Range(0, 60).Any(i => At(i) < At(i + 1)) &&
+                Enumerable.Range(0, 60).Count(i => At(i) > At(i + 1)) > 50, "later rows draw over earlier ones up to the wrap");
             Check(page.SequenceEqual(Enumerable.Range(0, store.Count).OrderByDescending(store.TopKey)), "the top row wins a click");
         }
         finally { DecoBatch.Clear(); }

@@ -248,10 +248,20 @@ static partial class Program
     {
         const int rate = 48000;
         // A 10 kHz tone keeps its level through the 44.1 kHz conversion.
-        var tone = new HitsoundPcm(Enumerable.Range(0, 44100).Select(i =>
-            (float)Math.Sin(2 * Math.PI * 10000 * i / 44100)).ToArray(), 1, 44100, rate);
+        var toneRaw = Enumerable.Range(0, 44100).Select(i => (float)Math.Sin(2 * Math.PI * 10000 * i / 44100)).ToArray();
+        var tone = new HitsoundPcm(toneRaw, 1, 44100, rate);
         double level = Math.Sqrt(tone.Samples.Skip(1000).Take(40000).Average(x => (double)x * x) * 2);
         Require(tone.Frames == rate && Math.Abs(level - 1) < .005, $"resampled tone level {level}");
+        var toneCached = new HitsoundPcm(toneRaw, 1, 44100, rate);
+        Require(toneCached.Samples.SequenceEqual(tone.Samples), "cached sinc kernel matches");
+        var coprime = new HitsoundPcm(Enumerable.Range(0, 441).Select(i =>
+            (float)Math.Sin(2 * Math.PI * 440 * i / 44101)).ToArray(), 1, 44101, rate);
+        double coprimeLevel = Math.Sqrt(coprime.Samples.Skip(60).Take(320).Average(x => (double)x * x) * 2);
+        Require(coprime.Frames == 480 && Math.Abs(coprimeLevel - 1) < .02, $"coprime resampled tone level {coprimeLevel}");
+
+        // Live hits follow Unity, which draws a straight line between two samples.
+        var line = new HitsoundPcm(new[] { 0f, 1f, 0f, -1f }, 1, 24000, rate, true);
+        Require(line.Samples.SequenceEqual(new[] { 0f, .5f, 1f, .5f, 0f, -.5f, -1f, -.5f }), "live hits interpolate linearly");
 
         // One loud 60 Hz kick is untouched. A wall of them stays under the low cap.
         var kick = new HitsoundPcm(Enumerable.Range(0, 9600).Select(i =>
@@ -486,6 +496,9 @@ static partial class Program
         if (name == "CameraFilterPackLegacy_Blur_Focus.OnRenderImage")
             return info.Prefixes.Single().PatchMethod == AccessTools.Method(typeof(FilterRenderOptModule), "Fuse") &&
                 info.Postfixes.Count + info.Finalizers.Count == 0;
+        // The divisor hook saves its state for a finalizer, so it has to run before the one that skips.
+        if (name == "CameraFilterPack_Blur_Movie.OnRenderImage")
+            return PatchProcessor.GetSortedPatchMethods(target, info.Prefixes.ToArray()).Select(m => m.Name).SequenceEqual(new[] { "BeginDivisor", "Fuse" });
         // Physical bursts leave virtual levels alone, and virtual bursts leave physical ones alone.
         if (name == "scrPlayer.OttoHoldHit")
             return skips.Length == 2 && skips.Select(p => p.PatchMethod.DeclaringType).OrderBy(t => t.Name)

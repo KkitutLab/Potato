@@ -51,7 +51,15 @@ internal sealed partial class VirtualFloorStore : IDisposable
     internal IReadOnlyList<VirtualHoldRecord> Holds => holds;
     internal IReadOnlyList<VirtualRegionRecord> Regions => regions;
     internal int Count { get; private set; }
-    internal float[] Angles => angles;
+    internal float[] AngleBuffer => angles;
+    internal float[] Angles
+    {
+        get
+        {
+            if (angles.Length != Count - 1) Array.Resize(ref angles, Count - 1);
+            return angles;
+        }
+    }
     internal string LegacyPath;
     // The sprite tiles of old charts ignore the track texture.
     private int Skin(in Paint p) => LegacyPath == null ? p.Texture : -1;
@@ -247,6 +255,9 @@ internal sealed partial class VirtualFloorStore : IDisposable
         float padding = 0, minX = 0, minY = 0, maxX = 0, maxY = 0;
         var pathX = rawX ?? x;
         var pathY = rawY ?? y;
+        int rowCount = rows.Count;
+        var rowArr = ListFields<Row>.Items?.Invoke(rows);
+        var srcArr = ListFields<LevelEvent>.Items?.Invoke(sources);
         for (int i = start; i < Count; i++)
         {
             if ((i & (Block - 1)) == 0)
@@ -256,10 +267,10 @@ internal sealed partial class VirtualFloorStore : IDisposable
                     SaveBoundary(i, persistent, carry, pending, radius, state, incoming, previousSpeed, revert);
             }
             if (i != 0 && !revert && persistent.Radius == 1 && earlier.Count == 0 &&
-                (cursor == rows.Count || rows[cursor].Id > i))
+                (cursor == rowCount || (rowArr != null ? rowArr[cursor].Id : rows[cursor].Id) > i))
             {
                 int stop = Math.Min(Count - i, 256 - (i & 255)) + i;
-                if (cursor < rows.Count) stop = Math.Min(stop, rows[cursor].Id);
+                if (cursor < rowCount) stop = Math.Min(stop, rowArr != null ? rowArr[cursor].Id : rows[cursor].Id);
                 if ((i & (Block - 1)) == 0)
                 {
                     rank[i / Block] = PlayerHitCount;
@@ -311,27 +322,25 @@ internal sealed partial class VirtualFloorStore : IDisposable
             if (rawX != null) { x[i] = rawX[i]; y[i] = rawY[i]; }
             if (VirtualRegionRecord.Contains(twirl, i)) state ^= Ccw;
             int first = cursor;
-            while (cursor < rows.Count && rows[cursor].Id == i) cursor++;
+            if (rowArr != null) while (cursor < rowCount && rowArr[cursor].Id == i) cursor++;
+            else while (cursor < rowCount && rows[cursor].Id == i) cursor++;
             carry += pending;
             pending = default;
             Vector2 local = carry;
             var current = persistent;
-            bool hasSpeed = false;
+            bool hasSpeed = false, hasFreeRoam = false;
             if (first < cursor)
             {
                 changes.Clear();
                 for (int k = first; k < cursor; k++)
                 {
-                    var row = rows[k];
-                    if (row.Type is E.PositionTrack or E.Twirl) continue;
-                    var e = sources[row.Index];
+                    var row = rowArr != null ? rowArr[k] : rows[k];
+                    if (row.Type != E.SetSpeed) continue;
+                    var e = srcArr != null ? srcArr[row.Index] : sources[row.Index];
                     if (!e.active) continue;
-                    if (row.Type == E.SetSpeed)
-                    {
-                        bool absolute = e.Get<SpeedType>("speedType") == SpeedType.Bpm;
-                        changes.Add(new SpeedEventAggregator.Change(e.GetFloat("angleOffset"), absolute,
-                            e.GetFloat(absolute ? "beatsPerMinute" : "bpmMultiplier")));
-                    }
+                    bool absolute = e.Get<SpeedType>("speedType") == SpeedType.Bpm;
+                    changes.Add(new SpeedEventAggregator.Change(e.GetFloat("angleOffset"), absolute,
+                        e.GetFloat(absolute ? "beatsPerMinute" : "bpmMultiplier")));
                 }
                 if (changes.Count != 0)
                 {
@@ -349,21 +358,28 @@ internal sealed partial class VirtualFloorStore : IDisposable
             if (!hasSpeed) speed[i] = incoming;
             for (int k = first; k < cursor; k++)
             {
-                var row = rows[k];
-                if (row.Type == E.Twirl) continue;
-                if (row.Type == E.PositionTrack)
+                var row = rowArr != null ? rowArr[k] : rows[k];
+                var rt = row.Type;
+                if (rt == E.Twirl) continue;
+                if (rt == E.PositionTrack)
                 {
                     ApplyPosition(positions[row.Index], i, ref carry, ref local, ref persistent, ref current);
                     continue;
                 }
-                LevelEvent e = sources[row.Index];
+                if (rt is >= E.FreeRoam and <= E.FreeRoamWarning) hasFreeRoam = true;
+                if (!AffectsFloor(rt)) continue;
+                LevelEvent e = srcArr != null ? srcArr[row.Index] : sources[row.Index];
                 if (e.active) ApplyRow(e, ref state, ref persistent, ref current, ref pending);
             }
             flags[i] |= state | (current.Stick ? Stick : 0);
             // Stock builds the grid from all rows, but only active rows affect timing.
-            for (int k = first; k < cursor; k++)
-                if (rows[k].Type is >= E.FreeRoam and <= E.FreeRoamWarning && i + 1 < Count)
-                    Region(sources[rows[k].Index], ref current);
+            if (hasFreeRoam && i + 1 < Count)
+                for (int k = first; k < cursor; k++)
+                {
+                    var row = rowArr != null ? rowArr[k] : rows[k];
+                    if (row.Type is >= E.FreeRoam and <= E.FreeRoamWarning)
+                        Region(srcArr != null ? srcArr[row.Index] : sources[row.Index], ref current);
+                }
             if (i == 0 || first != cursor || revert)
             {
                 current.First = i;
@@ -449,6 +465,11 @@ internal sealed partial class VirtualFloorStore : IDisposable
         }
         return adjusted ? 60f / seconds * (arc / 180f) / bpm : outgoing;
     }
+
+    private static bool AffectsFloor(E type) => type is E.MultiPlanet or E.Hold or E.Pause or E.FreeRoam
+        or E.Multitap or E.SetConditionalEvents or E.AutoPlayTiles or E.Hide or E.ScaleMargin or E.ScaleRadius
+        or E.TileDimensions or E.SetPlanetRotation or E.SetHitsound or E.SetHoldSound or E.Checkpoint
+        or E.AnimateTrack or E.ChangeTrack or E.ColorTrack;
 
     private void ApplyRow(LevelEvent e, ref uint state, ref Appearance carry, ref Appearance a, ref Vector2 pending)
     {
@@ -600,13 +621,15 @@ internal sealed partial class VirtualFloorStore : IDisposable
         E type = E.None;
         int priority = 0;
         bool specific = false;
+        var rowArr = ListFields<Row>.Items?.Invoke(rows);
+        var srcArr = ListFields<LevelEvent>.Items?.Invoke(sources);
         for (int j = first; j < end; j++)
         {
-            var row = rows[j];
-            if (row.Type is not (E.Twirl or E.PositionTrack) && !sources[row.Index].active) continue;
+            var row = rowArr != null ? rowArr[j] : rows[j];
+            if (row.Type is not (E.Twirl or E.PositionTrack) && !(srcArr != null ? srcArr[row.Index] : sources[row.Index]).active) continue;
             if (row.Type == E.SetFloorIcon)
             {
-                Enum.TryParse(sources[row.Index].Get<CustomFloorIcon>("icon").ToString(), out icon);
+                Enum.TryParse((srcArr != null ? srcArr[row.Index] : sources[row.Index]).Get<CustomFloorIcon>("icon").ToString(), out icon);
                 custom = true;
                 return icon;
             }
@@ -797,7 +820,7 @@ internal sealed partial class VirtualFloorStore : IDisposable
         return ref runs[RunAt(id)];
     }
 
-    private int RunAt(int id)
+    internal int RunAt(int id)
     {
         int block = id / Block, lo = runIndex[block];
         int hi = block + 1 < runIndex.Length ? runIndex[block + 1] + 1 : runs.Count;
@@ -814,6 +837,11 @@ internal sealed partial class VirtualFloorStore : IDisposable
     {
         if ((uint)id >= Count) throw new ArgumentOutOfRangeException(nameof(id));
         ref readonly var a = ref StyleAt(id);
+        ReadWithStyle(id, in a, out f);
+    }
+
+    private void ReadWithStyle(int id, in Appearance a, out FloorSample f)
+    {
         uint bits = flags[id];
         // An object initializer would fill a copy first and clear that copy on every call.
         f = default;

@@ -83,9 +83,10 @@ public sealed class FilterGpuPassModule : IPotatoModule
         height = Mathf.Max(1, Mathf.RoundToInt(height * scale));
     }
 
-    private static bool Extra(MonoBehaviour __instance, RenderTexture sourceTexture, RenderTexture destTexture,
+    private static bool Extra(MonoBehaviour __instance, ref RenderTexture sourceTexture, ref RenderTexture destTexture,
         ref float ___TimeX, ref Material ___SCMaterial)
     {
+        if (FilterRenderOptModule.Installed) FilterFusion.Redirect(__instance, ref sourceTexture, ref destTexture);
         if (!Main.Settings.ExtraFilterLifetimeFix || !RenderGuard.Gameplay() || sourceTexture == null) return true;
         int divisor;
         float amount, a, b, c;

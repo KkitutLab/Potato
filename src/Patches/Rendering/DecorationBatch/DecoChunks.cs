@@ -15,7 +15,8 @@ internal static partial class DecoBatch
     private static int[] runCapacity;
     // The layers of the members of a page that shares its depth with native images.
     private static int[][] pageLayers;
-    private static bool[] nativeAtSlot;
+    // A native image can lie at the depth of a page. One with a blend mode copies the screen before the rows of the page.
+    private static bool[] nativeAtSlot, copyAtSlot;
     private static (int Slot, int Page, int Offset)[][] multiOffsets;
     private static int[] lastSlot;
     private static (int Page, int Offset)[] lastOffset;
@@ -40,6 +41,30 @@ internal static partial class DecoBatch
             }
         }
         throw new KeyNotFoundException($"Missing page offset for decoration {id} slot {slot}");
+    }
+
+    private static void AddNative(int id, int page)
+    {
+        nativeAtSlot[page] = true;
+        if (owner.Blends(id)) copyAtSlot[page] = true;
+    }
+
+    // A row that leaves the batch is from now on drawn between its pages.
+    private static void Hand(int id)
+    {
+        if (lastSlot == null || lastSlot[id] == -1) return;
+        if (multiOffsets?[id] is { } list) foreach (var at in list) Add(at.Page);
+        else Add(lastOffset[id].Page);
+
+        void Add(int page)
+        {
+            AddNative(id, page);
+            foreach (var view in views) view.Recheck(page);
+            if (barrierBefore == null) return;
+            int rank = ranks[page];
+            barrierBefore[rank] = true;
+            if (rank + 1 < barrierBefore.Length) barrierBefore[rank + 1] = true;
+        }
     }
 
     private static void CompileSlots(DecoStore store)
@@ -98,6 +123,7 @@ internal static partial class DecoBatch
         runCapacity = new int[pages.Length];
         pageLayers = new int[pages.Length][];
         nativeAtSlot = new bool[pages.Length];
+        copyAtSlot = new bool[pages.Length];
         for (int page = 0; page < pages.Length; page++)
         {
             pageLayers[page] = store.Layers(pageSlots[page], pages[page]);
@@ -109,8 +135,7 @@ internal static partial class DecoBatch
                     if (ns.Mask == MaskingType.Mask) continue;
                     var t = ns.Source?.eventType;
                     if (t is ADOFAI.LevelEventType.AddParticle or ADOFAI.LevelEventType.AddText) continue;
-                    nativeAtSlot[page] = true;
-                    break;
+                    AddNative(id, page);
                 }
         }
         for (int page = 0; page < pages.Length; page++)
@@ -352,7 +377,7 @@ internal static partial class DecoBatch
                 // Direct3D 11 buffers updates in the driver. Other backends copy straight to one slot of the ring.
                 bool queued = SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D11;
                 ring = new GraphicsBuffer[queued ? 1 : 4];
-                recordEdits = new(slots, queued ? 32 : 256, ring.Length);
+                recordEdits = new(slots, queued ? 64 : 256, ring.Length);
                 indexEdits = new(slots, queued ? 512 : 2048, ring.Length);
                 try
                 {
@@ -461,6 +486,8 @@ internal static partial class DecoBatch
                     foreach (int id in pages[page])
                     {
                         keys[n] = owner.Ranks == null ? n : (long)owner.Rank(id, pageSlots[page]) << 32 | (uint)id;
+                        // A moving camera rewrites these rows in every frame.
+                        if (Cohort(owner.At(id)) != FixedRows) keys[n] |= 1L << 62;
                         order[n] = n++;
                     }
             Array.Sort(keys, order);
@@ -574,6 +601,8 @@ internal static partial class DecoBatch
         {
             foreach (var material in variants) add(material);
         }
+
+        internal void Recheck(int page) => direct[page]?.Recheck();
 
         private Page Queue(int page)
         {
@@ -704,9 +733,10 @@ internal static partial class DecoBatch
             bool ok = grabbers >= 2;
             if (ok)
             {
-                vp = Camera.projectionMatrix * Camera.worldToCameraMatrix;
+                vp = screenValid ? screen : Camera.projectionMatrix * Camera.worldToCameraMatrix;
                 ok = vp.m30 == 0 && vp.m31 == 0 && vp.m32 == 0 && vp.m33 == 1;
             }
+            screenValid = false;
             if (!ok)
             {
                 for (int i = 0; i < blendedPages.Length; i++) blendedPages[i].SetGrabShared(this, false);
@@ -774,8 +804,13 @@ internal static partial class DecoBatch
             return nx1 >= -.995f && nx0 <= .995f && ny1 >= -.995f && ny0 <= .995f;
         }
 
+        // A view that is on shows rows of the layers of its last draw only.
+        internal bool On { get; private set; }
+        internal int Layers => mask;
+
         internal void Enable(bool value)
         {
+            On = value;
             foreach (var chunk in chunks) if (chunk.Drawn) chunk.Renderer.enabled = value;
             if (occluding) occluders.enabled = value;
         }
@@ -903,6 +938,8 @@ internal static partial class DecoBatch
             internal int PageIndex => pageIndex;
             internal int Layer => layer;
             internal bool WantsGrab => Drawn && wantsGrab;
+            internal bool Copies => Visible && wantsGrab;
+            internal void Recheck() => moved = true;
             internal bool ConsumeMoved() { if (!moved) return false; moved = false; return true; }
 
             internal Slots(int pageIndex, int[] members, int[] layers, int maxRuns, int first, float depth) : base(members)
@@ -1033,15 +1070,18 @@ internal static partial class DecoBatch
                 ref var s = ref owner.At(id);
                 ref var q = ref v.quads[id];
                 var tint = Tint(s);
-                var hit = images[offset].Alternate ? page.Rewrite(offset, q.B, q.C, q.D, q.A, tint)
-                    : page.Rewrite(offset, q.A, q.B, q.C, q.D, tint);
-                place = v.places[first + offset];
+                var hit = images[offset].Alternate ? page.Rewrite(offset, in q.B, in q.C, in q.D, in q.A, in tint)
+                    : page.Rewrite(offset, in q, in tint);
                 if (hit == Hit.Written)
                 {
+                    place = v.places[first + offset];
                     v.recordPtr[place] = page.Records[offset];
-                    boxDirty = true;
-                    if (HasLinearBlend) moved = true;
+                    // Other threads read this cache line all the time.
+                    if (!boxDirty) boxDirty = true;
+                    if (HasLinearBlend && !moved) moved = true;
+                    return hit;
                 }
+                place = 0;
                 return hit;
             }
 
@@ -1287,7 +1327,7 @@ internal static partial class DecoBatch
             new(Whole(s.Color.r), Whole(s.Color.g), Whole(s.Color.b), Whole(s.Color.a * s.Opacity));
 
         // The engine clamps and rounds halves up, unlike Color32. Without the clamp an opacity of 4000% turns a soft edge solid.
-        private static float Whole(float v) => !(v > 0f) ? 0f : v >= 1f ? 1f : (int)((float)(v * 255f) + .5f) / 255f;
+        internal static float Whole(float v) => !(v > 0f) ? 0f : v >= 1f ? 1f : (int)((float)(v * 255f) + .5f) / 255f;
 
         private static void Corners(Shape shape, out Vector2 a, out Vector2 b, out Vector2 c, out Vector2 d) =>
             (a, b, c, d) = shape.Alternate ? (shape.B, shape.C, shape.D, shape.A) : (shape.A, shape.B, shape.C, shape.D);

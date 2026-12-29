@@ -260,6 +260,19 @@ internal sealed unsafe class JpegDecoder : IDisposable
 
     private void Fill()
     {
+        // Four bytes at once, if none of them is 255, which begins a marker.
+        if (count <= 32 && padding == 0 && at + 4 <= size)
+        {
+            uint word = *(uint*)(data + at);
+            if ((~word - 0x01010101 & word & 0x80808080) == 0)
+            {
+                word = word >> 24 | word >> 8 & 0xff00 | word << 8 & 0xff0000 | word << 24;
+                bits |= (ulong)word << 32 - count;
+                count += 32;
+                at += 4;
+                return;
+            }
+        }
         while (count <= 56)
         {
             int next = 0;
@@ -290,10 +303,10 @@ internal sealed unsafe class JpegDecoder : IDisposable
         return true;
     }
 
-    // Leaves at least 40 bits for the values that follow. Negative for an invalid code.
+    // Leaves at least 16 bits for the value that follows, which has 14 at most. Negative for an invalid code.
     private int Symbol(Table table)
     {
-        if (count < 56) Fill();
+        if (count < 32) Fill();
         int entry = table.Fast[(int)(bits >> 64 - Table.Peek)];
         if (entry != 0)
         {
@@ -595,6 +608,11 @@ internal sealed unsafe class JpegDecoder : IDisposable
         const int half = (1 << 17) + (128 << 18);
         for (int i = 0; i < 8; i++, work += 8, output += stride)
         {
+            if ((work[1] | work[2] | work[3] | work[4] | work[5] | work[6] | work[7]) == 0)
+            {
+                *(ulong*)output = Clamp((work[0] << 13) + half >> 18) * 0x0101010101010101UL;
+                continue;
+            }
             int z = (work[2] + work[6]) * 4433, two = z - work[6] * 15137, three = z + work[2] * 6270;
             int zero = work[0] + work[4] << 13, one = work[0] - work[4] << 13;
             int e0 = zero + three + half, e3 = zero - three + half, e1 = one + two + half, e2 = one - two + half;

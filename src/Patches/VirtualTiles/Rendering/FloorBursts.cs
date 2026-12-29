@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Reflection;
 using System.Threading.Tasks;
 using UnityEngine;
@@ -23,6 +24,7 @@ internal sealed partial class VirtualFloorRenderer
     private readonly ulong[] nearBits = new ulong[BoundsHierarchy.LeafSize / 64];
     private int nearLeaf, nearPass;
     private readonly float[] alphas = new float[BoundsHierarchy.LeafSize];
+    private readonly int[] styles = new int[BoundsHierarchy.LeafSize];
     // Reused, because clearing or copying these large structs costs more than filling them.
     private TilePose wovenPose;
     private FloorSample wovenFloor;
@@ -54,12 +56,40 @@ internal sealed partial class VirtualFloorRenderer
         radius = shapes != null && shapes.Count < FloorTemplateCache.Capacity && float.IsFinite(far) ? far * 1.001f + .01f : 0;
         radiusEpoch = templates.Epoch;
         radiusSize = size;
+        if (packLights) WarmRestyles(size);
     }
 
-    private Template WarmShape(FloorTemplateCache cache, int id, Vector2 size, out float width, out float length)
+    // The shapes that recolours lead to. Their first frame would build dozens. Stops after a while on a long track.
+    private void WarmRestyles(Vector2 size)
+    {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var spans = new SortedDictionary<TrackStyle, List<(int Lo, int Hi)>>();
+        foreach (var (lo, hi, restyle) in store.Restyles())
+        {
+            // These share one size.
+            var style = restyle is TrackStyle.Basic or TrackStyle.NeonLight ? TrackStyle.Neon : restyle;
+            if (!spans.TryGetValue(style, out var list)) spans.Add(style, list = new List<(int Lo, int Hi)>());
+            list.Add((lo, hi));
+        }
+        foreach (var pair in spans)
+        {
+            pair.Value.Sort();
+            int next = 0;
+            foreach (var (lo, hi) in pair.Value)
+                for (next = Math.Max(next, lo); next <= hi; next++)
+                {
+                    if ((next & 15) == 0 && watch.ElapsedMilliseconds >= 20) return;
+                    WarmShape(templates, next, pair.Key, size, out _, out _);
+                }
+        }
+    }
+
+    private Template WarmShape(FloorTemplateCache cache, int id, Vector2 size, out float width, out float length) =>
+        WarmShape(cache, id, store.InitialStyle(id), size, out width, out length);
+
+    private Template WarmShape(FloorTemplateCache cache, int id, TrackStyle style, Vector2 size, out float width, out float length)
     {
         store.Read(id, out var floor);
-        var style = store.InitialStyle(id);
         Dimensions(size, floor, style, out width, out length);
         return width > 0 && length > 0 && float.IsFinite(width + length) ? BodyTemplate(cache, floor, style, width, length, true) : null;
     }
@@ -154,20 +184,22 @@ internal sealed partial class VirtualFloorRenderer
     private void WeaveLeaf(int first, int end, double song, double clock)
     {
         int n = store.Near(first, end, tree.Frustum, near, Radius);
-        int shown = 0;
+        int shown = 0, run = 0;
         FloorGpuStats.Visited += n;
         for (int i = 0; i < n; i++)
         {
             int id = near[i];
-            float alpha = store.StaticAlpha(id, song, clock, settled);
+            run = i == 0 ? store.RunAt(id) : store.RunFrom(run, id);
+            float alpha = store.StaticAlpha(id, song, clock, settled, run);
             if (alpha <= 0 && id != VirtualTileRuntime.PortalId && !lights.ContainsKey(id)) continue;
             // Generate the stream forward once. Painter order would seek for every floor.
-            offsetsBySlot[id - first] = FloorTextureOffsets.Get(id);
+            if (store.Shifted(run)) offsetsBySlot[id - first] = FloorTextureOffsets.Get(id);
             alphas[shown] = alpha;
+            styles[shown] = run;
             near[shown++] = id;
         }
         for (int i = shown - 1; i >= 0; i--)
-            if (!(alphas[i] > 0) || !EmitWoven(near[i], alphas[i], (float)song)) EmitFixed(near[i], false, song, clock);
+            if (!(alphas[i] > 0) || !EmitWoven(near[i], styles[i], alphas[i], (float)song)) EmitFixed(near[i], false, song, clock);
     }
 
     private bool Near(int id)
@@ -179,23 +211,26 @@ internal sealed partial class VirtualFloorRenderer
             nearPass = lightPass;
             Array.Clear(nearBits, 0, nearBits.Length);
             int n = store.Near(first, Math.Min(first + BoundsHierarchy.LeafSize, store.Count), tree.Frustum, near, Radius);
+            int run = 0;
             for (int i = 0; i < n; i++)
             {
-                nearBits[(near[i] - first) >> 6] |= 1UL << (near[i] - first);
-                offsetsBySlot[near[i] - first] = FloorTextureOffsets.Get(near[i]);
+                int slot = near[i];
+                nearBits[(slot - first) >> 6] |= 1UL << (slot - first);
+                run = i == 0 ? store.RunAt(slot) : store.RunFrom(run, slot);
+                if (store.Shifted(run)) offsetsBySlot[slot - first] = FloorTextureOffsets.Get(slot);
             }
         }
         return (nearBits[(id - first) >> 6] & 1UL << (id - first)) != 0;
     }
 
     // Emit for a floor of a fixed leaf at full detail. False when it needs the general code.
-    private bool EmitWoven(int id, float alpha, float song)
+    private bool EmitWoven(int id, int run, float alpha, float song)
     {
         if (id == VirtualTileRuntime.PortalId || !float.IsFinite(alpha)) return false;
         ref var pose = ref wovenPose;
         ref var floor = ref wovenFloor;
-        store.FillStatic(id, alpha, ref pose);
-        store.ReadShape(id, ref floor);
+        store.FillStatic(id, alpha, ref pose, run);
+        store.ReadShape(id, ref floor, run);
         if (!Drawable(pose) || !float.IsFinite(pose.Glow) || pose.TextureId >= 0) return false;
         pose.UV2Offset = pose.Style == TrackStyle.Standard ? offsetsBySlot[id % BoundsHierarchy.LeafSize] : default;
         Dimensions(dimensions, floor, pose.Style, out float width, out float length);
@@ -204,7 +239,7 @@ internal sealed partial class VirtualFloorRenderer
         if (!mesh.Valid) return false;
         var matrix = Transform(pose);
         bool body = Box(mesh.Bounds, matrix, out var center, out var extent) &&
-            (tree.Frustum.Contains(center) || tree.Frustum.Project(new Bounds(center, 2 * extent), out _));
+            (tree.Frustum.Contains(center) || tree.Frustum.Visible(in center, in extent));
         bool light = top.Mesh != null && Visible(top.Layer) && (VirtualTileRuntime.Pool == null || lastStyle == TileFlashStyle.AlwaysOn ||
             lastStyle != TileFlashStyle.AlwaysBlack && Lit(id)) && !LightPacked(id);
         Matrix4x4 glow = default;
@@ -213,7 +248,7 @@ internal sealed partial class VirtualFloorRenderer
         {
             glow = matrix * top.Local;
             light = Box(top.Mesh.Bounds, glow, out glowCenter, out glowExtent) &&
-                (tree.Frustum.Contains(glowCenter) || tree.Frustum.Project(new Bounds(glowCenter, 2 * glowExtent), out _));
+                (tree.Frustum.Contains(glowCenter) || tree.Frustum.Visible(in glowCenter, in glowExtent));
         }
         var color = LightColor(pose.Opacity, pose.Glow);
         if (top.Mesh != null)
@@ -240,7 +275,7 @@ internal sealed partial class VirtualFloorRenderer
     private void EmitFixed(int id, bool priority, double song, double clock)
     {
         FloorSample floor;
-        if (id != VirtualTileRuntime.PortalId && store.ReadStatic(id, song, clock, out var pose))
+        if (id != VirtualTileRuntime.PortalId && store.ReadStatic(id, song, clock, settled, out var pose))
         {
             if (!(pose.Opacity > 0) && !lights.ContainsKey(id)) return;
             store.Read(id, out floor);

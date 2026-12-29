@@ -42,11 +42,12 @@ internal sealed partial class DecoStore
         internal SpriteMask Mask;
         internal Sprite Sprite;
         internal Transform Transform;
-        internal Vector2 World, Scale, Shift, Local;
-        internal float Angle = float.NaN;
+        internal Vector2 World, Scale, Shift, Local, Eye;
+        internal float Angle = float.NaN, Zoom, CamAngle;
+        internal int Version = -1;
         internal MaskBox Box;
         // Rests: it meets nothing and is not drawn. Moved: its transform waits until it is needed again.
-        internal bool Shown, Rests, Moved;
+        internal bool Shown, Rests, Moved, Plain;
     }
 
     private readonly List<MaskRow> masks = new();
@@ -148,6 +149,16 @@ internal sealed partial class DecoStore
                 plain = m.m00 == 1 && m.m11 == 1 && m.m01 == 0 && m.m10 == 0;
                 plainKnown = true;
             }
+            int ver = versions[row.Id];
+            if (!changed && row.Version == ver && row.Plain == plain && !CameraRelative(s.Placement) &&
+                (s.Parallax.x == 0 && s.Parallax.y == 0 || row.Eye.Equals(pose.Eye)) &&
+                (!s.LockScale || row.Zoom == pose.Zoom) && (!s.LockRotation || row.CamAngle == pose.Angle))
+                continue;
+            row.Version = ver;
+            row.Plain = plain;
+            row.Eye = pose.Eye;
+            row.Zoom = pose.Zoom;
+            row.CamAngle = pose.Angle;
             DecoBatch.Place(s, pose, out var world, out var scale, out float angle, out var shift);
             if (!changed && row.Angle == angle && row.World.Equals(world) && row.Scale.Equals(scale) && row.Shift.Equals(shift) &&
                 row.Local.Equals(s.World)) continue;

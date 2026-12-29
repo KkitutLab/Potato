@@ -13,7 +13,8 @@ internal sealed class HitsoundPcm
     internal HitsoundSpectrum Spectrum; // Main thread, see HitsoundConvolver.
     internal float SoloLow, SoloHigh;   // Main thread, see HitsoundLeveler.Measure.
 
-    internal HitsoundPcm(float[] raw, int channels, int frequency, int rate)
+    // Unity interpolates linearly between the samples of a clip, and that dulls hats. Live hits must sound the same.
+    internal HitsoundPcm(float[] raw, int channels, int frequency, int rate, bool live = false)
     {
         Channels = Math.Min(channels, 2);
         foreach (float sample in raw) Peak = Math.Max(Peak, Math.Abs(sample));
@@ -21,17 +22,58 @@ internal sealed class HitsoundPcm
         Frames = Math.Max(1, checked((int)Math.Round((double)frames * rate / frequency)));
         if (frequency == rate && channels == Channels) { Samples = raw; return; }
         Samples = new float[checked(Frames * Channels)];
+        if (live)
+        {
+            for (int i = 0; i < Frames; i++)
+            {
+                double p = (double)i * frequency / rate;
+                int a = (int)p;
+                float frac = (float)(p - a);
+                for (int ch = 0; ch < Channels; ch++)
+                {
+                    float x = raw[a * channels + ch], next = a + 1 < frames ? raw[(a + 1) * channels + ch] : 0;
+                    Samples[i * Channels + ch] = x + (next - x) * frac;
+                }
+            }
+            return;
+        }
         int divisor = Gcd(frequency, rate), phases = rate / divisor;
-        var kernel = Kernel(frequency, rate, phases, out int half);
+        if (phases <= 1024)
+        {
+            var kernel = Kernel(frequency, rate, phases, out int half);
+            for (int i = 0; i < Frames; i++)
+            {
+                long at = (long)i * frequency;
+                int first = (int)(at / rate) - half + 1, row = (int)(at % rate) / divisor * half * 2;
+                int from = Math.Max(0, -first), to = Math.Min(half * 2, frames - first);
+                for (int ch = 0; ch < Channels; ch++)
+                {
+                    float sum = 0;
+                    for (int k = from; k < to; k++) sum += raw[(first + k) * channels + ch] * kernel[row + k];
+                    Samples[i * Channels + ch] = sum;
+                }
+            }
+            return;
+        }
+        double cutoff = .97 * Math.Min(1, (double)rate / frequency);
+        int singleHalf = (int)Math.Ceiling(16 / cutoff);
+        var weights = new double[singleHalf * 2];
         for (int i = 0; i < Frames; i++)
         {
             long at = (long)i * frequency;
-            int first = (int)(at / rate) - half + 1, row = (int)(at % rate) / divisor * half * 2;
-            int from = Math.Max(0, -first), to = Math.Min(half * 2, frames - first);
+            int first = (int)(at / rate) - singleHalf + 1;
+            double frac = (double)(at % rate) / rate;
+            double total = 0;
+            for (int k = 0; k < weights.Length; k++)
+            {
+                double x = k - singleHalf + 1 - frac, w = Math.PI * x / singleHalf, s = Math.PI * x * cutoff;
+                total += weights[k] = (x == 0 ? 1 : Math.Sin(s) / s) * (.42 + .5 * Math.Cos(w) + .08 * Math.Cos(2 * w));
+            }
+            int from = Math.Max(0, -first), to = Math.Min(weights.Length, frames - first);
             for (int ch = 0; ch < Channels; ch++)
             {
                 float sum = 0;
-                for (int k = from; k < to; k++) sum += raw[(first + k) * channels + ch] * kernel[row + k];
+                for (int k = from; k < to; k++) sum += raw[(first + k) * channels + ch] * (float)(weights[k] / total);
                 Samples[i * Channels + ch] = sum;
             }
         }
@@ -39,9 +81,17 @@ internal sealed class HitsoundPcm
 
     private static int Gcd(int a, int b) => b == 0 ? a : Gcd(b, a % b);
 
-    // Blackman-windowed sinc, one row for each fractional position. Linear interpolation dulls hats.
+    private static readonly Dictionary<(int, int), (float[] Data, int Half)> Kernels = new();
+
+    // Blackman-windowed sinc, one row for each fractional position. Recordings keep the full level of hats.
     private static float[] Kernel(int frequency, int rate, int phases, out int half)
     {
+        lock (Kernels)
+            if (Kernels.TryGetValue((frequency, rate), out var cached))
+            {
+                half = cached.Half;
+                return cached.Data;
+            }
         double cutoff = .97 * Math.Min(1, (double)rate / frequency);
         half = (int)Math.Ceiling(16 / cutoff);
         var kernel = new float[phases * half * 2];
@@ -55,6 +105,11 @@ internal sealed class HitsoundPcm
                 sum += row[k] = (x == 0 ? 1 : Math.Sin(s) / s) * (.42 + .5 * Math.Cos(w) + .08 * Math.Cos(2 * w));
             }
             for (int k = 0; k < row.Length; k++) kernel[p * row.Length + k] = (float)(row[k] / sum);
+        }
+        lock (Kernels)
+        {
+            if (Kernels.Count >= 16) Kernels.Clear();
+            Kernels[(frequency, rate)] = (kernel, half);
         }
         return kernel;
     }

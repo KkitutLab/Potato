@@ -51,11 +51,15 @@ internal sealed class FloorPage
         internal Vector3 BodyCenter, BodyExtent, LightCenter, LightExtent;
         internal Vector4 Uv;
         internal Color Top;
-        internal float Opacity, Glow, Beat;
+        internal Vector3 Position;
+        internal float Opacity, Glow, Beat, Scale, Reach;
         internal TrackStyle Style;
-        internal int Start, Run, LightFrame;
+        // Styles are the bits of those that Reach covers.
+        internal int Start, Run, LightFrame, Styles;
+        // The vertices and indices that the page's mesh holds for this body.
+        internal int VertexRoom, IndexRoom;
         // Tracked slots own their LightState. A hole is drawn by the dynamic path at its own order.
-        internal bool Shaped, Shown, LightOn, Tracked, Hole, Lit, Phase;
+        internal bool Shaped, Shown, LightOn, Tracked, Hole, Phase;
     }
 
     internal struct Run
@@ -97,7 +101,8 @@ internal sealed class FloorPage
     internal readonly int Index;
     internal readonly Slot[] Slots = new Slot[Capacity];
     internal readonly Run[] Runs = new Run[BoundsHierarchy.LeafSize];
-    internal readonly uint[] Unsettled = new uint[Words], Holes = new uint[Words], Ticking = new uint[Words], Deferred = new uint[Words];
+    internal readonly uint[] Unsettled = new uint[Words], Holes = new uint[Words], Ticking = new uint[Words], Deferred = new uint[Words],
+        Lit = new uint[Words], Reshaped = new uint[Words], Late = new uint[Words];
     internal readonly Vector3[] Min = new Vector3[Words], Max = new Vector3[Words];
     internal readonly List<Material> Materials = new(8);
     internal int First = -1, End, LightEnd, Low, Stamp, RunCount, Vertices, Indices, BoundsDirty, Idle;
@@ -105,7 +110,7 @@ internal sealed class FloorPage
     internal double Song;
     internal PoseStamp Pose;
     internal Bounds Bounds;
-    internal bool Ready, ShapeDirty, LayoutDirty, MeshDirty, RunsDirty, BoundsMoved, Before, Broken, Permanent, Empty;
+    internal bool Ready, ShapeDirty, LayoutDirty, MeshDirty, RunsDirty, BoundsMoved, Before, Broken, Permanent, Empty, Reindexed;
     internal VirtualDrawBuffers.Chunk Batch;
 
     internal FloorPage(int index) => Index = index;
@@ -123,17 +128,51 @@ internal sealed class FloorPage
         Array.Clear(Holes, 0, Words);
         Array.Clear(Ticking, 0, Words);
         Array.Clear(Deferred, 0, Words);
+        Array.Clear(Lit, 0, Words);
+        Array.Clear(Reshaped, 0, Words);
+        Array.Clear(Late, 0, Words);
         BoundsDirty = (1 << Words) - 1;
         LastFrame = int.MinValue;
         RunCount = Idle = 0;
         ShapeDirty = BoundsMoved = true;
-        Ready = Broken = Permanent = Before = false;
+        Ready = Broken = Permanent = Before = Reindexed = false;
     }
 
     internal static void Set(uint[] bits, int i, bool value)
     {
         if (value) bits[i >> 5] |= 1u << i;
         else bits[i >> 5] &= ~(1u << i);
+    }
+
+    // A body with the same indices as before replaces only vertices. One that fits into its place replaces its indices too.
+    internal void Reshape(int i, Template mesh)
+    {
+        ref var s = ref Slots[i];
+        var old = s.Body;
+        if (ReferenceEquals(old, mesh)) return;
+        if (old == null || mesh == null || mesh.Vertices.Length > s.VertexRoom || mesh.Indices.Length > s.IndexRoom)
+        {
+            ShapeDirty = true;
+            return;
+        }
+        Set(Reshaped, i, true);
+        Reindexed |= old.Vertices.Length != mesh.Vertices.Length || !ReferenceEquals(old.Indices, mesh.Indices);
+    }
+
+    // The slots that Reshape marked since the last call, as one range. False without any.
+    internal bool TakeReshaped(out int low, out int high)
+    {
+        low = -1;
+        high = -1;
+        for (int word = 0; word < Words; word++)
+            for (uint bits = Reshaped[word]; bits != 0; bits &= bits - 1)
+            {
+                high = word * 32 + FloorInstances.Low(bits);
+                if (low < 0) low = high;
+            }
+        if (low < 0) return false;
+        Array.Clear(Reshaped, 0, Words);
+        return true;
     }
 
     // Index offsets in painter order: each body after the light two floors ahead that ties with it.
@@ -145,8 +184,8 @@ internal sealed class FloorPage
         {
             ref var s = ref Slots[i];
             s.Start = Indices;
-            Vertices += s.Body?.Vertices.Length ?? 0;
-            Indices += s.Body?.Indices.Length ?? 0;
+            Vertices += s.VertexRoom = s.Body?.Vertices.Length ?? 0;
+            Indices += s.IndexRoom = s.Body?.Indices.Length ?? 0;
             if (i + 2 >= Count) continue;
             Vertices += lightVertices;
             Indices += lightIndices;
@@ -234,25 +273,31 @@ internal sealed class FloorPage
     }
 }
 
-// The CPU mirror, its dirty bits and the buffer that every page reads. The buffers take turns. Writing one
-// that a queued frame still draws from makes the OpenGL driver wait, so there are more buffers than queued frames.
+// The CPU mirror, its dirty bits and the buffer that every page reads. Direct3D 11 queues a write behind the frames that
+// draw from the buffer, so one buffer gets each change once. The OpenGL driver waits for them. There more buffers than
+// queued frames take turns.
 internal sealed class FloorInstances : IDisposable
 {
     internal const int Stride = 144, LightBase = BoundsHierarchy.LeafSize, PageRecords = LightBase + FloorPage.Capacity;
     internal const int PageStep = 16, MaxPages = 64, Gap = 4, MaxRanges = PageRecords / (Gap + 2) + 1;
-    internal const int Buffers = 4;
+    internal static int Buffers => SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Direct3D11 ? 1 : 4;
     private const int Words = (PageRecords + 31) / 32;
     internal FloorPage[] Pages = Array.Empty<FloorPage>();
     internal FloorInstance[] Records = Array.Empty<FloorInstance>();
     // late = the changes of each of the last uploads, which the next buffer missed. touched = buffers that still need this page.
     private uint[] dirty = Array.Empty<uint>();
-    private readonly uint[][] late = new uint[Buffers - 1][];
+    private readonly uint[][] late;
     private byte[] touched = Array.Empty<byte>();
     private bool changed;
-    private readonly GraphicsBuffer[] ring = new GraphicsBuffer[Buffers];
+    private readonly GraphicsBuffer[] ring;
     private int turn, stamp, passStart;
 
-    internal FloorInstances() => Grow();
+    internal FloorInstances(int buffers = 4)
+    {
+        ring = new GraphicsBuffer[buffers];
+        late = new uint[buffers - 1][];
+        Grow();
+    }
 
     internal void BeginPass() => passStart = stamp;
 
@@ -335,7 +380,7 @@ internal sealed class FloorInstances : IDisposable
     private void Changed(FloorPage page, int record)
     {
         dirty[page.Index * Words + (record >> 5)] |= 1u << record;
-        touched[page.Index] = Buffers;
+        touched[page.Index] = (byte)ring.Length;
         changed = true;
         FloorGpuStats.Changed++;
     }
@@ -375,7 +420,7 @@ internal sealed class FloorInstances : IDisposable
         if (touched[page] == 0) return 0;
         touched[page]--;
         var bits = dirty.AsSpan(page * Words, Words);
-        for (int i = 0; i < Words; i++)
+        for (int i = 0; i < Words && late.Length != 0; i++)
         {
             uint now = bits[i];
             foreach (var missed in late) bits[i] |= missed[page * Words + i];
@@ -394,10 +439,10 @@ internal sealed class FloorInstances : IDisposable
     internal unsafe void Upload(Material material)
     {
         Span<(int First, int Count)> ranges = stackalloc (int, int)[MaxRanges];
-        var data = ring[turn % Buffers];
+        var data = ring[turn % ring.Length];
         if (!changed && data != null && data.IsValid()) return;
         changed = false;
-        ref var next = ref ring[++turn % Buffers];
+        ref var next = ref ring[++turn % ring.Length];
         // Each buffer grows on its own turn. All of them at once are up to 19 MB in one frame.
         bool full = next == null || !next.IsValid() || next.count != Records.Length;
         if (full)
@@ -423,7 +468,7 @@ internal sealed class FloorInstances : IDisposable
 
     public void Dispose()
     {
-        for (int i = 0; i < Buffers; i++)
+        for (int i = 0; i < ring.Length; i++)
         {
             ring[i]?.Dispose();
             ring[i] = null;

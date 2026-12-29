@@ -472,15 +472,18 @@ internal static class VirtualTileRuntime
         return ref Pool.Decoration(id, editing ? double.NegativeInfinity : Ready ? TimeNow : 0, editing);
     }
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static void SampleEditor(int id, out FloorSample f, out TilePose p)
+    {
+        Borrower.Document.ReadEditor(id, GCS.filteredEvent, out var visual);
+        f = visual.Floor;
+        p = visual.Pose;
+    }
+
+    private static int floorTop;
     internal static void Sample(int id, double songTime, out FloorSample f, out TilePose p)
     {
-        if (Borrower != null && history == null)
-        {
-            Borrower.Document.ReadEditor(id, GCS.filteredEvent, out var visual);
-            f = visual.Floor;
-            p = visual.Pose;
-            return;
-        }
+        if (Borrower != null && history == null) { SampleEditor(id, out f, out p); return; }
         Store.ReadSample(id, songTime, out f, out p);
         if (collecting && f.HoldLength >= 0)
             pendingCount = Collect(pendingHolds, pendingCount, id, Shown(id, f, p));
@@ -496,7 +499,7 @@ internal static class VirtualTileRuntime
         bool glow = !p.DisableGlow && (style == TileFlashStyle.AlwaysOn || lit && style != TileFlashStyle.AlwaysBlack);
         p.Top &= glow;
         p.Bottom &= glow;
-        if (lit && style == TileFlashStyle.MoveToTopLayer) p.SortingLayerId = SortingLayer.NameToID("FloorTop");
+        if (lit && style == TileFlashStyle.MoveToTopLayer) p.SortingLayerId = floorTop != 0 ? floorTop : floorTop = SortingLayer.NameToID("FloorTop");
         if (f.TapsNeeded > 1 || f.HoldLength >= 0)
         {
             partial.TryGetValue(id, out var state);

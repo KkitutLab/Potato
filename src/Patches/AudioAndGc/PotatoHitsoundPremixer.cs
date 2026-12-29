@@ -9,7 +9,7 @@ namespace Potato;
 
 internal sealed class HitsoundClipBank
 {
-    private readonly Dictionary<AudioClip, HitsoundPcm> cache = new();
+    private readonly Dictionary<AudioClip, HitsoundPcm> cache = new(RefComparer<AudioClip>.Instance);
     private const int Budget = 16 * 1024 * 1024; // 64 MiB of retained PCM per level.
     private int remaining = Budget;
     internal readonly int Rate;
@@ -45,7 +45,7 @@ internal sealed class HitsoundClipBank
                 // Unity pans a 2D mono source at equal power. Our carrier already has two channels. The renderer does not pan.
                 if (clip.channels == 1 && Pan)
                     for (int i = 0; i < raw.Length; i++) raw[i] *= .70710678f;
-                pcm = new HitsoundPcm(raw, clip.channels, clip.frequency, Rate);
+                pcm = new HitsoundPcm(raw, clip.channels, clip.frequency, Rate, Pan);
                 remaining -= pcm.Samples.Length;
             }
         }
@@ -74,6 +74,8 @@ internal sealed class PotatoHitsoundPremixer : MonoBehaviour
     private static float pitch;
     private static string lastName;
     private static HitsoundPcm lastPcm;
+    // The sounds of the schedule being built. Asking the game for one builds its path each time.
+    private static readonly Dictionary<string, HitsoundPcm> named = new();
     private static readonly List<(string name, double time, double end, float volume, int priority)> fallback = new();
     private static int next;
     private HitsoundDsp dsp;
@@ -228,6 +230,7 @@ internal sealed class PotatoHitsoundPremixer : MonoBehaviour
         building = ticks = null;
         lastName = null;
         lastPcm = null;
+        named.Clear();
         owner = null;
         next = 0;
         fallback.Clear();
@@ -354,11 +357,18 @@ internal sealed class PotatoHitsoundPremixer : MonoBehaviour
         // PlayWithEndTime uses MakeSource's original routing, unlike AudioManager.Play.
         if (end <= 0 && name != lastName)
         {
-            lastPcm = bank.Read(AudioManager.Instance.FindOrLoadAudioClip(name));
+            if (!named.TryGetValue(name, out lastPcm))
+            {
+                lastPcm = bank.Read(AudioManager.Instance.FindOrLoadAudioClip(name));
+                if (lastPcm != null) named.Add(name, lastPcm);
+            }
             lastName = name;
         }
         if (end > 0 || lastPcm == null)
         {
+            // Reads the sound now. The game would do it when the sound is due, in the middle of the song.
+            if (Main.Settings.PreloadBuiltInSounds && !AudioManager.Instance.audioLib.ContainsKey(name))
+                AudioManager.Instance.FindOrLoadAudioClip(name);
             fallback.Add((name, time, end, volume, priority));
             return;
         }
@@ -385,6 +395,7 @@ internal sealed class PotatoHitsoundPremixer : MonoBehaviour
         building = ticks = null;
         lastName = null;
         lastPcm = null;
+        named.Clear();
         if (fallback.Count > 1) fallback.Sort(static (a, b) => a.time.CompareTo(b.time));
         Drain(owner);
     }
@@ -407,7 +418,7 @@ internal sealed class PotatoHitsoundPremixer : MonoBehaviour
             if (pitch != 0) { AudioManager.Instance.StopAllSounds(); owner = c; pitch = 0; }
             return;
         }
-        if (pitch != speed || Rate != OutputRate ||
+        if (pitch != speed || Rate != OutputRate || offline != RendererAudio.Capturing ||
             bankConfiguration != Volatile.Read(ref configuration))
         {
             Stop();

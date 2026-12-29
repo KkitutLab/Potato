@@ -54,6 +54,8 @@ public static class LevelLifecycle
             prefix: new HarmonyMethod(typeof(LevelLifecycle), nameof(BeginGame)) { priority = Priority.First + 1 },
             finalizer: new HarmonyMethod(typeof(LevelLifecycle), nameof(EndGame)));
         harmony.Patch(Prepare, prefix: new HarmonyMethod(typeof(LevelLifecycle), nameof(RefreshOwners)));
+        harmony.Patch(AccessTools.DeclaredMethod(typeof(scnGame), nameof(scnGame.ReloadAssets), new[] { typeof(bool), typeof(bool) }),
+            prefix: new HarmonyMethod(typeof(LevelLifecycle), nameof(LeaveImages)) { priority = Priority.First });
         var scene = new HarmonyMethod(typeof(LevelLifecycle), nameof(ResetLevel));
         var floors = new HarmonyMethod(typeof(LevelLifecycle), nameof(ResetFloors));
         var decorations = new HarmonyMethod(typeof(LevelLifecycle), nameof(ResetDecorations));
@@ -65,6 +67,17 @@ public static class LevelLifecycle
         harmony.Patch(AccessTools.DeclaredMethod(typeof(scrDecorationManager), nameof(scrDecorationManager.ClearDecorations), Type.EmptyTypes), postfix: decorations);
         harmony.Patch(AccessTools.DeclaredMethod(typeof(scrDecorationManager), nameof(scrDecorationManager.ResetDecorations), Type.EmptyTypes), postfix: decorations);
         harmony.Patch(AccessTools.DeclaredMethod(typeof(TextureManager), nameof(TextureManager.Unload), boolean), postfix: decorations);
+    }
+
+    private static string imagesOf;
+
+    // The game frees unmarked images after each load, but takes the marks off only if a field is set that is empty in the
+    // editor. The images of every chart opened there stayed until the editor closed.
+    private static void LeaveImages(scnGame __instance)
+    {
+        if (!ADOBase.isLevelEditor || __instance.levelPath == imagesOf) return;
+        imagesOf = __instance.levelPath;
+        __instance.imgHolder.MarkAllUnused();
     }
 
     private static void DestroyGame(scnGame __instance)

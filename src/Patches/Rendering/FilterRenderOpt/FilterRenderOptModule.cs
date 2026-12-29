@@ -61,7 +61,17 @@ internal sealed class FilterRenderOptModule : IPotatoModule
             typeof(CameraFilterPackLegacy_FX_Hexagon_Black), typeof(CameraFilterPackLegacy_FX_superDot),
             typeof(CameraFilterPackLegacy_FX_8bits_gb), typeof(CameraFilterPackLegacy_FX_Funk),
             typeof(CameraFilterPackLegacy_AAA_WaterDrop), typeof(CameraFilterPackLegacy_Oculus_NightVision1),
-            typeof(PolarScreen), typeof(CameraMotionBlur), typeof(VideoBloom)
+            typeof(CameraFilterPack_Glow_Glow), typeof(CameraFilterPack_Glow_Glow_Color),
+            typeof(CameraFilterPack_Blur_Tilt_Shift), typeof(CameraFilterPack_Blur_Tilt_Shift_Hole),
+            typeof(CameraFilterPack_Blur_Tilt_Shift_V), typeof(CameraFilterPack_Blur_Movie),
+            typeof(CameraFilterPack_Blur_Blurry), typeof(CameraFilterPack_Blur_Focus),
+            typeof(CameraFilterPack_Color_GrayScale), typeof(CameraFilterPack_Color_Invert),
+            typeof(CameraFilterPack_Colors_Brightness), typeof(CameraFilterPack_Color_Sepia),
+            typeof(CameraFilterPack_Sharpen_Sharpen), typeof(CameraFilterPack_TV_WideScreenHorizontal),
+            typeof(CameraFilterPack_TV_WideScreenVertical), typeof(CameraFilterPack_TV_WideScreenHV),
+            typeof(CameraFilterPack_TV_WideScreenCircle), typeof(CameraFilterPack_TV_PlanetMars),
+            typeof(CameraFilterPack_Atmosphere_Rain_Pro), typeof(CameraFilterPack_Blur_Bloom),
+            typeof(CameraFilterPack_Color_Noise), typeof(PolarScreen), typeof(CameraMotionBlur), typeof(VideoBloom)
         }));
         FilterChain.Apply(harmony);
         FilterPrewarm.Apply(harmony);

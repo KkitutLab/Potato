@@ -220,23 +220,38 @@ public sealed class PrepVfxAndEventsFastModule : IPotatoModule
 
     public static List<ffxPlusBase> SortEffects(List<ffxPlusBase> effects)
     {
-        if (effects == null) return Stock(effects);
+        if (effects == null) return Sorted(effects);
         double previous = double.NaN;
         int floor = int.MinValue;
         for (int i = 0; i < effects.Count; ++i)
         {
             var fx = effects[i];
-            if (fx is null || fx.floor is null) return Stock(effects);
+            if (fx is null || fx.floor is null) return Sorted(effects);
             double time = fx.startTime - fx.startEffectOffset;
             int order = previous.CompareTo(time);
-            if (order > 0 || order == 0 && floor > fx.floor.seqID) return Stock(effects);
+            if (order > 0 || order == 0 && floor > fx.floor.seqID) return Sorted(effects);
             previous = time;
             floor = fx.floor.seqID;
         }
         return new List<ffxPlusBase>(effects);
 
-        static List<ffxPlusBase> Stock(List<ffxPlusBase> source) => source.OrderBy(fx => fx.startTime - fx.startEffectOffset)
-            .ThenBy(fx => fx.floor.seqID).ToList();
+        // The game's OrderBy and ThenBy, with its exceptions.
+        static List<ffxPlusBase> Sorted(List<ffxPlusBase> source)
+        {
+            if (source == null) throw new ArgumentNullException(nameof(source));
+            var keys = new (double Time, int Floor, int At)[source.Count];
+            for (int i = 0; i < keys.Length; i++)
+                keys[i] = (source[i].startTime - source[i].startEffectOffset, source[i].floor.seqID, i);
+            Array.Sort(keys, static (a, b) =>
+            {
+                int order = a.Time.CompareTo(b.Time);
+                if (order == 0) order = a.Floor.CompareTo(b.Floor);
+                return order != 0 ? order : a.At.CompareTo(b.At);
+            });
+            var sorted = new List<ffxPlusBase>(keys.Length);
+            foreach (var key in keys) sorted.Add(source[key.At]);
+            return sorted;
+        }
     }
 
     private static CodeInstruction Call(string name) => CodeInstruction.Call(typeof(PrepVfxAndEventsFastModule), name);

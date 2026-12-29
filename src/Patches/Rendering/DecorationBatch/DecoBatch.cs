@@ -12,12 +12,15 @@ internal static partial class DecoBatch
     private static int[] pending;
     private static DecoDirty[] marks;
     private static int count;
-    private static readonly Dictionary<Sprite, Shape> shapes = new();
+    private static readonly Dictionary<Sprite, Shape> shapes = new(RefComparer<Sprite>.Instance);
+    private static Sprite lastSprite;
+    private static Shape lastShape;
+    private static int layerId0 = int.MinValue, layerVal0, layerId1 = int.MinValue, layerVal1;
     private static readonly List<View> views = new();
     private static View current;
     private static Shader legacy;
     private static Transform parent;
-    private static readonly Dictionary<Texture2D, int> repeats = new();
+    private static readonly Dictionary<Texture2D, int> repeats = new(RefComparer<Texture2D>.Instance);
     private static readonly Dictionary<(DecorationBlendMode, bool), Material> blends = new();
     private static Material grab;
 
@@ -125,7 +128,12 @@ internal static partial class DecoBatch
     internal static Shape Image(Sprite sprite)
     {
         if (sprite is null) return null;
-        if (shapes.TryGetValue(sprite, out var result)) return result;
+        if (ReferenceEquals(sprite, lastSprite)) return lastShape;
+        if (shapes.TryGetValue(sprite, out var result))
+        {
+            lastSprite = sprite;
+            return lastShape = result;
+        }
         if (!sprite || sprite.packed || sprite.pixelsPerUnit != 100 || !sprite.texture) return null;
         var t = sprite.texture;
         int width = PaddedImages.Width(t), height = PaddedImages.Height(t);
@@ -172,7 +180,8 @@ internal static partial class DecoBatch
         result.Local = local;
         result.Extent = extent;
         result.Size = new(width / 100f, height / 100f);
-        return shapes[sprite] = result;
+        lastSprite = sprite;
+        return lastShape = shapes[sprite] = result;
     }
 
     internal static bool Finite(float x) => !float.IsNaN(x) && !float.IsInfinity(x);
@@ -216,11 +225,12 @@ internal static partial class DecoBatch
         pending = new int[owned];
         marks = new DecoDirty[n];
         BuildTrees(owned);
+        var mgr = scrDecorationManager.instance;
         for (int id = 0; id < n; id++)
         {
             ref var s = ref store.At(id);
             if (!Draws(s)) continue;
-            if (!PrepareBlend(scrDecorationManager.instance, s)) throw new InvalidOperationException("Blend template invalidated");
+            if (!PrepareBlend(mgr, s)) throw new InvalidOperationException("Blend template invalidated");
             rows[id].Owned = true;
             Dirty(id, DecoDirty.All);
         }
@@ -300,7 +310,17 @@ internal static partial class DecoBatch
     }
 
     private static bool Visible(in DecoState s) => s.Visible && !s.ForceHide &&
-        s.Color.a * s.Opacity > 0 && s.Scale.x != 0 && s.Scale.y != 0;
+        View.Whole(s.Color.a * s.Opacity) != 0 && s.Scale.x != 0 && s.Scale.y != 0;
+
+    private static int LayerValue(int sortingLayerId)
+    {
+        if (sortingLayerId == layerId0) return layerVal0;
+        if (sortingLayerId == layerId1) return layerVal1;
+        int val = SortingLayer.GetLayerValueFromID(sortingLayerId);
+        layerId1 = layerId0; layerVal1 = layerVal0;
+        layerId0 = sortingLayerId; layerVal0 = val;
+        return val;
+    }
 
     internal static void Dirty(int id, DecoDirty dirty)
     {
@@ -309,7 +329,7 @@ internal static partial class DecoBatch
         ref var row = ref rows[id];
         ref var s = ref owner.At(id);
         if ((dirty & DecoDirty.Image) != 0) row.Image = Image(s.Sprite)?.For(s);
-        if ((dirty & DecoDirty.Order) != 0) row.LayerValue = SortingLayer.GetLayerValueFromID(s.SortingLayer);
+        if ((dirty & DecoDirty.Order) != 0) row.LayerValue = LayerValue(s.SortingLayer);
         bool next = row.Image != null && !row.Image.AllEmpty && Visible(s), previous = Effective(id);
         if (!next && !previous) return;
         if (next != previous) { SetLive(id, next); dirty = DecoDirty.All; }
@@ -339,6 +359,7 @@ internal static partial class DecoBatch
         Finish();
         ref var row = ref rows[id];
         row.Owned = false;
+        Hand(id);
         if (Effective(id)) SetLive(id, false);
         if (marks[id] == 0) pending[count++] = id;
         marks[id] = DecoDirty.All;
@@ -380,14 +401,13 @@ internal static partial class DecoBatch
             repeats.Clear();
         }
         View view = null;
-        foreach (var v in views) if (ReferenceEquals(v.Camera, camera)) { view = v; break; }
+        foreach (var v in views)
+            if (ReferenceEquals(v.Camera, camera)) view = v;
+            // This camera would draw the rows of that view too.
+            else if (v.On && (v.Layers & mask) != 0) v.Enable(false);
         if (view == null) views.Add(view = new View(camera));
-        if (current != view)
-        {
-            current?.Enable(false);
-            current = view;
-            view.Enable(true);
-        }
+        current = view;
+        if (!view.On) view.Enable(true);
         Flush(view);
         view.Draw(mask);
     }
@@ -409,6 +429,9 @@ internal static partial class DecoBatch
         pose = default;
         current = null;
         shapes.Clear();
+        lastSprite = null;
+        lastShape = null;
+        layerId0 = layerId1 = int.MinValue;
         foreach (var m in blends.Values) if (m) UnityEngine.Object.Destroy(m);
         blends.Clear();
         if (grab) UnityEngine.Object.Destroy(grab);
@@ -417,7 +440,7 @@ internal static partial class DecoBatch
         ranks = null;
         rankOrder = null;
         barrierBefore = null;
-        nativeAtSlot = null;
+        nativeAtSlot = copyAtSlot = null;
         runCapacity = null;
         multiOffsets = null;
         lastSlot = null;

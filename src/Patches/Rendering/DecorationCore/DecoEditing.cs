@@ -272,6 +272,11 @@ internal sealed partial class DecoStore
         return t.name == "Parent" && t.parent ? t.parent.gameObject : t.gameObject;
     }
 
+    private static readonly byte[] DeBruijn = {
+        0, 1, 28, 2, 29, 14, 24, 3, 30, 22, 20, 15, 25, 17, 4, 8,
+        31, 27, 13, 23, 21, 19, 16, 7, 26, 12, 18, 6, 11, 5, 10, 9
+    };
+
     internal static void Pick(Vector2 point, List<int> hits)
     {
         hits.Clear();
@@ -280,12 +285,24 @@ internal sealed partial class DecoStore
         // The camera can move after the last draw. The batch only compares the parent and aspect.
         var pose = DecoBatch.Pose.Read();
         if (pose.Parent.Equals(DecoBatch.pose.Parent) && pose.Aspect == DecoBatch.pose.Aspect) DecoBatch.pose = pose;
-        for (int id = 0; id < store.Count; id++)
-            if ((DecoBatch.effective[id >> 5] & (1u << (id & 31))) != 0 && Inside(DecoBatch.Evaluate(id), point) &&
-                !store.states[id].Source.locked) hits.Add(id);
+        var effective = DecoBatch.effective;
+        int words = (store.Count + 31) >> 5;
+        for (int w = 0; w < words; w++)
+        {
+            uint bits = effective[w];
+            while (bits != 0)
+            {
+                uint lsb = bits & (uint)-(int)bits;
+                bits ^= lsb;
+                int id = (w << 5) | DeBruijn[(lsb * 0x077CB531u) >> 27];
+                if (id >= store.Count) break;
+                if (!store.states[id].Source.locked && Inside(DecoBatch.Evaluate(id), point)) hits.Add(id);
+            }
+        }
         foreach (var row in store.masks)
-            if (row.Shown && DecoBatch.Image(store.states[row.Id].Sprite) is { } shape &&
-                Inside(DecoBatch.Corners(store.states[row.Id], shape, DecoBatch.pose), point) && !store.states[row.Id].Source.locked) hits.Add(row.Id);
+            if (row.Shown && !store.states[row.Id].Source.locked &&
+                DecoBatch.Image(store.states[row.Id].Sprite) is { } shape &&
+                Inside(DecoBatch.Corners(store.states[row.Id], shape, DecoBatch.pose), point)) hits.Add(row.Id);
     }
 
     internal static bool Inside(in DecoBatch.Quad q, Vector2 point)

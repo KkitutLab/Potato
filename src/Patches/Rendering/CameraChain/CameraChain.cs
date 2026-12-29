@@ -144,6 +144,7 @@ internal static class CameraChain
         var flash = FlashObject(scnGame.instance);
         foreach (var renderer in UnityEngine.Object.FindObjectsByType<Renderer>(FindObjectsInactive.Include, FindObjectsSortMode.None))
         {
+            if (renderer.hideFlags == HideFlags.HideAndDontSave && renderer.name == "Decoration occluders") continue;
             int layer = 1 << renderer.gameObject.layer;
             // Flash effects move these two between layers.
             bool moves = renderer == rig.flashPlusRendererBg || renderer == rig.flashPlusRendererFg;
@@ -290,40 +291,43 @@ internal static class CameraChain
             if (!camera || !camera.isActiveAndEnabled || camera.commandBufferCount != 0) return false;
         // A filter of a background camera reads what the background cameras drew, so they stay apart while one is on.
         if (Components() != components) stock = FindPainters();
-        if (!stock || On(painters)) return false;
+        if (!stock) return false;
         Camera fixedCamera = cameras[0], moving = cameras[1], main = cameras[2], overlay = cameras[3];
+        var target = main.targetTexture;
+        if (!target) return false;
         var video = scnGame.instance.videoBG;
         // The hall of mirrors keeps the last picture and clears only the depth.
         var start = fixedCamera.clearFlags;
-        if (start is not (CameraClearFlags.SolidColor or CameraClearFlags.Depth) || video && video.isActiveAndEnabled) return false;
-        var target = main.targetTexture;
-        if (!target || moving.targetTexture != target || fixedCamera.targetTexture != target) return false;
-
-        foreach (var entry in flashes) entry.Fade();
-        int fixedMask = fixedCamera.cullingMask, movingMask = moving.cullingMask;
-        noStatic = !Shown(fixedMask, ref lastStatic);
-        noMoving = false;
-        folded = false;
-        if (moving.clearFlags == CameraClearFlags.Depth)
+        bool foldBg = !On(painters) && start is (CameraClearFlags.SolidColor or CameraClearFlags.Depth) &&
+            !(video && video.isActiveAndEnabled) && moving.targetTexture == target && fixedCamera.targetTexture == target;
+        noStatic = noMoving = folded = false;
+        if (foldBg)
         {
-            noMoving = !Shown(movingMask, ref lastMoving);
-            if (!noMoving && main.clearFlags == CameraClearFlags.Nothing)
+            foreach (var entry in flashes) entry.Fade();
+            int fixedMask = fixedCamera.cullingMask, movingMask = moving.cullingMask;
+            noStatic = !Shown(fixedMask, ref lastStatic);
+            if (moving.clearFlags == CameraClearFlags.Depth)
             {
-                var view = main.cullingMatrix;
-                if (view.Equals(moving.cullingMatrix) && Foldable(fixedMask | movingMask))
+                noMoving = !Shown(movingMask, ref lastMoving);
+                if (!noMoving && main.clearFlags == CameraClearFlags.Nothing)
                 {
-                    noMoving = folded = true;
-                    mask = main.cullingMask;
-                    int all = mask | movingMask;
-                    if (!noStatic && view.Equals(fixedCamera.cullingMatrix))
+                    var view = main.cullingMatrix;
+                    if (view.Equals(moving.cullingMatrix) && Foldable(fixedMask | movingMask))
                     {
-                        noStatic = true;
-                        all |= fixedMask;
+                        noMoving = folded = true;
+                        mask = main.cullingMask;
+                        int all = mask | movingMask;
+                        if (!noStatic && view.Equals(fixedCamera.cullingMatrix))
+                        {
+                            noStatic = true;
+                            all |= fixedMask;
+                        }
+                        main.cullingMask = all;
                     }
-                    main.cullingMask = all;
                 }
             }
         }
+        else foreach (var entry in flashes) entry.Unfade();
         noOverlay = copyable && quad && quad.enabled && rig.quad.activeInHierarchy && !Drawn(overlays);
         if (noOverlay) ScreenCopy.Show(main, overlay, quad);
         Collapsed = noStatic || noMoving || noOverlay;
@@ -338,7 +342,7 @@ internal static class CameraChain
         if (noStatic) fixedCamera.enabled = false;
         if (noMoving) moving.enabled = false;
         if (noOverlay) overlay.enabled = false;
-        return true;
+        return foldBg || Collapsed;
     }
 
     private static bool Shown(int mask, ref Entry last)

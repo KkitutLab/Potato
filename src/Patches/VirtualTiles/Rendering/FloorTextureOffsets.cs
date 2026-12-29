@@ -95,8 +95,8 @@ internal static class FloorTextureOffsets
             while (current < id) { cursor = cursor.Next(); current++; }
         if (id != current)
         {
-            cursor = seed;
-            int distance = id - first;
+            if (id < current) { cursor = seed; current = first; }
+            int distance = id - current;
             for (int bit = 0; distance > 0; bit++, distance >>= 1)
                 if ((distance & 1) != 0) cursor = Jump(jumps, bit, cursor);
         }

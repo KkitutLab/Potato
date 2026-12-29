@@ -12,6 +12,9 @@ public sealed class MultiPlanetSeekIndexModule : IPotatoModule
     public bool IsEnabled(PotatoSettings settings) => settings.MultiPlanetSeekIndex;
     public void OnResetCaches() { }
 
+    private static readonly MethodInfo DestroyPlanet =
+        AccessTools.Method(typeof(PlanetRenderer), nameof(PlanetRenderer.Destroy));
+
     public void Apply(Harmony harmony, PotatoContext ctx)
     {
         var target = AccessTools.DeclaredMethod(typeof(scrPlanet), nameof(scrPlanet.ScrubToFloorNumber),
@@ -41,17 +44,16 @@ public sealed class MultiPlanetSeekIndexModule : IPotatoModule
         var floors = scrLevelMaker.instance.listFloors;
         if (last >= floors.Count || planets == null || lines == null) return false;
         if (planets.Count + lines.Count == 0) return true;
-        if (Harmony.GetPatchInfo(AccessTools.Method(typeof(PlanetRenderer), nameof(PlanetRenderer.Destroy)))?.Owners.Count > 0)
+        if (Harmony.GetPatchInfo(DestroyPlanet)?.Owners.Count > 0)
             return false;
 
-        var parents = new Dictionary<Transform, int>(last + 1);
-        var byFloor = new (List<PlanetRenderer> planets, List<LineRenderer> lines)[last + 1];
         for (int i = 0; i <= last; i++)
-        {
-            var floor = floors[i];
-            if (!floor || floor.seqID != i || !parents.TryAdd(floor.transform, i)) return false;
-        }
+            if (!floors[i] || floors[i].seqID != i) return false;
+        // Both by tile, in the order of their lists.
+        var doomed = new SortedList<int, List<PlanetRenderer>>();
+        var hidden = new List<LineRenderer>();
         using var scripts = ScratchList<MonoBehaviour>.Rent();
+        using var owners = ScratchList<scrFloor>.Rent();
         foreach (var planet in planets)
         {
             if (!planet) return false;
@@ -63,32 +65,26 @@ public sealed class MultiPlanetSeekIndexModule : IPotatoModule
             // Destroy deactivates these two subtrees. Unknown OnDisable callbacks could reparent lines.
             if (planet.ring.enabled && (HasScripts(planet.faceHolder, scripts.Value) ||
                 HasScripts(planet.samuraiSprite.transform, scripts.Value))) return false;
-            (byFloor[id].planets ??= new()).Add(planet);
+            if (!doomed.TryGetValue(id, out var bucket)) doomed.Add(id, bucket = new());
+            bucket.Add(planet);
         }
         foreach (var line in lines)
         {
             if (!line) return false;
             var parent = line.transform.parent;
             if (!parent) return false;
-            if (!parents.TryGetValue(parent, out int id))
-            {
-                var floor = parent.GetComponent<scrFloor>();
-                if (!floor || floor.seqID <= last || floor.seqID >= floors.Count || floors[floor.seqID] != floor)
-                    return false;
-                continue;
-            }
-            if (id != 0) (byFloor[id].lines ??= new()).Add(line);
+            parent.GetComponents(owners.Value);
+            if (owners.Value.Count != 1) return false;
+            var floor = owners.Value[0];
+            int id = floor.seqID;
+            if ((uint)id >= (uint)floors.Count || floors[id] != floor) return false;
+            if (id != 0 && id <= last) hidden.Add(line);
         }
-        for (int i = 1; i <= last; i++)
-        {
-            var bucket = byFloor[i];
-            if (bucket.planets != null)
-                foreach (var planet in bucket.planets)
-                    if (planet && planet.ring.enabled) planet.Destroy();
-            if (bucket.lines != null)
-                foreach (var line in bucket.lines)
-                    if (line) line.enabled = false;
-        }
+        foreach (var bucket in doomed.Values)
+            foreach (var planet in bucket)
+                if (planet && planet.ring.enabled) planet.Destroy();
+        foreach (var line in hidden)
+            if (line) line.enabled = false;
         return true;
     }
 

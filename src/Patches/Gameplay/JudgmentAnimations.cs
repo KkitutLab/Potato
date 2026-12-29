@@ -22,11 +22,14 @@ public sealed partial class DOTweenBatchAndHudHandlesModule
     private static readonly AccessTools.FieldRef<TMP_Text, Color32> FontColor32 =
         AccessTools.FieldRefAccess<TMP_Text, Color32>("m_fontColor32");
 
+    private static string plain; // the last text without tags; most labels share it
+
     // The manager already has 100 objects per margin. TMP's text setter checks equality;
     // the color setter and re-enabling the object both invalidate the entire layout.
     private static bool Simple(TMP_Text text) => !text.havePropertiesChanged && !text.enableVertexGradient &&
         text.textInfo is { materialCount: 1, meshInfo: { Length: > 0 } meshes } && meshes[0].vertexCount > 0 &&
-        text.textPreprocessor == null && text.text is string value && value.IndexOf('<') < 0;
+        text.textPreprocessor == null && text.text is string value &&
+        (ReferenceEquals(value, plain) || value.IndexOf('<') < 0 && (plain = value) != null);
 
     private static void LabelColor(TMP_Text text, Color color)
     {
@@ -159,8 +162,13 @@ public sealed partial class DOTweenBatchAndHudHandlesModule
     private static void FadePair(scrHitTextMesh mesh)
     {
         Kill(mesh.text, false);
-        Kill(mesh.xPerfectBorder, false);
-        LabelColor(mesh.xPerfectBorder, LastColor(mesh));
+        if (mesh.xPerfectBorder.gameObject.activeSelf)
+        {
+            Kill(mesh.xPerfectBorder, false);
+            LabelColor(mesh.xPerfectBorder, LastColor(mesh));
+        }
+        else if (groups.TryGetValue(mesh.xPerfectBorder, out var bg) && (bg.uncertain || bg.handles.Count != 0))
+            Kill(mesh.xPerfectBorder, false);
     }
 
     private static void Punch(Transform transform, Vector3 punch, float duration, int vibrato, float elasticity,
@@ -266,6 +274,28 @@ public sealed partial class DOTweenBatchAndHudHandlesModule
             Replace(c, i, i+7, Call<DOTweenBatchAndHudHandlesModule>(method == "DOAnchorPos" ? nameof(Straight) : nameof(Curve)));
         }
         return c;
+    }
+
+    private static bool ResetErrorMeter(scrHitErrorMeter __instance, ErrorMeterTick[] ___cachedTicks,
+        ErrorMeterShape ___meterShape, ref float ___averageAngle)
+    {
+        ResetMeter();
+        if (!fastMeterReset || ___cachedTicks == null) return true;
+        foreach (var obj in ___cachedTicks)
+        {
+            obj.rectTransform.rotation = Quaternion.identity;
+            obj.rectTransform.anchoredPosition = Vector2.zero;
+        }
+        ___averageAngle = 0f;
+        if (__instance.handImage)
+        {
+            __instance.handImage.rectTransform.rotation = Quaternion.identity;
+            if (___meterShape == ErrorMeterShape.Curved)
+                __instance.handImage.rectTransform.anchoredPosition = Vector2.zero;
+            else if (___meterShape == ErrorMeterShape.Straight)
+                __instance.handImage.rectTransform.anchoredPosition = new Vector2(0f, -62f);
+        }
+        return false;
     }
 
     private static void ResetMeter()

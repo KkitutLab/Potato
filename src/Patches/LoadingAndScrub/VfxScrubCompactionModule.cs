@@ -117,13 +117,14 @@ public sealed class VfxScrubCompactionModule : IPotatoModule
     private static bool Recolor(ffxRecolorFloorPlus __instance, scrLevelMaker ___levelMaker,
         List<TweenType> ___tweenTypes, ref IEnumerable<Tween> __result)
     {
-        if (Version == null || !___levelMaker || ___levelMaker.listFloors == null || ___tweenTypes == null) return true;
+        if (depth != 1 || Version == null || !___levelMaker || ___levelMaker.listFloors == null || ___tweenTypes == null) return true;
         var floors = ___levelMaker.listFloors;
         if (validated != floors || version != Version(floors))
         {
             for (int i = 0; i < floors.Count; i++)
                 if (!floors[i] || floors[i].seqID != i) return true;
-            if (depth == 1) { validated = floors; version = Version(floors); }
+            validated = floors;
+            version = Version(floors);
         }
         __result = Range(__instance, floors, ___tweenTypes, Version(floors));
         return false;

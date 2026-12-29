@@ -59,14 +59,15 @@ internal sealed partial class VirtualFloorStore
         internal Ease Ease;
         internal float Duration;
         internal int Writes, Lo, Hi;
+        internal Node Owner;
         internal readonly RefList<Activation> Log = new() { Capacity = 1 };
     }
 
     private sealed class Node
     {
-        internal int Center;
+        internal int Center, MaxSerial, SubtreeMaxSerial;
         internal Range[] Low, High;
-        internal Node Left, Right;
+        internal Node Left, Right, Parent;
     }
 
     private struct Cursor
@@ -91,6 +92,7 @@ internal sealed partial class VirtualFloorStore
     private readonly List<VirtualRangeDescriptor> descriptors = new();
     private readonly Dictionary<long, Range> ranges = new();
     private Node root;
+    private readonly List<Node> treeNodes = new();
     private Cursor[] heap;
     private int heapCount, serial;
     // Direct-mapped pages bound memory independently of chart length and range width.
@@ -166,25 +168,37 @@ internal sealed partial class VirtualFloorStore
         paints.Clear(); animations.Clear(); frames.Clear();
         paints.Add(basePaint); animations.Add(baseAnimation);
         descriptors.Clear(); ranges.Clear(); randomIn.Clear(); randomOut.Clear(); streams.Clear();
-        root = null; heap = null; ClearJournal();
+        root = null; treeNodes.Clear(); heap = null; ClearJournal();
         scrubTime = double.NegativeInfinity;
         paused = false; framePitch = 0;
         Revision++;
     }
 
-    private Paint DecodePaint(LevelEvent e, int origin) => new()
+    // In the order of PaintKeys.
+    private static readonly EventField[] PaintValues = Array.ConvertAll(PaintKeys, key => new EventField(key));
+    private static readonly EventField StartTile = new("startTile"), EndTile = new("endTile"), GapLength = new("gapLength"),
+        EaseField = new("ease"), PositionOffset = new("positionOffset"), RotationOffset = new("rotationOffset"),
+        ScaleField = new("scale"), OpacityField = new("opacity");
+
+    // The caller sets the texture.
+    private static Paint DecodePaint(LevelEvent e, int origin) => new()
     {
-        A = e.GetColor("trackColor"), B = e.GetColor("secondaryTrackColor"),
-        Mode = e.Get<TrackColorType>("trackColorType"), Duration = e.GetFloat("trackColorAnimDuration"),
-        Pulse = e.Get<TrackColorPulse>("trackColorPulse"), Length = e.GetInt("trackPulseLength"), Origin = origin,
-        Style = e.Get<TrackStyle>("trackStyle"), Texture = Texture(e.GetString("trackTexture")),
-        TextureScale = e.GetFloat("trackTextureScale"), Glow = e.Get("trackGlowIntensity", 100f) / 100f
+        A = PaintValues[0].TryGet(e, out string a) ? a.HexToColor() : e.GetColor("trackColor"),
+        B = PaintValues[1].TryGet(e, out string b) ? b.HexToColor() : e.GetColor("secondaryTrackColor"),
+        Mode = PaintValues[2].Get<TrackColorType>(e), Duration = PaintValues[3].Get<float>(e),
+        Pulse = PaintValues[4].Get<TrackColorPulse>(e), Length = PaintValues[5].Get<int>(e), Origin = origin,
+        Style = PaintValues[6].Get<TrackStyle>(e),
+        TextureScale = PaintValues[8].Get<float>(e), Glow = PaintValues[9].Get(e, 100f) / 100f
     };
+
+    // Enabled through a field that remembers its place in the table.
+    private static bool Enabled(LevelEvent e, EventField field, string key) =>
+        (!field.TrySwitch(e, out bool disabled) || !disabled) && (field.TryGet(e, out object _) || e.ContainsKey(key));
 
     private static int PaintMask(LevelEvent e)
     {
         int mask = 0;
-        for (int i = 0; i < PaintKeys.Length; i++) if (Enabled(e, PaintKeys[i])) mask |= 1 << i;
+        for (int i = 0; i < PaintKeys.Length; i++) if (Enabled(e, PaintValues[i], PaintKeys[i])) mask |= 1 << i;
         return mask;
     }
 
@@ -209,7 +223,9 @@ internal sealed partial class VirtualFloorStore
         if (legacy || e.eventType == E.ColorTrack)
         {
             var paint = paints[legacy ? carry.Paint : a.Paint];
-            PatchPaint(ref paint, DecodePaint(e, e.floor), legacy ? 127 : PaintMask(e), false);
+            var change = DecodePaint(e, e.floor);
+            change.Texture = Texture(PaintValues[7].Get<string>(e));
+            PatchPaint(ref paint, in change, legacy ? 127 : PaintMask(e), false);
             if (!legacy && Enabled(e, "floorIconOutlines")) paint.Outline = e.GetBool("floorIconOutlines");
             a.Paint = paints.Count;
             paints.Add(paint);
@@ -257,22 +273,70 @@ internal sealed partial class VirtualFloorStore
         };
     }
 
-    private void AddRange(in VirtualEvent item, LevelEvent e)
+    // The tables lie all over the heap, so several threads read them. Textures are numbered in the order of the commands.
+    private void AddRanges()
     {
-        int a = Relative(e.GetTile("startTile"), item.FloorId), b = Relative(e.GetTile("endTile"), item.FloorId);
-        int stride = checked(e.GetInt("gapLength") + 1);
+        int count = 0;
+        foreach (var item in commands) if (item.Type is E.MoveTrack or E.RecolorTrack) count++;
+        if (count == 0) return;
+        var keys = new int[count];
+        var found = new Range[count];
+        count = 0;
+        for (int i = 0; i < commands.Count; i++)
+            if (commands[i].Type is E.MoveTrack or E.RecolorTrack)
+            {
+                keys[count] = i;
+                found[count++] = new Range();
+            }
+        void Part(int part)
+        {
+            for (int i = part * 512, end = Math.Min(count, i + 512); i < end; i++)
+            {
+                var item = commands[keys[i]];
+                ReadRange(in item, sources[item.SourceId], found[i]);
+            }
+        }
+        int parts = (count + 511) / 512;
+        bool read = false;
+        if (parts >= 4)
+        {
+            try
+            {
+                System.Threading.Tasks.Parallel.For(0, parts, Part);
+                read = true;
+            }
+            catch (AggregateException) { } // Below the first bad event throws its own error.
+        }
+        if (!read) for (int i = 0; i < parts; i++) Part(i);
+        for (int i = 0; i < count; i++)
+        {
+            var range = found[i];
+            if (range.Descriptor.Type == E.RecolorTrack)
+                range.Paint.Texture = Texture(PaintValues[7].Get<string>(sources[commands[keys[i]].SourceId]));
+            range.Writes = Writes(range.Descriptor, range.Paint);
+            descriptors.Add(range.Descriptor);
+            ranges.Add(range.Descriptor.Key, range);
+        }
+    }
+
+    private void ReadRange(in VirtualEvent item, LevelEvent e, Range range)
+    {
+        int a = Relative(StartTile.Get<Tuple<int, TileRelativeTo>>(e), item.FloorId),
+            b = Relative(EndTile.Get<Tuple<int, TileRelativeTo>>(e), item.FloorId);
+        int stride = checked(GapLength.Get<int>(e) + 1);
         if (stride < 1) throw new FormatException("Invalid range stride");
         var d = new VirtualRangeDescriptor { Lo = Math.Min(a, b), Hi = Math.Max(a, b), Stride = stride,
             Key = item.Key, Type = item.Type };
-        var range = new Range { Duration = item.Duration, Ease = e.Get("ease", Ease.Linear) };
+        range.Duration = item.Duration;
+        range.Ease = EaseField.Get(e, Ease.Linear);
         if (item.Type == E.MoveTrack)
         {
-            d.Mask = (Enabled(e, "positionOffset") ? 1 : 0) | (Enabled(e, "rotationOffset") ? 2 : 0) |
-                (Enabled(e, "scale") ? 4 : 0) | (Enabled(e, "opacity") ? 8 : 0);
-            d.Offset = e.Get<Vector2>("positionOffset") * tileSize;
-            d.Rotation = e.GetFloat("rotationOffset");
-            d.Scale = e.Get<Vector2>("scale") / 100f;
-            d.Opacity = e.GetFloat("opacity") / 100f;
+            d.Mask = (Enabled(e, PositionOffset, "positionOffset") ? 1 : 0) | (Enabled(e, RotationOffset, "rotationOffset") ? 2 : 0) |
+                (Enabled(e, ScaleField, "scale") ? 4 : 0) | (Enabled(e, OpacityField, "opacity") ? 8 : 0);
+            d.Offset = PositionOffset.Get<Vector2>(e) * tileSize;
+            d.Rotation = RotationOffset.Get<float>(e);
+            d.Scale = ScaleField.Get<Vector2>(e) / 100f;
+            d.Opacity = OpacityField.Get<float>(e) / 100f;
         }
         else
         {
@@ -280,15 +344,13 @@ internal sealed partial class VirtualFloorStore
             range.Paint = DecodePaint(e, d.Lo);
         }
         range.Descriptor = d;
-        range.Writes = Writes(d, range.Paint);
         range.Lo = d.Lo;
         range.Hi = d.Hi;
-        descriptors.Add(d);
-        ranges.Add(item.Key, range);
     }
 
     private void IndexRanges()
     {
+        AddRanges();
         // Keep the first camera sweep allocation-free, including sparse jumps on huge tracks.
         for (int page = 0; page < samples.Length && page * 32 < Count; page++)
         {
@@ -308,12 +370,13 @@ internal sealed partial class VirtualFloorStore
         if (journal.Capacity < activations) journal.Capacity = activations;
         var sorted = new List<Range>(ranges.Values);
         sorted.Sort((a, b) => a.Descriptor.Lo.CompareTo(b.Descriptor.Lo));
-        root = BuildNode(sorted);
+        treeNodes.Clear();
+        root = BuildNode(sorted, null, treeNodes);
         IndexPoseChanges();
         BuildStreams();
     }
 
-    private static Node BuildNode(List<Range> items)
+    private static Node BuildNode(List<Range> items, Node parent, List<Node> nodes)
     {
         if (items.Count == 0) return null;
         int center = items[items.Count / 2].Descriptor.Lo;
@@ -326,7 +389,12 @@ internal sealed partial class VirtualFloorStore
         }
         var low = middle.ToArray();
         middle.Sort((a, b) => b.Descriptor.Hi.CompareTo(a.Descriptor.Hi));
-        return new Node { Center = center, Low = low, High = middle.ToArray(), Left = BuildNode(left), Right = BuildNode(right) };
+        var node = new Node { Center = center, Low = low, High = middle.ToArray(), Parent = parent };
+        for (int i = 0; i < low.Length; i++) low[i].Owner = node;
+        nodes.Add(node);
+        node.Left = BuildNode(left, node, nodes);
+        node.Right = BuildNode(right, node, nodes);
+        return node;
     }
 
     private void Activate(in VirtualEvent item, double time, VirtualPhase phase)
@@ -347,6 +415,11 @@ internal sealed partial class VirtualFloorStore
         double song = scrub || phase == VirtualPhase.Timed ? item.StartTime : time;
         range.Log.Add(new Activation { Serial = checked(++serial), Song = song,
             Clock = clock, Unity = unityTime, Volume = volume, Scrub = scrub, Complete = complete });
+        if (range.Owner is { } owner)
+        {
+            owner.MaxSerial = serial;
+            for (var p = owner; p != null; p = p.Parent) p.SubtreeMaxSerial = serial;
+        }
         newestSong = Math.Max(newestSong, song);
         int writes = Touches(range);
         for (int bits = writes & ~written; bits != 0; bits &= bits - 1) firsts[firstCount++] = (serial, bits & -bits);
@@ -363,30 +436,40 @@ internal sealed partial class VirtualFloorStore
         if (serial == 0) return 0;
         for (var n = root; n != null; n = id < n.Center ? n.Left : n.Right)
         {
-            foreach (var r in id < n.Center ? n.Low : n.High)
+            if (n.SubtreeMaxSerial == 0 || !backward && n.SubtreeMaxSerial <= consumed) break;
+            if (n.MaxSerial == 0 || !backward && n.MaxSerial <= consumed) continue;
+            bool goLeft = id < n.Center;
+            var list = goLeft ? n.Low : n.High;
+            for (int ri = 0; ri < list.Length; ri++)
             {
+                var r = list[ri];
                 ref readonly var d = ref r.Descriptor;
-                if (id < d.Lo || id > d.Hi) break;
-                if (r.Log.Count == 0 || d.Stride != 1 && (id - d.Lo) % d.Stride != 0 && d.Type != E.RecolorTrack) continue;
+                if (goLeft ? id < d.Lo : id > d.Hi) break;
+                int logCount = r.Log.Count;
+                if (logCount == 0 || d.Stride != 1 && (id - d.Lo) % d.Stride != 0 && d.Type != E.RecolorTrack) continue;
+                var logRaw = r.Log.Raw;
                 int index = 0;
                 if (consumed != 0 || backward)
                 {
-                    int end = r.Log.Count;
-                    if (!backward && r.Log[end - 1].Serial <= consumed) continue;
+                    if (!backward && logRaw[logCount - 1].Serial <= consumed) continue;
+                    int end = logCount;
                     while (index < end)
                     {
                         int mid = (index + end) >> 1;
-                        if (r.Log[mid].Serial <= consumed) index = mid + 1;
+                        if (logRaw[mid].Serial <= consumed) index = mid + 1;
                         else end = mid;
                     }
                     if (backward && --index < 0) continue;
                 }
                 writes |= Touches(r);
+                int ser = logRaw[index].Serial;
                 int k = heapCount++;
-                while (k > 0 && After(heap[(k - 1) / 2].Current.Serial, r.Log[index].Serial))
+                while (k > 0)
                 {
-                    heap[k] = heap[(k - 1) / 2];
-                    k = (k - 1) / 2;
+                    int parent = (k - 1) >> 1;
+                    if (!After(heap[parent].Current.Serial, ser)) break;
+                    heap[k] = heap[parent];
+                    k = parent;
                 }
                 heap[k] = new Cursor { Range = r, Index = index };
             }
@@ -394,6 +477,7 @@ internal sealed partial class VirtualFloorStore
         return writes;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool After(int a, int b) => backward ? a < b : a > b;
 
     private Cursor Pop()
@@ -401,12 +485,20 @@ internal sealed partial class VirtualFloorStore
         Cursor result = heap[0], tail = result;
         tail.Index += backward ? -1 : 1;
         if ((uint)tail.Index >= (uint)tail.Range.Log.Count) tail = heap[--heapCount];
+        if (heapCount == 0) return result;
+        int tailSer = tail.Current.Serial;
         int k = 0;
-        while (k * 2 + 1 < heapCount)
+        while (true)
         {
-            int child = k * 2 + 1;
-            if (child + 1 < heapCount && After(heap[child].Current.Serial, heap[child + 1].Current.Serial)) child++;
-            if (!After(tail.Current.Serial, heap[child].Current.Serial)) break;
+            int child = (k << 1) + 1;
+            if (child >= heapCount) break;
+            int childSer = heap[child].Current.Serial;
+            if (child + 1 < heapCount)
+            {
+                int rightSer = heap[child + 1].Current.Serial;
+                if (After(childSer, rightSer)) { child++; childSer = rightSer; }
+            }
+            if (!After(tailSer, childSer)) break;
             heap[k] = heap[child];
             k = child;
         }
@@ -417,7 +509,7 @@ internal sealed partial class VirtualFloorStore
     // The work that one range can do, one bit for each property. A NaN target leaves its axis alone.
     private const int MovesX = 1, MovesY = 2, ScalesX = 4, ScalesY = 8, Rotates = 16, Fades = 32, Glows = 64, PaintShift = 7,
         PaintFields = 1023 << PaintShift, PaintMode = 4 << PaintShift, PaintDuration = 8 << PaintShift, Recolors = 1 << 17,
-        PaintWork = Glows | PaintFields | Recolors, Budget = 16, Trail = 256;
+        Budget = 16, Trail = 256;
     // The first activation that wrote each property, oldest first.
     private readonly (int Serial, int Bit)[] firsts = new (int, int)[18];
     private int firstCount, written;
@@ -498,7 +590,7 @@ internal sealed partial class VirtualFloorStore
                 if ((writes & Recolors) != 0)
                 {
                     if ((writes & PaintMode) != 0 && range.Paint.Mode == TrackColorType.Rainbow) { backward = false; return false; }
-                    if ((pending & PaintWork) != 0) paint = at;
+                    if ((pending & (PaintFields | Recolors)) != 0) paint = at;
                     if ((writes & pending & Glows) != 0 && glow.See(range.Paint.Glow, at)) pending &= ~Glows;
                     // The newest recolour blends from the paint before it, so that paint must be exact.
                     pending &= ~(Recolors | (++recolors > 1 ? writes & PaintFields : 0));
@@ -535,10 +627,25 @@ internal sealed partial class VirtualFloorStore
             if (i <= alpha.Start) mask |= 8;
             ref var cursor = ref trail[i - 1];
             bool recolor = cursor.Range.Descriptor.Type == E.RecolorTrack;
-            if (recolor ? i > paint : (cursor.Range.Descriptor.Mask & mask) == 0) continue;
+            if (recolor && i > paint)
+            {
+                // Only its glow can still show.
+                if (i <= glow.Start) Shine(ref s, cursor, ++order);
+                continue;
+            }
+            if (!recolor && (cursor.Range.Descriptor.Mask & mask) == 0) continue;
             ApplyRange(ref s, cursor, id, -1, origin, ++order, recolor ? -1 : mask);
         }
         return true;
+    }
+
+    // What a recolour does to the glow in ApplyRange.
+    private static void Shine(ref State s, in Cursor cursor, int order)
+    {
+        var r = cursor.Range;
+        ref readonly var activation = ref cursor.Current;
+        s.Glow.Duration = 0;
+        if ((r.Descriptor.Mask & 512) != 0) s.Glow.Write(r.Paint.Glow, activation.Clock, activation.Complete ? 0 : r.Duration, r.Ease, order);
     }
 
     // Vertical scale writes even a near target when the horizontal scale moves. The horizontal state must
@@ -726,6 +833,7 @@ internal sealed partial class VirtualFloorStore
         serial = firstCount = written = 0;
         newestSong = double.NegativeInfinity;
         journal.Clear();
+        for (int i = 0; i < treeNodes.Count; i++) treeNodes[i].MaxSerial = treeNodes[i].SubtreeMaxSerial = 0;
         ClearRunning();
     }
 
@@ -1286,7 +1394,7 @@ internal sealed partial class VirtualFloorStore
     {
         var a = StyleAt(id);
         var anim = parity < 0 && applied ? animations[a.Animation] : default;
-        var times = applied && parity < 0 ? Times(id, in anim) : default;
+        var times = applied && parity < 0 && (anim.In != Arrival.None || anim.Out != Departure.None) ? Times(id, in anim) : default;
         bool arrive = anim.In != Arrival.None && times.Appear <= song && Reached(id, times.Appear);
         bool depart = anim.Out != Departure.None && times.Disappear <= song && Reached(id, times.Disappear);
         bool cache = primary && serial != 0 && !capped && anim.In != Arrival.Extend && anim.Out != Departure.Retract &&
@@ -1401,17 +1509,22 @@ internal sealed partial class VirtualFloorStore
         bool ccw = (bits & Ccw) != 0;
         float arc = swirl ? (float)M((float)entryAngle[id], (float)exitAngle[id], ccw ? -1 : 1) : 0;
         float alpha = s.Alpha.At(clock);
-        // An object initializer would fill a copy first and clear that copy on every call.
-        pose = default;
-        pose.Position.x = Combined(s.X, s.VectorX, clock); pose.Position.y = Combined(s.Y, s.VectorY, clock);
+        // Assign every field directly to avoid a 212-byte memset on every Compose call.
+        pose.Position.x = Combined(s.X, s.VectorX, clock); pose.Position.y = Combined(s.Y, s.VectorY, clock); pose.Position.z = 0;
+        pose.Euler.x = 0; pose.Euler.y = 0; pose.Euler.z = s.Rotation.At(clock);
         pose.Scale.x = Combined(s.SX, s.VectorSX, clock); pose.Scale.y = Combined(s.SY, s.VectorSY, clock); pose.Scale.z = 1;
-        pose.Euler.z = s.Rotation.At(clock); pose.Order = s.Order; pose.Opacity = alpha;
-        pose.Extend = s.Extend; pose.Glow = s.Glow.At(clock); pose.Color = color; pose.Shadow = s.Paint.Shadow; pose.IconColor = Color.white;
-        pose.TopGlow = color; pose.BottomGlow = color; pose.TextureId = Skin(s.Paint); pose.TextureScale = s.Paint.TextureScale;
-        pose.Style = s.Paint.Style; pose.Outline = s.Paint.Outline; pose.Body = pose.Top = pose.Bottom = true;
-        pose.Icon = icon; pose.IconScale = (bits & HideIcon) != 0 ? 0 : 1; pose.CustomIcon = (bits & Custom) != 0;
-        pose.FlipIcon = swirl && ccw; pose.RedSwirl = swirl && (arc > 1e-6f || (bits & Mid) != 0) && arc < 3.1415918f;
-        pose.GraySpeed = id <= currentId; pose.IconId = pose.SpriteId = pose.OutlineId = -1; pose.DontChangeSprite = true;
+        pose.Opacity = alpha; pose.Glow = s.Glow.At(clock); pose.Extend = s.Extend;
+        pose.TextureScale = s.Paint.TextureScale; pose.IconAngle = 0; pose.IconScale = (bits & HideIcon) != 0 ? 0 : 1;
+        pose.Flash = 0; pose.FlashColor = 0;
+        pose.Color = color; pose.Shadow = s.Paint.Shadow; pose.IconColor = Color.white; pose.TopGlow = color; pose.BottomGlow = color;
+        pose.UV2Offset = default;
+        pose.Style = s.Paint.Style; pose.Icon = icon;
+        pose.TextureId = Skin(s.Paint); pose.SpriteId = pose.IconId = pose.OutlineId = -1;
+        pose.Order = s.Order; pose.SortingLayerId = 0; pose.Layer = 0;
+        pose.Body = pose.Top = pose.Bottom = true; pose.Outline = s.Paint.Outline;
+        pose.FlipIcon = swirl && ccw; pose.CustomIcon = (bits & Custom) != 0;
+        pose.RedSwirl = swirl && (arc > 1e-6f || (bits & Mid) != 0) && arc < 3.1415918f;
+        pose.GraySpeed = id <= currentId; pose.DontChangeSprite = true; pose.DisableGlow = false;
     }
 
     private bool Reached(int id, float time) => !capped || time < frontier || time == frontier && id < frontierId;

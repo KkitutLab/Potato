@@ -13,7 +13,7 @@ namespace Potato;
 // left behind follow those of the latest one, and take only the room that leaves.
 internal static class CacheWriter
 {
-    // Smaller files decode about as fast as a cache file opens.
+    // Smaller files decode about as fast as a cache file opens. Of the decoded pixels: BC3 has a quarter of their size.
     internal const int Smallest = 256 << 10;
     private const long Budget = 512L << 20;
     // One queue per load, the latest last. None is empty.
@@ -26,7 +26,7 @@ internal static class CacheWriter
     // The pixels are gone once the texture is uploaded, so the writer decodes this file again.
     internal static void Add(TexturePrefetch.Image image)
     {
-        if (!TextureCache.Enabled || image.Size < Smallest) return;
+        if (!TextureCache.Enabled || image.Size < (image.Packed ? Smallest / 4 : Smallest)) return;
         lock (queue)
             Enqueue(new TexturePrefetch.Image { Path = image.Path, Length = image.Length, Time = image.Time,
                 Width = image.Width, Height = image.Height, SourceWidth = image.SourceWidth, SourceHeight = image.SourceHeight,
@@ -108,7 +108,16 @@ internal static class CacheWriter
         byte[] buffer = null, blocks = null;
         while (true)
         {
-            while (Playing || TexturePrefetch.Loading) Thread.Sleep(100);
+            while (Playing || TexturePrefetch.Loading)
+            {
+                // One thread without buffers is enough to wait for the end of a level.
+                buffer = blocks = null;
+                lock (queue)
+                    if (running > 1) { running--; return; }
+                Thread.Sleep(100);
+            }
+            // The others stopped if a level began, also when this thread never saw it.
+            Start();
             TexturePrefetch.Image image;
             lock (queue)
             {

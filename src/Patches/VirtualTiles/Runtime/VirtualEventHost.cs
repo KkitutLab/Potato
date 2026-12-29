@@ -54,6 +54,8 @@ internal sealed class VirtualEventHost : IVirtualSink, IDisposable
     private GameObject shelf;
     private int shelved;
     private readonly Dictionary<long, ffxPlusBase> native = new();
+    // One bit for each command in native. Most timed events have no effect there.
+    private uint[] hosted;
     private readonly HashSet<int> tagged = new();
     private readonly List<int> hosts = new();
     private readonly Dictionary<long, ffxPlusBase> nested = new();
@@ -93,13 +95,12 @@ internal sealed class VirtualEventHost : IVirtualSink, IDisposable
     }
 
     private static bool Claimed(in VirtualEvent e, HashSet<int> tags) =>
-        e.Manual || e.ConditionalMask != 0 || tags.Contains(e.FloorId);
+        e.Manual || e.ConditionalMask != 0 || (tags.Count > 0 && tags.Contains(e.FloorId));
 
     private static bool LogicalCamera(in VirtualEvent e, bool claimed) =>
         e.Type == E.MoveCamera && !claimed && e.SourceId >= 0;
 
-    private static readonly HashSet<E> stock = new((E[])Enum.GetValues(typeof(E)));
-    private static bool NeedsPeers(E type) => type == E.SetInputEvent || !stock.Contains(type);
+    private static bool NeedsPeers(E type) => type == E.SetInputEvent || !EventRouteTable.IsKnown(type);
 
     internal static void Validate(VirtualFloorStore store, LevelData data, float pitch)
     {
@@ -160,6 +161,7 @@ internal sealed class VirtualEventHost : IVirtualSink, IDisposable
             if (e.Type == E.MoveDecorations) moves++;
             if (e.Type is E.SetFilter or E.SetFilterAdvanced) filterCount++;
         }
+        hosted = new uint[(Store.Commands.Count + 31) >> 5];
         if (moves + filterCount > 0) index = new int[Store.Commands.Count];
         if (moves > 0) decorations = new VirtualDecorationScheduler(Store, index, root, moves);
         if (filterCount > 0) filters = new VirtualFilterScheduler(Store, index, root, filterCount, Filters);
@@ -201,7 +203,7 @@ internal sealed class VirtualEventHost : IVirtualSink, IDisposable
                 float offset = e.DegreeOffset - source.GetFloat("angleOffset");
                 fx = scnGame.ApplyEvent(source, level.bpm, pitch, Pool.Slots, offset, id);
                 // Extensions can handle the event directly without returning a native effect.
-                if (!fx && !stock.Contains(e.Type)) continue;
+                if (!fx && !EventRouteTable.IsKnown(e.Type)) continue;
                 if (!fx) throw new InvalidOperationException("No native handler for " + e.Type);
                 if (f.plusEffects.Count > first + 1) nested.Add(e.Key, f.plusEffects[first]);
             }
@@ -227,8 +229,9 @@ internal sealed class VirtualEventHost : IVirtualSink, IDisposable
                     fx.disableIfMinFx = e.DisableIfMin;
                     fx.disableIfMaxFx = e.DisableIfMax;
                     fx.duration = e.Duration;
-                    if (!string.IsNullOrEmpty(source.GetString("eventTag")))
-                        foreach (var tag in source.GetString("eventTag").Split(' '))
+                    string eventTag = source.GetString("eventTag");
+                    if (!string.IsNullOrEmpty(eventTag))
+                        foreach (var tag in eventTag.Split(' '))
                             if (Game.decManager.hitboxEventTagDecorations.TryGetValue(tag, out var decos))
                                 foreach (var deco in decos) deco.hitboxEvents.Add(fx);
                 }
@@ -255,6 +258,7 @@ internal sealed class VirtualEventHost : IVirtualSink, IDisposable
                 for (int b = 0; b < 9; b++) fx.conditionalInfo[b] = (e.ConditionalMask & (1 << b)) != 0;
             }
             native.Add(e.Key, fx);
+            hosted[e.Key >> 5] |= 1u << (int)e.Key;
         }
         hosts.Sort();
     }
@@ -302,7 +306,13 @@ internal sealed class VirtualEventHost : IVirtualSink, IDisposable
     internal void RefreshTimes()
     {
         foreach (var e in Store.Commands)
-            if (native.TryGetValue(e.Key, out var fx)) fx.startTime = e.StartTime;
+            if (Hosted(e.Key, out var fx)) fx.startTime = e.StartTime;
+    }
+
+    private bool Hosted(long key, out ffxPlusBase fx)
+    {
+        fx = null;
+        return (hosted[key >> 5] & 1u << (int)key) != 0 && native.TryGetValue(key, out fx);
     }
 
     internal void Prepare(int id)
@@ -331,9 +341,9 @@ internal sealed class VirtualEventHost : IVirtualSink, IDisposable
         var quality = full ? VisualQuality.High : c.visualQuality;
         var effects = full || phase == VirtualPhase.Scrub && !Persistence.forceVisualSettings ? VisualEffects.Full : c.visualEffects;
         bool play = phase == VirtualPhase.Scrub || !GCS.practiceMode || c.currentState < States.Fail;
-        bool hosted = native.TryGetValue(item.Key, out var fx);
+        bool effect = Hosted(item.Key, out var fx);
         if (phase == VirtualPhase.Timed) timedEffect = fx;
-        if (hosted)
+        if (effect)
         {
             if (fx.triggered || fx.runManually && item.ConditionalMask == 0) return false;
             if (play && fx.IsAllowedByVisualSettings(quality, effects)) return true;
@@ -363,7 +373,7 @@ internal sealed class VirtualEventHost : IVirtualSink, IDisposable
                 Defer(fx)) return;
             Flush();
         }
-        else if (!native.TryGetValue(item.Key, out fx)) return;
+        else if (!Hosted(item.Key, out fx)) return;
         if (nested.Count != 0 && nested.TryGetValue(item.Key, out var inner) && !inner.runOnHit) Run(inner, phase);
         if (phase == VirtualPhase.Prepare)
         {

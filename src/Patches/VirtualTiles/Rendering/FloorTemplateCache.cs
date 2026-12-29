@@ -87,6 +87,7 @@ internal sealed class FloorTemplateCache
     private readonly List<int> indices = new(1024);
     // Floors are white. One array for each vertex count saves a third of a cached shape.
     private static readonly Dictionary<int, Color[]> whites = new();
+    private readonly Dictionary<int, int[]> topologies = new();
     private int bytes, misses;
     internal readonly Template Simple = Quad(new Rect(-.5f, -.5f, 1, 1), new Rect(.5f, 0, 0, 0));
 
@@ -173,6 +174,21 @@ internal sealed class FloorTemplateCache
         return mesh;
     }
 
+    // Most shapes differ only in vertices. One array for equal indices saves memory, and a page can tell them by reference.
+    private int[] Topology()
+    {
+        int hash = indices.Count;
+        foreach (int index in indices) hash = unchecked(hash * 397 ^ index);
+        if (topologies.TryGetValue(hash, out var known) && known.Length == indices.Count)
+        {
+            int i = 0;
+            while (i < known.Length && known[i] == indices[i]) i++;
+            if (i == known.Length) return known;
+        }
+        if (topologies.Count >= 1024) topologies.Clear();
+        return topologies[hash] = indices.ToArray();
+    }
+
     private static Color[] White(int count)
     {
         if (whites.TryGetValue(count, out var colors)) return colors;
@@ -236,7 +252,7 @@ internal sealed class FloorTemplateCache
             }
             offset += points[i].Count;
         }
-        var mesh = new Template(count, points[0].ToArray(), indices.ToArray(), White(count));
+        var mesh = new Template(count, points[0].ToArray(), Topology(), White(count));
         float y = 1, d = diamond();
         int vertex = 0;
         var min = new Vector2(float.PositiveInfinity, float.PositiveInfinity);

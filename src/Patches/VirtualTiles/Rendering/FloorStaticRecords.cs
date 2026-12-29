@@ -122,10 +122,20 @@ internal sealed partial class VirtualFloorStore
         return lo == 0 ? double.NegativeInfinity : frames[lo - 1].Song;
     }
 
-    // Opacity of a floor in a fixed leaf. NaN while it fades or its colour animates.
-    internal float StaticAlpha(int id, double song, double clock, double settled)
+    // The run of a floor at or after the first floor of another run. A fixed leaf always has runs.
+    internal int RunFrom(int run, int id)
     {
-        ref readonly var a = ref StyleAt(id);
+        while (run + 1 < runs.Count && runs[run + 1].First <= id) run++;
+        return run;
+    }
+
+    // Only this style shows the random texture offset.
+    internal bool Shifted(int run) => paints[runs[run].Paint].Style == TrackStyle.Standard;
+
+    // Opacity of a floor in a fixed leaf. NaN while it fades or its colour animates. A known run saves a search.
+    internal float StaticAlpha(int id, double song, double clock, double settled, int run = -1)
+    {
+        ref readonly var a = ref run < 0 ? ref StyleAt(id) : ref runs[run];
         if (capped || frames.Count == 0) return float.NaN;
         var paint = paints[a.Paint];
         if (paint.Mode is not (TrackColorType.Single or TrackColorType.Stripes) && !(paint.Duration <= 0)) return float.NaN;
@@ -150,9 +160,9 @@ internal sealed partial class VirtualFloorStore
 
     // Exactly Eval's pose for a floor of a fixed leaf, without its caches, scratch heap or any other write.
     // False while the floor fades or its colour animates.
-    internal bool ReadStatic(int id, double song, double clock, out TilePose pose)
+    internal bool ReadStatic(int id, double song, double clock, double settled, out TilePose pose)
     {
-        float alpha = StaticAlpha(id, song, clock, double.NegativeInfinity);
+        float alpha = StaticAlpha(id, song, clock, settled);
         pose = default;
         if (float.IsNaN(alpha)) return false;
         FillStatic(id, alpha, ref pose);
@@ -160,9 +170,9 @@ internal sealed partial class VirtualFloorStore
     }
 
     // What the body, its icon and its light read from a FloorSample. Fixed leaves have no holds, taps or portals.
-    internal void ReadShape(int id, ref FloorSample f)
+    internal void ReadShape(int id, ref FloorSample f, int run = -1)
     {
-        ref readonly var a = ref StyleAt(id);
+        ref readonly var a = ref run < 0 ? ref StyleAt(id) : ref runs[run];
         uint bits = flags[id];
         f.Id = id;
         f.TapsNeeded = 1;
@@ -180,9 +190,9 @@ internal sealed partial class VirtualFloorStore
     }
 
     // Writes every field that differs between floors of fixed leaves, so a caller can reuse one pose.
-    internal void FillStatic(int id, float alpha, ref TilePose pose)
+    internal void FillStatic(int id, float alpha, ref TilePose pose, int run = -1)
     {
-        ref readonly var a = ref StyleAt(id);
+        ref readonly var a = ref run < 0 ? ref StyleAt(id) : ref runs[run];
         var paint = paints[a.Paint];
         uint bits = flags[id];
         var icon = (FloorIcon)((bits >> 16) & 31);

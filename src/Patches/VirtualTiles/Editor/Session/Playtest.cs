@@ -123,6 +123,8 @@ internal sealed partial class EditorSession
         private readonly List<VirtualFloorStore.SourceStamp> rows;
         private readonly HashSet<scrDecoration> dirty = new();
         private bool partial;
+        // Several steps of one start ask in the same frame. The files need one look then.
+        private int checkedFrame = -1;
 
         internal PlayAssets(EditorSession session)
         {
@@ -189,22 +191,26 @@ internal sealed partial class EditorSession
                     return false;
                 foreach (var e in document.Facade.levelEvents) if (!rows[i++].Matches(e)) return false;
                 foreach (var e in document.Facade.settings) if (!rows[i++].Matches(e)) return false;
+                bool look = checkedFrame != Time.frameCount;
                 string directory = Path.GetDirectoryName(path);
-                var times = new List<(string Path, DateTime Time)>(sprites.Count + textures.Count + files.Count);
+                var times = new List<(string Path, DateTime Time)>(look ? sprites.Count + textures.Count + files.Count : 0);
                 foreach (var pair in sprites)
                 {
                     if (!holder.customSprites.TryGetValue(pair.Key, out var sprite) || sprite != pair.Value ||
                         sprite == null || !sprite.sprite || !sprite.texture) return false;
-                    times.Add((Path.Combine(directory, pair.Key), sprite.fileLastModified));
+                    if (look) times.Add((Path.Combine(directory, pair.Key), sprite.fileLastModified));
                 }
                 foreach (var pair in textures)
                 {
                     if (!holder.customTextures.TryGetValue(pair.Key, out var texture) || texture != pair.Value ||
                         texture == null || !texture.texture) return false;
-                    times.Add((Path.Combine(directory, pair.Key), texture.fileLastModified));
+                    if (look) times.Add((Path.Combine(directory, pair.Key), texture.fileLastModified));
                 }
+                if (!look) return true;
                 foreach (var pair in files) times.Add((pair.Key, pair.Value));
-                return Unchanged(times);
+                if (!Unchanged(times)) return false;
+                checkedFrame = Time.frameCount;
+                return true;
             }
             catch (Exception) { return false; }
         }
@@ -517,16 +523,17 @@ internal sealed partial class EditorSession
             if (error != null) { Stage = EditorStage.Recovery; Report(Editor, error); }
             return;
         }
-        if (Stage == EditorStage.StartingPlay || error != null) playAssets = null;
+        bool played = Stage != EditorStage.StartingPlay && error == null;
+        if (!played) playAssets = null;
         Stage = EditorStage.Returning;
-        Editor.StartCoroutine(Run(Return(error), ex =>
+        Editor.StartCoroutine(Run(Return(error, played), ex =>
         {
             if (Stage != EditorStage.Closing) Stage = EditorStage.Recovery;
             Report(Editor, ex);
         }));
     }
 
-    private IEnumerator Return(Exception cause)
+    private IEnumerator Return(Exception cause, bool played)
     {
         int current = Math.Clamp(ADOBase.controller.currentSeqID, 0, Document.Count - 1);
         bool follow = RDInput.holdingShift;
@@ -572,7 +579,10 @@ internal sealed partial class EditorSession
         scrCamera.instance.SetupRTCam(false);
         Editor.camUserSizeMultiplier = scrCamera.instance.userSizeMultiplier = multiplier;
         Editor.camera.transform.DOKill();
-        Editor.camera.transform.SetPositionAndRotation(position, rotation);
+        // The stock switch slides to the tile where play stopped, from the place where the reset put the camera.
+        played &= cause == null;
+        var from = Editor.camera.transform.position;
+        Editor.camera.transform.SetPositionAndRotation(played ? new Vector3(from.x, from.y, -10) : position, rotation);
         Editor.camera.orthographicSize = zoom;
         game.decManager.ShowEmptyDecorations(true);
         if (cause == null && SameAssets()) playAssets.Toggle(true);
@@ -594,7 +604,8 @@ internal sealed partial class EditorSession
         playAssets = null;
         Publish(impact, follow ? Single(current) : saved);
         ADOBase.conductor.song.volume = volume;
-        if (follow) View.Select(current, false, true);
+        if (follow) View.Select(current, false, !played);
+        if (played) View.Jump(current, .6f, Ease.OutExpo);
         Stage = EditorStage.Editing;
         if (cause != null) Report(Editor, cause);
     }

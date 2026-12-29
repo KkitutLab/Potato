@@ -1,4 +1,6 @@
 using System;
+using System.Runtime.CompilerServices;
+using static Potato.Scalar;
 
 namespace Potato;
 
@@ -29,6 +31,10 @@ internal sealed partial class VirtualFloorStore
     {
         internal int Lo, Hi, Stride, Serial;
         internal double Song, End;
+        // Moves nothing, and scales to at most Size at once.
+        internal bool Still;
+        internal float Size;
+        internal int Styles;
     }
 
     private readonly RefList<Running> running = new();
@@ -46,8 +52,10 @@ internal sealed partial class VirtualFloorStore
     private double pruned = double.NegativeInfinity, nextPrune = double.NegativeInfinity;
     private float longest, scrubSpan;
     private int activated = -1, stable, recolored, poseCacheFrames = -1;
+    private int runningGen, poseCacheRunningGen = -1, poseCacheSeen, poseCacheActiveCount, poseCacheActiveLo, poseCacheActiveHi;
     private double poseCacheScrub = double.NaN, poseCacheSinceSong, poseCacheSinceClock, poseCacheSettled;
-    private bool linked, pulsing, poseCacheSinceOk, poseCacheStreams;
+    private bool linked, pulsing, poseCacheSinceOk, poseCacheStreams, poseCacheLinkedFail;
+    private Running[] poseCacheActive = Array.Empty<Running>();
 
     private static bool Pulses(TrackColorType mode) => mode is not (TrackColorType.Single or TrackColorType.Stripes);
 
@@ -70,6 +78,8 @@ internal sealed partial class VirtualFloorStore
         scrubSpan = 0;
         recolored = 0;
         poseCacheFrames = -1;
+        runningGen++;
+        poseCacheRunningGen = -1;
     }
 
     private void TrackActivation(Range range, double song, double clock, bool scrub, bool complete)
@@ -88,8 +98,14 @@ internal sealed partial class VirtualFloorStore
             if (complete) return;
             end = clock + Math.Max(scrubSpan, longest);
         }
+        float size = 0;
+        if ((range.Writes & ScalesX) != 0 && !recolor) size = Abs(d.Scale.x);
+        if ((range.Writes & ScalesY) != 0 && !recolor) size = Math.Max(size, Abs(d.Scale.y));
         running.Add(new Running { Lo = d.Lo, Hi = d.Hi, Stride = recolor && scrub ? 1 : d.Stride, Serial = serial,
-            Song = song, End = Math.Max(end, Clock(frameSong)) });
+            Song = song, End = Math.Max(end, Clock(frameSong)), Size = size,
+            Styles = (range.Writes & 64 << PaintShift) != 0 ? 1 << (int)range.Paint.Style : 0,
+            Still = !scrub && (recolor || range.Duration == 0 && (range.Writes & (MovesX | MovesY)) == 0) });
+        runningGen++;
     }
 
     private void PruneRunning()
@@ -97,10 +113,15 @@ internal sealed partial class VirtualFloorStore
         if (running.Count == 0 || tweenTime < nextPrune) return;
         nextPrune = tweenTime + .25;
         pruned = tweenTime - .5;
-        int write = 0;
-        for (int i = 0; i < running.Count; i++)
-            if (running[i].End > pruned) running[write++] = running[i];
-        running.Trim(write);
+        int write = 0, count = running.Count;
+        var raw = running.Raw;
+        for (int i = 0; i < count; i++)
+            if (raw[i].End > pruned) raw[write++] = raw[i];
+        if (write != count)
+        {
+            running.Trim(write);
+            runningGen++;
+        }
     }
 
     // Animation starts are final only for recorded frames. A paused or extrapolated time can still move them.
@@ -128,19 +149,28 @@ internal sealed partial class VirtualFloorStore
 
     // False means every ID in the range must be evaluated.
     internal bool TryPoseChanges(in PoseStamp since, double song, int first, int end, Span<uint> dirty) =>
-        TryPoseChanges(since, song, first, end, dirty, dirty);
+        TryPoseChanges(since, song, first, end, dirty, dirty, default, out _, out _);
 
     // A tile that is only in tint keeps its whole pose apart from Color, TopGlow and BottomGlow.
-    internal bool TryPoseChanges(in PoseStamp since, double song, int first, int end, Span<uint> dirty, Span<uint> tint)
+    internal bool TryPoseChanges(in PoseStamp since, double song, int first, int end, Span<uint> dirty, Span<uint> tint) =>
+        TryPoseChanges(since, song, first, end, dirty, tint, default, out _, out _);
+
+    // A tile that is in rest but not in dirty keeps its position, its scale stays below the larger of size and
+    // the old one, and its style is the old one or one of the bits in styles.
+    internal bool TryPoseChanges(in PoseStamp since, double song, int first, int end, Span<uint> dirty, Span<uint> tint,
+        Span<uint> rest, out float size, out int styles)
     {
+        size = 0;
+        styles = 0;
+        bool alias = dirty == tint;
         if (first < 0 || end <= first || end > Count || end - first > 256) throw new ArgumentOutOfRangeException(nameof(first));
         dirty = dirty.Slice(0, (end - first + 31) / 32);
         tint = tint.Slice(0, dirty.Length);
-        double clock = Clock(song);
         if (!applied || capped || frames.Count == 0 || since.Attempt != AttemptVersion ||
             since.Revision < (Revision == activated ? stable : Revision) || since.Clock <= pruned ||
-            song != frameSong || song < since.Song || clock < since.Clock || unityTime < since.Unity ||
-            !Recorded(song, clock)) return false;
+            song != frameSong || song < since.Song || unityTime < since.Unity) return false;
+        double clock = tweenTime;
+        if (clock < since.Clock || !Recorded(song, clock)) return false;
         bool hasStreams = streams.Count != 0;
         double settled;
         if (poseCacheFrames == frames.Count && poseCacheScrub == scrubTime &&
@@ -157,12 +187,13 @@ internal sealed partial class VirtualFloorStore
             {
                 double cutoff = since.Clock - .6;
                 int lo = 0, hi = frames.Count;
+                var frameRaw = frames.Raw;
                 while (lo < hi)
                 {
                     int mid = (lo + hi) >> 1;
-                    if (frames[mid].Clock <= cutoff) lo = mid + 1; else hi = mid;
+                    if (frameRaw[mid].Clock <= cutoff) lo = mid + 1; else hi = mid;
                 }
-                if (lo != 0) settled = frames[lo - 1].Song;
+                if (lo != 0) settled = frameRaw[lo - 1].Song;
             }
             poseCacheFrames = frames.Count;
             poseCacheScrub = scrubTime;
@@ -171,32 +202,71 @@ internal sealed partial class VirtualFloorStore
             poseCacheStreams = hasStreams;
             poseCacheSinceOk = ok;
             poseCacheSettled = settled;
+            poseCacheRunningGen = -1;
             if (!ok) return false;
         }
         int seen = serial - (Revision - since.Revision);
         int rc = running.Count;
-        // A late event can change where an already started Extend or Retract tile came from.
-        if (linked && seen != serial)
-            for (int idx = 0; idx < rc; idx++)
-            {
-                ref var r = ref running[idx];
-                if (r.Serial > seen && r.Song <= since.Song) return false;
-            }
-        dirty.Clear();
-        tint.Clear();
-        for (int idx = 0; idx < rc; idx++)
+        if (rc != 0)
         {
-            ref var r = ref running[idx];
-            if (r.Hi < first || r.Lo >= end || r.Serial <= seen && r.End <= since.Clock && r.Song <= since.Song) continue;
-            if (r.Stride == 1)
+            if (poseCacheRunningGen != runningGen || poseCacheSeen != seen)
             {
-                int loBit = (r.Lo > first ? r.Lo : first) - first;
-                int hiBit = (r.Hi < end - 1 ? r.Hi : end - 1) - first;
-                if (loBit <= hiBit) MarkRange(dirty, loBit, hiBit);
-                continue;
+                poseCacheRunningGen = runningGen;
+                poseCacheSeen = seen;
+                poseCacheLinkedFail = false;
+                var raw = running.Raw;
+                // A late event can change where an already started Extend or Retract tile came from.
+                if (linked && seen != serial)
+                    for (int idx = 0; idx < rc; idx++)
+                        if (raw[idx].Serial > seen && raw[idx].Song <= since.Song)
+                        {
+                            poseCacheLinkedFail = true;
+                            return false;
+                        }
+                if (poseCacheActive.Length < rc) poseCacheActive = new Running[Math.Max(rc, poseCacheActive.Length * 2)];
+                int activeCount = 0, lo = int.MaxValue, hi = int.MinValue;
+                var act = poseCacheActive;
+                for (int idx = 0; idx < rc; idx++)
+                {
+                    ref var r = ref raw[idx];
+                    if (r.Serial <= seen && r.End <= since.Clock && r.Song <= since.Song) continue;
+                    act[activeCount++] = r;
+                    if (r.Lo < lo) lo = r.Lo;
+                    if (r.Hi > hi) hi = r.Hi;
+                }
+                poseCacheActiveCount = activeCount;
+                poseCacheActiveLo = lo;
+                poseCacheActiveHi = hi;
             }
-            int id = r.Lo >= first ? r.Lo : (int)(r.Lo + ((long)first - r.Lo + r.Stride - 1) / r.Stride * r.Stride);
-            for (long i = id, last = Math.Min(r.Hi, end - 1); i <= last; i += r.Stride) Mark(dirty, (int)i - first);
+            else if (poseCacheLinkedFail) return false;
+        }
+        dirty.Clear();
+        rest.Clear();
+        if (!alias) tint.Clear();
+        if (rc != 0 && poseCacheActiveCount != 0 && first <= poseCacheActiveHi && end > poseCacheActiveLo)
+        {
+            var act = poseCacheActive;
+            for (int idx = 0, ac = poseCacheActiveCount; idx < ac; idx++)
+            {
+                ref var r = ref act[idx];
+                if (r.Hi < first || r.Lo >= end) continue;
+                var marks = dirty;
+                if (r.Still && rest.Length != 0)
+                {
+                    marks = rest;
+                    size = Math.Max(size, r.Size);
+                    styles |= r.Styles;
+                }
+                if (r.Stride == 1)
+                {
+                    int loBit = (r.Lo > first ? r.Lo : first) - first;
+                    int hiBit = (r.Hi < end - 1 ? r.Hi : end - 1) - first;
+                    if (loBit <= hiBit) MarkRange(marks, loBit, hiBit);
+                    continue;
+                }
+                int id = r.Lo >= first ? r.Lo : (int)(r.Lo + ((long)first - r.Lo + r.Stride - 1) / r.Stride * r.Stride);
+                for (long i = id, last = Math.Min(r.Hi, end - 1); i <= last; i += r.Stride) Mark(marks, (int)i - first);
+            }
         }
         int curLo = Math.Max(first, Math.Min(since.CurrentId, currentId) + 1);
         int curHi = Math.Min(end - 1, Math.Max(since.CurrentId, currentId));
@@ -277,33 +347,73 @@ internal sealed partial class VirtualFloorStore
             int count = stop - from;
             pulses = count == 32 ? ~0u : ((1u << count) - 1u) << (from & 31);
         }
-        int run = RunAt(from), runCount = runs.Count;
-        int runEnd = run + 1 < runCount ? runs[run + 1].First : int.MaxValue;
-        ref var a = ref runs[run];
+        int run = RunAt(from), runCount = runs.Count, tileCount = Count;
+        var runRaw = runs.Raw;
+        int runEnd = run + 1 < runCount ? runRaw[run + 1].First : int.MaxValue;
+        ref var a = ref runRaw[run];
         var anim = animations[a.Animation];
         bool hasIn = anim.In != TrackAnimationType.None;
         bool hasOut = anim.Out != TrackAnimationType2.None;
         bool hasAnim = !still && (hasIn || hasOut);
         bool basePulses = pulsing && rec == 0 && Pulses(paints[a.Paint].Mode);
         bool checkPage = pulsing && rec != 0 && page != null;
-        for (int i = from; i < stop; i++)
+        bool vertical = anim.In is TrackAnimationType.Drop or TrackAnimationType.Rise;
+        float denom = anim.Enabled ? anim.Reference : anim.Previous;
+        float cachedSpeed = float.NaN, appearShift = 0, disappearShift = 0, inDur = 0, outDur = 0;
+        for (int i = from; i < stop;)
         {
             if (i >= runEnd)
             {
-                do { run++; } while (run + 1 < runCount && runs[run + 1].First <= i);
-                runEnd = run + 1 < runCount ? runs[run + 1].First : int.MaxValue;
-                a = ref runs[run];
+                do { run++; } while (run + 1 < runCount && runRaw[run + 1].First <= i);
+                runEnd = run + 1 < runCount ? runRaw[run + 1].First : int.MaxValue;
+                a = ref runRaw[run];
                 anim = animations[a.Animation];
                 hasIn = anim.In != TrackAnimationType.None;
                 hasOut = anim.Out != TrackAnimationType2.None;
                 hasAnim = !still && (hasIn || hasOut);
                 basePulses = pulsing && rec == 0 && Pulses(paints[a.Paint].Mode);
+                vertical = anim.In is TrackAnimationType.Drop or TrackAnimationType.Rise;
+                denom = anim.Enabled ? anim.Reference : anim.Previous;
+                cachedSpeed = float.NaN;
+            }
+            if (!hasAnim && !checkPage)
+            {
+                int chunkEnd = stop < runEnd ? stop : runEnd;
+                if (basePulses)
+                {
+                    int cnt = chunkEnd - i;
+                    pulses |= cnt == 32 ? ~0u : ((1u << cnt) - 1u) << (i & 31);
+                }
+                i = chunkEnd;
+                continue;
             }
             if (hasAnim)
             {
-                var t = Times(i, in anim);
-                bool moves = hasIn && Moves(t.Appear, t.InDuration, song, settled, in since, ref next, ref busy);
-                if (hasOut) moves |= Moves(t.Disappear, t.OutDuration, song, settled, in since, ref next, ref busy);
+                float sp = speed[i];
+                if (sp != cachedSpeed)
+                {
+                    cachedSpeed = sp;
+                    float c = 60f / (bpm * sp);
+                    float factor = sp / denom;
+                    float ahead = anim.Ahead * factor;
+                    float normal = Math.Min(c / songPitch * .5f, .5f);
+                    appearShift = (vertical ? ahead * 2f : ahead) * c;
+                    disappearShift = anim.Behind * factor * c;
+                    if (vertical) { float fall = c / songPitch * ahead; inDur = float.IsNaN(fall) ? 0f : fall; }
+                    else inDur = normal;
+                    outDur = normal;
+                }
+                bool moves = false;
+                if (hasIn)
+                {
+                    float ap = (float)entryTime[i] - appearShift;
+                    moves = Moves(ap > 0f ? ap : 0f, inDur, song, settled, in since, ref next, ref busy);
+                }
+                if (hasOut)
+                {
+                    float dp = i + 1 < tileCount ? (float)entryTime[i + 1] + disappearShift : float.PositiveInfinity;
+                    moves |= Moves(float.IsNaN(dp) ? 0f : dp, outDur, song, settled, in since, ref next, ref busy);
+                }
                 if (moves) dirtyBits |= 1u << i;
             }
             if (basePulses) pulses |= 1u << i;
@@ -321,6 +431,7 @@ internal sealed partial class VirtualFloorStore
                     if (last.Serial < limit || Pulses(last.Channels.Paint.Mode)) pulses |= 1u << i;
                 }
             }
+            i++;
         }
         if (dirtyBits != 0) MergeBlock(dirty, dirtyBits, from, first);
         uint tintBits = pulses & ~dirtyBits;
@@ -339,6 +450,7 @@ internal sealed partial class VirtualFloorStore
         q.Recolored = rec;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool Moves(float threshold, float duration, double song, double settled, in PoseStamp since, ref double next, ref double busy)
     {
         if (threshold > song) { next = Math.Min(next, threshold); return false; }

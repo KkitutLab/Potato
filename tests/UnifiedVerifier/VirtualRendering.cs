@@ -199,6 +199,8 @@ internal static class VerifyRendering
             }
             foreach (var sample in samples)
                 Check(FloorTextureOffsets.Get(sample.id).Equals(sample.value), "UV seek");
+            foreach (var sample in samples.Reverse())
+                Check(FloorTextureOffsets.Get(sample.id).Equals(sample.value), "UV seek forward");
             Check(scrFloor.randomOffsets.Count == 0, "native offsets grew");
             scrFloor.randomOffsets.Add(Vector4.one);
             Check(FloorTextureOffsets.Get(0).Equals(Vector4.one), "native prefix");

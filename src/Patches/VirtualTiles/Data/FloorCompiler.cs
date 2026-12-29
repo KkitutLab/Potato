@@ -16,8 +16,7 @@ internal static class FloorCompiler
             RenderGuard.Exclusive(AccessTools.DeclaredMethod(typeof(LevelEvent), "FixDefaultValues")) &&
             RenderGuard.Exclusive(AccessTools.DeclaredMethod(typeof(LevelEvent), "Copy"));
         private LevelEvent position;
-        private byte[] previous;
-        private int previousTail;
+        private ReadOnlyMemory<byte> previous;
         internal readonly Queue<LevelEvent> Timing = new();
         private LevelData level;
 
@@ -95,14 +94,16 @@ internal static class FloorCompiler
                 Timing.Peek().floor == row.Floor && Timing.Peek().eventType == (E)row.TypeId)
                 return Timing.Dequeue();
             if (!reuse || row.TypeId != (int)E.PositionTrack) return Read(draft, row);
-            raw ??= draft.Source(row);
-            int p = Array.IndexOf(raw, (byte)'"');
-            if (p < 0 || raw.Length - p < 7 || raw[p + 1] != 'f' || raw[p + 2] != 'l' ||
-                raw[p + 3] != 'o' || raw[p + 4] != 'o' || raw[p + 5] != 'r' || raw[p + 6] != '"')
+            int start = 0;
+            var text = raw != null ? raw.AsSpan() : (raw = draft.Record(row, out start)).AsSpan(start, row.Length);
+            int p = text.IndexOf((byte)'"');
+            if (p < 0 || text.Length - p < 7 || text[p + 1] != 'f' || text[p + 2] != 'l' ||
+                text[p + 3] != 'o' || text[p + 4] != 'o' || text[p + 5] != 'r' || text[p + 6] != '"')
                 return Read(draft, row);
-            int tail = Array.IndexOf(raw, (byte)',', p + 7);
+            int tail = text.Slice(p + 7).IndexOf((byte)',');
             if (tail < 0) return Read(draft, row);
-            if (position != null && raw.AsSpan(tail).SequenceEqual(previous.AsSpan(previousTail)))
+            text = text.Slice(p + 7 + tail);
+            if (position != null && text.SequenceEqual(previous.Span))
             {
                 // Standalone Add immediately packs this data-only row into a Position.
                 // Editor and facade events must still own distinct dictionaries.
@@ -119,8 +120,7 @@ internal static class FloorCompiler
                 if (item is not (null or float or int or bool or string or Vector2 or Tuple<int, TileRelativeTo>))
                     return value;
             position = value;
-            previous = raw;
-            previousTail = tail;
+            previous = raw.AsMemory(start + p + 7 + tail, text.Length);
             return value;
         }
     }
@@ -149,11 +149,13 @@ internal static class FloorCompiler
             store.SetDefaults(level);
             level.decorations.Capacity = draft.Decorations.Count;
             int rows = 0;
+            var ready = EditorDocument.DecodeRows(draft);
             foreach (var row in draft.Actions)
             {
                 // The image workers run out of memory to fill while this thread is busy.
-                if ((rows++ & 255) == 0) TexturePrefetch.PumpFrame(false);
-                var e = decoder.Decode(draft, row, consumePosition: true);
+                if ((rows & 255) == 0) TexturePrefetch.PumpFrame(false);
+                var e = ready?.Actions[rows] ?? decoder.Decode(draft, row, consumePosition: true);
+                rows++;
                 if (e.info == null) throw new FormatException("Unregistered chart action");
                 if (!e.info.taroDLCCheck) { status = LoadResult.TaroDLCRequired; return null; }
                 if (!e.info.isActive || (uint)e.floor >= store.Count) continue;
@@ -164,10 +166,12 @@ internal static class FloorCompiler
                     e.ContainsKey("bgImage")) level.levelEvents.Add(e);
             }
             foreach (var pause in decoder.Timing) store.Add(pause, int.MaxValue);
+            rows = 0;
             foreach (var row in draft.Decorations)
             {
-                if ((rows++ & 255) == 0) TexturePrefetch.PumpFrame(false);
-                var e = decoder.Decode(draft, row);
+                if ((rows & 255) == 0) TexturePrefetch.PumpFrame(false);
+                var e = ready?.Decorations[rows] ?? decoder.Decode(draft, row);
+                rows++;
                 if (e.info == null) throw new FormatException("Unregistered decoration");
                 if (e.info.isActive) level.decorations.Add(e);
             }
@@ -309,11 +313,7 @@ internal sealed partial class VirtualFloorStore
         foreach (var pair in cache.Buckets) buckets.Add(pair.Key, pair.Value);
         foreach (var pair in cache.Inputs) inputs.Add(pair.Key, pair.Value);
         hitboxCommands.UnionWith(cache.HitboxCommands);
-        foreach (var item in cache.Commands)
-        {
-            if (item.ConditionalMask != 0) flags[item.FloorId] |= Conditional;
-            if (item.Type is E.MoveTrack or E.RecolorTrack) AddRange(in item, sources[item.SourceId]);
-        }
+        foreach (var item in cache.Commands) if (item.ConditionalMask != 0) flags[item.FloorId] |= Conditional;
         IndexRanges();
         return true;
     }
@@ -413,8 +413,14 @@ internal sealed partial class VirtualFloorStore
 
     internal void Seal()
     {
-        rows.Sort((a, b) => a.Id != b.Id ? a.Id.CompareTo(b.Id) : a.Ordinal.CompareTo(b.Ordinal));
+        // Charts list their events by floor, so there is usually nothing to sort.
+        for (int i = 1; i < rows.Count; i++)
+            if (Order(rows[i - 1], rows[i]) > 0) { rows.Sort(Order); return; }
     }
+
+    // Pauses that the version migration adds share one ordinal. The index keeps them in chart order.
+    private static int Order(Row a, Row b) => a.Id != b.Id ? a.Id.CompareTo(b.Id) :
+        a.Ordinal != b.Ordinal ? a.Ordinal.CompareTo(b.Ordinal) : a.Index.CompareTo(b.Index);
 
     private void ApplyPosition(in Position p, int id, ref Vector2 carry, ref Vector2 local,
         ref Appearance persistent, ref Appearance current)

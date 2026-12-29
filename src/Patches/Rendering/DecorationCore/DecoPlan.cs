@@ -114,7 +114,7 @@ internal sealed partial class DecoStore
         internal DecoStore Open(scnGame game, out bool[] known)
         {
             known = null;
-            var store = new DecoStore(Count) { manager = game.decManager, kit = FloorObjectKit.Create(game.decManager) };
+            var store = new DecoStore(Count, allocateMaps: false) { manager = game.decManager, kit = FloorObjectKit.Create(game.decManager) };
             if (store.kit != null != kit)
             {
                 store.kit?.Dispose();

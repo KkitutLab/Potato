@@ -4,6 +4,7 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.Serialization;
+using ADOFAI;
 using HarmonyLib;
 using Potato;
 using UnityEngine;
@@ -25,6 +26,7 @@ internal sealed partial class VirtualFixture
             Records45();
             SmallPrograms();
             OverdrawOpt45();
+            Screens45();
             Guard45();
             Uniforms45();
             FocusSize();
@@ -293,6 +295,12 @@ internal sealed partial class VirtualFixture
                 Check(Update() == 1, "one record per toggle");
                 Verify();
             }
+            foreach (int i in new[] { 0, Math.Min(10, count - 1) })
+            {
+                model[i].Tint.a = .25f;
+                page.Change(i);
+            }
+            Check(Update() == Math.Min(count, 2), "records between two edits are not sent");
             int runs = page.RunCount;
             for (int i = 0; i < count; i++)
             {
@@ -428,6 +436,110 @@ internal sealed partial class VirtualFixture
         page.Set(3, true);
         page.Set(35, true);
         Check(page.ActiveWord(0) == (1u << 3) && page.ActiveWord(1) == (1u << 3), "active word masks");
+    }
+
+    private delegate int LayerName45(ref (IntPtr Text, int Length) name);
+    private static readonly LayerName45 layer45 = (ref (IntPtr Text, int Length) name) => name.Length;
+
+    // A blended row reads the screen under its depth: natives between two depths and opaque rows must not change what it sees.
+    private static void Screens45()
+    {
+        // "Bg" lies below "Default".
+        mono_add_internal_call("UnityEngine.SortingLayer::GetLayerValueFromName_Injected", layer45);
+        FieldInfo Field(string name) => AccessTools.Field(typeof(DecoBatch), name);
+        var view = AccessTools.Inner(typeof(DecoBatch), "View");
+        var slots = AccessTools.Inner(view, "Slots");
+        // Rows 0 to 4 have the depths 40 to 0. Row 5 is a text between 40 and 30, row 6 a native blended image at 20.
+        int[] depths = { 40, 30, 20, 10, 0, 35, 20 };
+        var store = new DecoStore(depths.Length);
+        var map = new Dictionary<int, HashSet<int>>();
+        for (int i = 0; i < depths.Length; i++)
+        {
+            store.At(i) = new DecoState { Source = new LevelEvent(0, i == 5 ? LevelEventType.AddText : LevelEventType.AddDecoration), Color = Color.white, Opacity = 1, Tile = Vector2.one, Layer = 7 };
+            int slot = DecoStore.Slot(depths[i]);
+            if (!map.TryGetValue(slot, out var set)) map.Add(slot, set = new());
+            set.Add(i);
+        }
+        AccessTools.Property(typeof(DecoStore), "Slots").SetValue(store, map);
+        AccessTools.Field(typeof(DecoStore), "blending").SetValue(store, new[] { false, false, false, false, false, false, true });
+        DecoBatch.owner = store;
+        DecoBatch.rows = new DecoBatch.Row[depths.Length];
+        for (int i = 0; i < 5; i++) DecoBatch.rows[i].Owned = true;
+        Field("effective").SetValue(null, new uint[1]);
+        Field("pending").SetValue(null, new int[depths.Length]);
+        Field("marks").SetValue(null, new DecoDirty[depths.Length]);
+        var occlusion = Field("occlusion");
+        try
+        {
+            occlusion.SetValue(null, true);
+            AccessTools.Method(typeof(DecoBatch), "CompileSlots").Invoke(null, new object[] { store });
+            AccessTools.Method(typeof(DecoBatch), "CompileRanks").Invoke(null, null);
+            string Barriers() => string.Concat(((bool[])Field("barrierBefore").GetValue(null)).Select(b => b ? '1' : '0'));
+            Check(((int[])Field("ranks").GetValue(null)).SequenceEqual(Enumerable.Range(0, 5)), "depth ranks");
+            Check(Barriers() == "11110", "natives between depths: " + Barriers());
+
+            object eyes = FormatterServices.GetUninitializedObject(view);
+            void Set(string name, object value) => AccessTools.Field(view, name).SetValue(eyes, value);
+            var direct = Array.CreateInstance(slots, 5);
+            for (int i = 0; i < 5; i++) direct.SetValue(FormatterServices.GetUninitializedObject(slots), i);
+            Set("direct", direct);
+            Set("index", Enumerable.Repeat(1, depths.Length).ToArray());
+            Set("location", Enumerable.Range(1, depths.Length).Select(i => (i, 0)).ToArray());
+            Set("mask", 1 << 7);
+            var opaque = AccessTools.DeclaredMethod(view, "Opaque");
+            string Opaque() => string.Concat(Enumerable.Range(0, 5).Select(i => (bool)opaque.Invoke(eyes, new object[] { i }) ? '1' : '0'));
+            Check(Opaque() == "11011", "opaque rows beside a native blended one: " + Opaque());
+            foreach (string name in new[] { "Visible", "wantsGrab" }) AccessTools.Field(slots, name).SetValue(direct.GetValue(1), true);
+            Check(Opaque() == "10011", "opaque rows at a depth that copies the screen: " + Opaque());
+
+            // The upper right corner of the screen is the lower left one of row 0, and row 1 lies beyond it.
+            var quads = new DecoBatch.Quad[depths.Length];
+            for (int i = 0; i < 2; i++) quads[i] = new() { A = new(i + .5f, i + .5f), B = new(i + .5f, i + 1.5f), C = new(i + 1.5f, i + 1.5f), D = new(i + 1.5f, i + .5f) };
+            Set("quads", quads);
+            Set("ids", new[] { 0, 1 });
+            Set("used", 2);
+            Set("screen", Matrix4x4.identity);
+            var candidates = Array.CreateInstance(AccessTools.Inner(view, "Candidate"), 4);
+            Set("candidates", candidates);
+            AccessTools.DeclaredMethod(view, "Choose").Invoke(eyes, null);
+            float Area(int i) => (float)AccessTools.Field(candidates.GetType().GetElementType(), "Area").GetValue(candidates.GetValue(i));
+            Check(Area(0) == .0625f && Area(1) == 0, $"rows beyond the upper right corner: {Area(0)} {Area(1)}");
+
+            ((System.Collections.IList)Field("views").GetValue(null)).Add(eyes);
+            DecoBatch.Remove(4);
+            Check(Barriers() == "11111" && ((bool[])Field("nativeAtSlot").GetValue(null))[4], "a row that turns native: " + Barriers());
+            Check((bool)AccessTools.Field(slots, "moved").GetValue(direct.GetValue(4)), "its depth is checked again");
+
+            // A quad covering the full viewport sets coverRank and emits no GPU depth quad; one below coverRank is skipped.
+            var fullShape = (DecoBatch.Shape)FormatterServices.GetUninitializedObject(typeof(DecoBatch.Shape));
+            fullShape.Extent = Vector2.one;
+            fullShape.TrimScale = Vector2.one;
+            fullShape.Opaque = new DecoBatch.OpaqueParts { Requested = true, Ready = true, Rects = new[] { new RectInt(0, 0, DecoBatch.OpaqueCells, DecoBatch.OpaqueCells) } };
+            quads[2] = new() { A = new(-2, -2), B = new(-2, 2), C = new(2, 2), D = new(2, -2) };
+            quads[3] = new() { A = new(0, 0), B = new(0, .5f), C = new(.5f, .5f), D = new(.5f, 0) };
+            quads[1] = new() { A = new(0, 0), B = new(0, .5f), C = new(.5f, .5f), D = new(.5f, 0) };
+            Set("corners", new Vector3[32]);
+            Set("cornerCount", 0);
+            var place = AccessTools.DeclaredMethod(view, "Place");
+            var pArgs = new object[] { 3, fullShape, 500f, 500f, -1 };
+            place.Invoke(eyes, pArgs);
+            int afterTop = (int)AccessTools.Field(view, "cornerCount").GetValue(eyes);
+            Check(afterTop == 4 && (int)pArgs[4] == -1, $"partial above cover emits 4 corners: {afterTop}");
+            pArgs[0] = 2;
+            place.Invoke(eyes, pArgs);
+            int afterFull = (int)AccessTools.Field(view, "cornerCount").GetValue(eyes);
+            Check(afterFull == 4 && (int)pArgs[4] == 2, $"full cover emits 0 corners and sets coverRank=2: {afterFull} {pArgs[4]}");
+            pArgs[0] = 1;
+            place.Invoke(eyes, pArgs);
+            int afterBelow = (int)AccessTools.Field(view, "cornerCount").GetValue(eyes);
+            Check(afterBelow == 4, $"below coverRank skipped: {afterBelow}");
+        }
+        finally
+        {
+            ((System.Collections.IList)Field("views").GetValue(null)).Clear();
+            occlusion.SetValue(null, false);
+            DecoBatch.Clear();
+        }
     }
 
     private static void Guard45()
@@ -578,6 +690,8 @@ internal sealed partial class VirtualFixture
     static extern void mono_add_internal_call(string name, Color45 callback);
     [DllImport("__Internal")]
     static extern void mono_add_internal_call(string name, Size45 callback);
+    [DllImport("__Internal")]
+    static extern void mono_add_internal_call(string name, LayerName45 callback);
     private delegate void Compose45(ref Vector3 p, ref Quaternion q, ref Vector3 s, out Matrix4x4 m);
     private delegate void Euler45(ref Vector3 radians, out Quaternion q);
     private delegate void Conjugate45(ref Quaternion a, out Quaternion q);
@@ -1043,6 +1157,161 @@ internal sealed partial class VirtualFixture
         object oa = new(), ob = new();
         Check(keyCmp.Equals(sa, sb) && keyCmp.GetHashCode(sa) == keyCmp.GetHashCode(sb), "KeyComparer string");
         Check(keyCmp.Equals(oa, oa) && !keyCmp.Equals(oa, ob) && !keyCmp.Equals(sa, oa), "KeyComparer object");
+
+        // 11. AsciiIgnoreCase parity vs StringComparer.OrdinalIgnoreCase across ASCII, punctuation [..` and Unicode.
+        string[] samples = { null, "", "a", "A", "tag_1", "TAG_1", "Tag_1", "[\\]^_`", "{|}~", "@", "abZ", "ABz",
+            "한글Tag", "한글tag", "café", "CAFÉ", "Straße", "STRASSE", "\u212A", "k", "K", "\u017F", "s", "S", "İ", "i", "ı", "Ω", "ω" };
+        foreach (var x in samples)
+        foreach (var y in samples)
+        {
+            bool want = StringComparer.OrdinalIgnoreCase.Equals(x, y);
+            bool got = AsciiIgnoreCase.Instance.Equals(x, y);
+            Check(want == got, $"AsciiIgnoreCase.Equals({x}, {y}): {got} != {want}");
+            if (want && x != null && y != null)
+                Check(AsciiIgnoreCase.Instance.GetHashCode(x) == AsciiIgnoreCase.Instance.GetHashCode(y),
+                    $"AsciiIgnoreCase.Hash({x}, {y})");
+        }
+
+        // 12. EventField 2-way hints, un-interned keys, missing keys, TrySwitch and custom-comparer fallback.
+        Check(EventData.Works, "EventData.Works");
+        static ADOFAI.LevelEvent MakeEv(ADOFAI.LevelEventType type, Dictionary<string, object> data, Dictionary<string, bool> disabled)
+        {
+            var e = (ADOFAI.LevelEvent)FormatterServices.GetUninitializedObject(typeof(ADOFAI.LevelEvent));
+            e.eventType = type;
+            EventData.Data(e) = data;
+            e.disabled = disabled;
+            return e;
+        }
+        var efTag = new EventField("tag");
+        var efMissing = new EventField("nonexistentField");
+        var efNum = new EventField("duration");
+        var eA = MakeEv(ADOFAI.LevelEventType.MoveDecorations,
+            new Dictionary<string, object> { ["a"] = 1, [new string(new[] { 't', 'a', 'g' })] = "first", ["duration"] = 2 },
+            new Dictionary<string, bool> { ["tag"] = false });
+        var eB = MakeEv(ADOFAI.LevelEventType.MoveDecorations,
+            new Dictionary<string, object> { ["b"] = 1, ["c"] = 2, [new string(new[] { 't', 'a', 'g' })] = "second", ["duration"] = 3.5f },
+            new Dictionary<string, bool> { ["x"] = true, ["tag"] = true });
+        var eCustom = MakeEv(ADOFAI.LevelEventType.MoveDecorations,
+            new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase) { ["TAG"] = "custom" },
+            new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase) { ["TAG"] = false });
+        for (int rep = 0; rep < 4; rep++)
+        {
+            Check(efTag.Get<string>(eA) == "first" && efTag.Get<string>(eB) == "second", $"EventField 2-way {rep}");
+            Check(!efMissing.TryGet<string>(eA, out _) && efMissing.Get<string>(eA) == null, $"EventField missing {rep}");
+            Check(efTag.Used(eA) && !efTag.Used(eB), $"EventField Used {rep}");
+            Check(efNum.Get<float>(eA) == eA.Get<float>("duration") && efNum.Get<float>(eB) == 3.5f, $"EventField cast {rep}");
+        }
+        Check(efTag.Get<string>(eCustom) == "custom" && efTag.Used(eCustom), "EventField custom comparer");
+
+        // 13. FrustumCull ortho/planar/aligned fast paths vs full general reference (Outside, Contains, Near, Project, Visible).
+        var fc = new FrustumCull();
+        float ox = 1f / 8.888f, oy = 1f / 5f, oz = -2f / 999.7f, ozt = -1000.3f / 999.7f;
+        float cs = Mathf.Cos(37f * Mathf.Deg2Rad), sn = Mathf.Sin(37f * Mathf.Deg2Rad);
+        var fcVps = new[]
+        {
+            new Matrix4x4 { m00 = ox, m03 = -1.5f * ox, m11 = oy, m13 = 0.7f * oy, m22 = oz, m23 = ozt - 10f * oz, m33 = 1f },
+            new Matrix4x4 { m00 = ox * cs, m01 = ox * sn, m03 = -0.15f, m10 = -oy * sn, m11 = oy * cs, m13 = 0.12f, m22 = oz, m23 = ozt - 10f * oz, m33 = 1f },
+            new Matrix4x4 { m00 = ox, m02 = 0.04f, m03 = 0.2f, m11 = oy, m12 = -0.03f, m13 = -0.1f, m20 = 0.01f, m22 = oz, m23 = ozt, m33 = 1f },
+            vp
+        };
+        float[] nx = new float[64], ny = new float[64];
+        for (int i = 0; i < 64; i++) { nx[i] = Next45(r, -25, 25); ny[i] = Next45(r, -20, 20); }
+        Span<int> nearGot = stackalloc int[64];
+        for (int vi = 0; vi < fcVps.Length; vi++)
+        {
+            var m = fcVps[vi];
+            fc.Set(in m);
+            var pls = new Vector4[6];
+            for (int k = 0; k < 3; k++) { pls[2 * k] = m.GetRow(3) + m.GetRow(k); pls[2 * k + 1] = m.GetRow(3) - m.GetRow(k); }
+            float ma00 = Mathf.Abs(m.m00), ma01 = Mathf.Abs(m.m01), ma02 = Mathf.Abs(m.m02);
+            float ma10 = Mathf.Abs(m.m10), ma11 = Mathf.Abs(m.m11), ma12 = Mathf.Abs(m.m12);
+            float ma30 = Mathf.Abs(m.m30), ma31 = Mathf.Abs(m.m31), ma32 = Mathf.Abs(m.m32);
+            float mAbsT = Mathf.Abs(m.m03) + Mathf.Abs(m.m13);
+
+            bool RefOut(in Vector3 lo, in Vector3 hi)
+            {
+                for (int p = 0; p < 6; p++)
+                {
+                    var pl = pls[p];
+                    double d = (double)pl.x * (pl.x < 0 ? lo.x : hi.x) + (double)pl.y * (pl.y < 0 ? lo.y : hi.y) +
+                        (double)pl.z * (pl.z < 0 ? lo.z : hi.z) + pl.w;
+                    if (d < -1e-5 * (1 + Math.Abs(pl.w))) return true;
+                }
+                return false;
+            }
+            bool RefIn(in Vector3 c)
+            {
+                for (int p = 0; p < 6; p++)
+                {
+                    var pl = pls[p];
+                    if (!((double)pl.x * c.x + (double)pl.y * c.y + (double)pl.z * c.z + pl.w > 1e-5 * (1 + Math.Abs(pl.w)))) return false;
+                }
+                return true;
+            }
+            bool RefProj(in Vector3 c, in Vector3 e, out Rect rr, bool tested)
+            {
+                rr = default;
+                if (!tested && RefOut(c - e, c + e)) return false;
+                float w = m.m30 * c.x + m.m31 * c.y + m.m32 * c.z + m.m33;
+                float dw = ma30 * e.x + ma31 * e.y + ma32 * e.z;
+                if (!(w > dw)) { rr = new Rect(0, 0, 1, 1); return true; }
+                float near = .5f / (w - dw), far = .5f / (w + dw);
+                float cx = m.m00 * c.x + m.m01 * c.y + m.m02 * c.z + m.m03;
+                float cy = m.m10 * c.x + m.m11 * c.y + m.m12 * c.z + m.m13;
+                float dx = ma00 * e.x + ma01 * e.y + ma02 * e.z;
+                float dy = ma10 * e.x + ma11 * e.y + ma12 * e.z;
+                float pad = 1.2e-7f + 4.8e-7f * near * mAbsT;
+                float left = Math.Max(0, .5f + (cx - dx) * (cx < dx ? near : far) - pad);
+                float right = Math.Min(1, .5f + (cx + dx) * (cx > -dx ? near : far) + pad);
+                float bottom = Math.Max(0, .5f + (cy - dy) * (cy < dy ? near : far) - pad);
+                float top = Math.Min(1, .5f + (cy + dy) * (cy > -dy ? near : far) + pad);
+                if (!(right > left && top > bottom)) return false;
+                rr = Rect.MinMaxRect(left, bottom, right, top);
+                return true;
+            }
+
+            for (int i = 0; i < 160; i++)
+            {
+                Vector3 c, e;
+                if (i == 0) { c = new Vector3(float.NaN, 0, 0); e = Vector3.one; }
+                else if (i == 1) { c = new Vector3(0, 0, float.PositiveInfinity); e = Vector3.one; }
+                else if (i == 2) { c = new Vector3(-2e38f, 0, 0); e = new Vector3(2e38f, 1, 1); }
+                else
+                {
+                    c = new Vector3(Next45(r, -20, 20), Next45(r, -15, 15), Next45(r, -20, 150));
+                    e = new Vector3(Next45(r, 0, 3), Next45(r, 0, 3), Next45(r, 0, 3));
+                }
+                var lo = c - e; var hi = c + e;
+                Check(fc.Outside(in lo, in hi) == RefOut(in lo, in hi), $"fc Outside {vi}/{i}");
+                Check(fc.Contains(in c) == RefIn(in c), $"fc Contains {vi}/{i}");
+                bool rFalse = RefProj(in c, in e, out var rr0, false), gFalse = fc.Project(in c, in e, out var gr0, false);
+                Check(rFalse == gFalse && (!rFalse || rr0.Equals(gr0)), $"fc Project(false) {vi}/{i}");
+                bool rTrue = RefProj(in c, in e, out var rr1, true), gTrue = fc.Project(in c, in e, out var gr1, true);
+                Check(rTrue == gTrue && (!rTrue || rr1.Equals(gr1)), $"fc Project(true) {vi}/{i}");
+                Check(fc.Visible(in c, in e) == rFalse, $"fc Visible {vi}/{i}");
+            }
+            int gotN = fc.Near(nx, ny, 0, 64, 1.5f, nearGot);
+            int refN = 0;
+            for (int i = 0; i < 64; i++)
+            {
+                bool ok = true;
+                for (int p = 0; p < 6; p++)
+                {
+                    var pl = pls[p];
+                    double l1 = (double)Mathf.Abs(pl.x) + Mathf.Abs(pl.y) + Mathf.Abs(pl.z);
+                    if ((double)pl.x * nx[i] + (double)pl.y * ny[i] + pl.w + l1 * 1.5f + 1e-5 * (1 + Math.Abs(pl.w)) < 0) { ok = false; break; }
+                }
+                if (ok) Check(refN < gotN && nearGot[refN++] == i, $"fc Near {vi}/{i}");
+            }
+            Check(refN == gotN, $"fc Near count {vi}: {gotN} != {refN}");
+        }
+
+        // 14. EventRouteTable.IsKnown parity, EventField.Get fallback, and white hex parity.
+        for (int v = -2; v < 300; v++)
+            Check(EventRouteTable.IsKnown((ADOFAI.LevelEventType)v) == Enum.IsDefined(typeof(ADOFAI.LevelEventType), (ADOFAI.LevelEventType)v),
+                $"IsKnown {v}");
+        Check(efMissing.Get(eA, 1.5f) == 1.5f && efNum.Get(eA, 9f) == eA.Get("duration", 9f) && efNum.Get(eB, 9f) == 3.5f, "EventField fallback");
+        Check(RDUtils.HexToColor("ffffff").Equals(Color.white) && RDUtils.HexToColor("FFFFFF").Equals(Color.white), "white hex");
     }
 
     // A registry holding the given modules, without Unity or Harmony setup.

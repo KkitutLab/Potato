@@ -13,22 +13,28 @@ internal sealed class ChartBinaryCache
 {
     private const int Format = 4, MaxBytes = 128 << 20, Chunk = 1 << 20;
     private readonly string directory, path;
-    private readonly byte[] key;
+    private readonly byte[] header;
     private readonly bool editor;
+    private readonly string name;
     private readonly long length;
+    private readonly int blocks;
+    private readonly CancellationToken token;
+    private byte[] key;
     private static readonly object Gate = new();
 
     private ChartBinaryCache(FileStream file, DateTime modified, bool editor, CancellationToken token)
     {
         this.editor = editor;
+        this.token = token;
         length = file.Length;
+        blocks = checked((int)((length - 1) / Chunk + 1));
         string root = Path.GetTempPath();
         // A predictable directory in shared /tmp can be pre-created by another user.
         if (root == "/tmp/" || root == "/tmp" || root == "/var/tmp/" || root == "/var/tmp")
             root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache");
         if (!Path.IsPathRooted(root)) throw new IOException("No cache directory");
         directory = Path.Combine(root, "PotatoChartCache");
-        string name = Path.GetFullPath(file.Name);
+        name = Path.GetFullPath(file.Name);
         byte[] identity = Encoding.UTF8.GetBytes(name);
         path = Path.Combine(directory, Hash(identity, identity.Length).ToString("x16") + (editor ? ".edit.bin" : ".play.bin"));
         using var bytes = new MemoryStream();
@@ -48,27 +54,49 @@ internal sealed class ChartBinaryCache
             writer.Write(Hash(edge, edge.Length));
         }
         finally { file.Position = 0; }
-        // Include every block: timestamp and edge samples alone miss same-size edits
-        // in the middle of a file restored by a synchronizer.
-        int blocks = checked((int)((length - 1) / Chunk + 1));
-        var checks = new ulong[blocks];
-        int workers = Math.Min(blocks, Math.Min(8, Environment.ProcessorCount));
-        Parallel.For(0, workers, new ParallelOptions { CancellationToken = token }, worker =>
+        header = bytes.ToArray();
+    }
+
+    // The header and a checksum of every block: timestamp and edge samples alone miss same-size edits in the middle of
+    // a file restored by a synchronizer. Reads the whole chart, so only a matching header or a save asks for it. The
+    // loader holds the chart open meanwhile, and nobody can write it. Null when it cannot be read.
+    private byte[] Key()
+    {
+        if (key != null) return key;
+        try
         {
-            using var input = new FileStream(name, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, FileOptions.SequentialScan);
-            var block = new byte[Math.Min(Chunk, length)];
-            int first = worker * blocks / workers, end = (worker + 1) * blocks / workers;
-            input.Position = (long)first * Chunk;
-            for (int i = first; i < end; i++)
+            var checks = new ulong[blocks];
+            int workers = Math.Min(blocks, Math.Min(8, Environment.ProcessorCount));
+            Parallel.For(0, workers, new ParallelOptions { CancellationToken = token }, worker =>
             {
-                token.ThrowIfCancellationRequested();
-                int n = (int)Math.Min(Chunk, length - (long)i * Chunk);
-                if (input.Read(block, 0, n) != n) throw new EndOfStreamException();
-                checks[i] = Hash(block, n);
-            }
-        });
-        foreach (ulong check in checks) writer.Write(check);
-        key = bytes.ToArray();
+                using var input = new FileStream(name, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, FileOptions.SequentialScan);
+                var block = new byte[Math.Min(Chunk, length)];
+                int first = worker * blocks / workers, end = (worker + 1) * blocks / workers;
+                input.Position = (long)first * Chunk;
+                for (int i = first; i < end; i++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    int n = (int)Math.Min(Chunk, length - (long)i * Chunk);
+                    if (input.Read(block, 0, n) != n) throw new EndOfStreamException();
+                    checks[i] = Hash(block, n);
+                }
+            });
+            var bytes = new byte[header.Length + blocks * 8];
+            Buffer.BlockCopy(header, 0, bytes, 0, header.Length);
+            Buffer.BlockCopy(checks, 0, bytes, header.Length, blocks * 8);
+            return key = bytes;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or AggregateException)
+        {
+            token.ThrowIfCancellationRequested();
+            return null;
+        }
+    }
+
+    private static bool Starts(byte[] bytes, byte[] start)
+    {
+        for (int i = 0; i < start.Length; i++) if (bytes[i] != start[i]) return false;
+        return true;
     }
 
     internal static ChartBinaryCache Open(FileStream file, DateTime modified, bool editor, CancellationToken token)
@@ -76,11 +104,7 @@ internal sealed class ChartBinaryCache
         // A save checks its temporary file, and nobody opens that one again.
         if (file.Length < 10000 || file.Length > 8L << 30 || Path.GetFileName(file.Name).StartsWith(".potato-", StringComparison.Ordinal)) return null;
         try { return new ChartBinaryCache(file, modified, editor, token); }
-        catch (Exception ex) when (ex is IOException or ArgumentException or UnauthorizedAccessException or AggregateException)
-        {
-            token.ThrowIfCancellationRequested();
-            return null;
-        }
+        catch (Exception ex) when (ex is IOException or ArgumentException or UnauthorizedAccessException) { return null; }
     }
 
     // Non-cryptographic checksum for accidental corruption. Four independent lanes
@@ -127,11 +151,14 @@ internal sealed class ChartBinaryCache
             byte[] bytes;
             using (var input = OpenShared())
             {
-                if (input.Length > MaxBytes || input.Length < key.Length + 8) return false;
+                if (input.Length > MaxBytes || input.Length < header.Length + blocks * 8 + 8) return false;
+                var start = new byte[header.Length];
+                if (input.Read(start, 0, start.Length) != start.Length || !Starts(start, header)) return false;
+                input.Position = 0;
                 bytes = new byte[input.Length];
                 if (input.Read(bytes, 0, bytes.Length) != bytes.Length) return false;
             }
-            for (int i = 0; i < key.Length; i++) if (bytes[i] != key[i]) return false;
+            if (Key() == null || !Starts(bytes, key)) return false;
             int end = bytes.Length - 8;
             if (BitConverter.ToUInt64(bytes, end) != Hash(bytes, end)) return false;
             using var stream = new MemoryStream(bytes, 0, end, false);
@@ -154,7 +181,7 @@ internal sealed class ChartBinaryCache
             if (count < 1 || (count - 1) * 4 > end - stream.Position) return false;
             var draft = new ChartDraft { LogicalFloorCount = count, Angles = new float[count - 1],
                 TwirlCount = reader.ReadInt32(), Version = reader.ReadInt32(),
-                TwirlBits = new ulong[(count + 63) >> 6], Presence = new ulong[(count + 63) >> 6] };
+                TwirlBits = new ulong[(count + 63) >> 6], Presence = new ulong[(count + 63) >> 6], Packed = bytes };
             Copy(draft.Angles);
             Copy(draft.TwirlBits);
             Copy(draft.Presence);
@@ -163,19 +190,25 @@ internal sealed class ChartBinaryCache
             if (draft.Settings == null) return false;
             if (editor)
             {
-                draft.Extensions = new();
-                for (int i = Size(65536); i > 0; i--)
+                int extCount = Size(65536);
+                draft.Extensions = new(extCount);
+                for (int i = extCount; i > 0; i--)
                     draft.Extensions.Add(reader.ReadString(), reader.ReadBytes(Size(32 << 20)));
             }
-            for (int i = Size(1000000); i > 0; i--) draft.Mixed.Add(reader.ReadInt32(), reader.ReadInt32());
+            int mixCount = Size(1000000);
+            draft.Mixed.EnsureCapacity(mixCount);
+            for (int i = mixCount; i > 0; i--) draft.Mixed.Add(reader.ReadInt32(), reader.ReadInt32());
             foreach (var list in new[] { draft.Actions, draft.Decorations })
             {
-                for (int i = Size(1000000); i > 0; i--)
+                int rows = Size(1000000);
+                list.Capacity = rows;
+                for (int i = rows; i > 0; i--)
                 {
                     var row = new ActionRef { Floor = reader.ReadInt32(), Ordinal = reader.ReadInt32(),
                         TypeId = reader.ReadInt32(), Length = Size(32 << 20) };
-                    if (row.Length == 0) list.Add(row);
-                    else draft.Append(list, row, reader.ReadBytes(row.Length));
+                    row.Offset = stream.Position;
+                    list.Add(row);
+                    stream.Position += row.Length;
                 }
             }
             if (stream.Position != end) return false;
@@ -192,13 +225,13 @@ internal sealed class ChartBinaryCache
     internal void Save(ChartDraft draft)
     {
         if (draft.LegacyPath != null || length < 8 << 20 && draft.LogicalFloorCount < 10000) return;
-        long size = key.Length + 64L + draft.Angles.LongLength * 4 + draft.TwirlBits.LongLength * 16
+        long size = header.Length + blocks * 8L + 64L + draft.Angles.LongLength * 4 + draft.TwirlBits.LongLength * 16
             + draft.SettingsSource.Length + draft.Mixed.Count * 8L;
         if (editor)
             foreach (var item in draft.Extensions) size += 9L + Encoding.UTF8.GetByteCount(item.Key) + item.Value.Length;
         foreach (var list in new[] { draft.Actions, draft.Decorations })
             foreach (var row in list) size += 16L + row.Length;
-        if (size > MaxBytes) return;
+        if (size > MaxBytes || Key() == null) return;
         // Copy before publishing the draft: the editor can mutate angles and bits immediately.
         using var stream = new MemoryStream((int)size);
         using var writer = new BinaryWriter(stream);
@@ -239,7 +272,7 @@ internal sealed class ChartBinaryCache
                 writer.Write(row.Ordinal);
                 writer.Write(row.TypeId);
                 writer.Write(row.Length);
-                if (row.Length != 0) writer.Write(draft.Source(row));
+                if (row.Length != 0) writer.Write(draft.Record(row, out int offset), offset, row.Length);
             }
         }
         var bytes = stream.GetBuffer();

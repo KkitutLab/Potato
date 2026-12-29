@@ -124,7 +124,7 @@ internal static class FilterChain
         if (!shallowable || !main || main.depthTextureMode != DepthTextureMode.Depth ||
             main.gameObject.GetComponentCount() != components) return;
         foreach (var script in readers)
-            if (script && script.enabled) return;
+            if (script && script.enabled && !(script is CameraMotionBlur blur && Still(blur))) return;
         main.depthTextureMode = DepthTextureMode.None;
         shallow = main;
         noDepth = true;
@@ -178,6 +178,12 @@ internal static class FilterChain
     {
         if (!FilterFusion.Render(fx, ref source, ref output)) return false;
         if (!source || !Reconstructs(fx)) return true;
+        if (fx.velocityScale == 0f)
+        {
+            if (!Copy(source, output)) Graphics.Blit(source, output);
+            Remember(fx, source);
+            return false;
+        }
         var material = motionMaterial(fx);
 
         int down = fx.velocityDownsample, width = Divide(source.width, down), height = Divide(source.height, down);
@@ -247,13 +253,12 @@ internal static class FilterChain
         if (!Glows(fx, source)) return true;
         Glow(fx, source, out var blurred, out var other);
         var material = bloomMaterial(fx);
-        material.SetTexture(ShaderPropertyIds.MainTex, source);
         material.SetTexture(medium, blurred);
         material.SetTexture(large, other);
         material.SetVector(ShaderPropertyIds.Param0, Amounts(fx));
         material.SetVector(param1, Tint(fx));
         Graphics.Blit(source, output, material, fx.BlendMode == VideoBloom.BlendingMode.Screen ? 4 : 3);
-        RenderTexture.ReleaseTemporary(blurred);
+        if (blurred) RenderTexture.ReleaseTemporary(blurred);
         if (other) RenderTexture.ReleaseTemporary(other);
         return false;
     }
@@ -282,7 +287,7 @@ internal static class FilterChain
         var shrunk = Get(2 * width, 2 * height);
         Graphics.Blit(source, shrunk);
         var image = Get(width, height);
-        blurred = Get(width, height);
+        blurred = fx.MediumAmount != 0f ? Get(width, height) : null;
         other = fx.LargeAmount != 0f ? Get(width, height) : null;
         material.SetFloat(ShaderPropertyIds.Param2, fx.Threshold);
         Graphics.Blit(shrunk, image, material, 2);
@@ -309,27 +314,28 @@ internal static class FilterChain
     private static void Blur(VideoBloom fx, RenderTexture image, RenderTexture blurred, RenderTexture other, float small, float wide)
     {
         var material = bloomMaterial(fx);
-        float reach = blurScale(fx, small), step = 1f, sign = (int)reach != 0 ? 1f : -1f;
+        float reach = blurScale(fx, blurred ? small : wide), step = 1f, sign = (int)reach != 0 ? 1f : -1f;
         int i = 0;
-        for (int pass = 0; pass < (other ? 2 : 1); pass++)
+        RenderTexture scratch = null;
+        int passes = (blurred ? 1 : 0) + (other ? 1 : 0);
+        for (int pass = 0; pass < passes; pass++)
         {
+            RenderTexture dst = pass == 0 && blurred ? blurred : other;
             if (pass == 1) reach = blurScale(fx, wide);
             for (; i < (int)reach; i++)
             {
                 sign = i % 2 == 0 ? 1f : -1f;
                 material.SetVector(ShaderPropertyIds.Param0, Kernel(sign, step));
-                material.SetTexture(ShaderPropertyIds.MainTex, image);
-                var next = Get(image.width, image.height);
-                Graphics.Blit(image, next, material, 0);
-                RenderTexture.ReleaseTemporary(image);
-                image = next;
+                scratch ??= Get(image.width, image.height);
+                Graphics.Blit(image, scratch, material, 0);
+                (image, scratch) = (scratch, image);
                 step *= 1.4142135f;
             }
             material.SetVector(ShaderPropertyIds.Param0, Kernel(-sign, step));
             material.SetFloat(ShaderPropertyIds.Param2, reach - (int)reach);
-            material.SetTexture(ShaderPropertyIds.MainTex, image);
-            Graphics.Blit(image, pass == 0 ? blurred : other, material, 1);
+            Graphics.Blit(image, dst, material, 1);
         }
+        if (scratch) RenderTexture.ReleaseTemporary(scratch);
         RenderTexture.ReleaseTemporary(image);
     }
 
