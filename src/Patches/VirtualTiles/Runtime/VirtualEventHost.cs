@@ -54,6 +54,8 @@ internal sealed class VirtualEventHost : IVirtualSink, IDisposable
     private GameObject shelf;
     private int shelved;
     private readonly Dictionary<long, ffxPlusBase> native = new();
+    // One bit for each command in native. Most timed events have no effect there.
+    private uint[] hosted;
     private readonly HashSet<int> tagged = new();
     private readonly List<int> hosts = new();
     private readonly Dictionary<long, ffxPlusBase> nested = new();
@@ -159,6 +161,7 @@ internal sealed class VirtualEventHost : IVirtualSink, IDisposable
             if (e.Type == E.MoveDecorations) moves++;
             if (e.Type is E.SetFilter or E.SetFilterAdvanced) filterCount++;
         }
+        hosted = new uint[(Store.Commands.Count + 31) >> 5];
         if (moves + filterCount > 0) index = new int[Store.Commands.Count];
         if (moves > 0) decorations = new VirtualDecorationScheduler(Store, index, root, moves);
         if (filterCount > 0) filters = new VirtualFilterScheduler(Store, index, root, filterCount, Filters);
@@ -255,6 +258,7 @@ internal sealed class VirtualEventHost : IVirtualSink, IDisposable
                 for (int b = 0; b < 9; b++) fx.conditionalInfo[b] = (e.ConditionalMask & (1 << b)) != 0;
             }
             native.Add(e.Key, fx);
+            hosted[e.Key >> 5] |= 1u << (int)e.Key;
         }
         hosts.Sort();
     }
@@ -302,7 +306,13 @@ internal sealed class VirtualEventHost : IVirtualSink, IDisposable
     internal void RefreshTimes()
     {
         foreach (var e in Store.Commands)
-            if (native.TryGetValue(e.Key, out var fx)) fx.startTime = e.StartTime;
+            if (Hosted(e.Key, out var fx)) fx.startTime = e.StartTime;
+    }
+
+    private bool Hosted(long key, out ffxPlusBase fx)
+    {
+        fx = null;
+        return (hosted[key >> 5] & 1u << (int)key) != 0 && native.TryGetValue(key, out fx);
     }
 
     internal void Prepare(int id)
@@ -331,9 +341,9 @@ internal sealed class VirtualEventHost : IVirtualSink, IDisposable
         var quality = full ? VisualQuality.High : c.visualQuality;
         var effects = full || phase == VirtualPhase.Scrub && !Persistence.forceVisualSettings ? VisualEffects.Full : c.visualEffects;
         bool play = phase == VirtualPhase.Scrub || !GCS.practiceMode || c.currentState < States.Fail;
-        bool hosted = native.TryGetValue(item.Key, out var fx);
+        bool effect = Hosted(item.Key, out var fx);
         if (phase == VirtualPhase.Timed) timedEffect = fx;
-        if (hosted)
+        if (effect)
         {
             if (fx.triggered || fx.runManually && item.ConditionalMask == 0) return false;
             if (play && fx.IsAllowedByVisualSettings(quality, effects)) return true;
@@ -363,7 +373,7 @@ internal sealed class VirtualEventHost : IVirtualSink, IDisposable
                 Defer(fx)) return;
             Flush();
         }
-        else if (!native.TryGetValue(item.Key, out fx)) return;
+        else if (!Hosted(item.Key, out fx)) return;
         if (nested.Count != 0 && nested.TryGetValue(item.Key, out var inner) && !inner.runOnHit) Run(inner, phase);
         if (phase == VirtualPhase.Prepare)
         {
