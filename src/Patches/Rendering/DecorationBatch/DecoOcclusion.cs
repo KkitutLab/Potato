@@ -313,7 +313,8 @@ internal static partial class DecoBatch
 #endif
             // The page order must be the draw order.
             if (!planar) { ResetOcclusion(); return; }
-            screen = Camera.projectionMatrix * Camera.worldToCameraMatrix;
+            // Flush has read this camera already.
+            screen = ReferenceEquals(Camera, pose.Camera) ? pose.Projection : Camera.projectionMatrix * Camera.worldToCameraMatrix;
             screenValid = true;
             if (screen.m20 != 0 || screen.m21 != 0 || screen.m22 == 0 || screen.m30 != 0 || screen.m31 != 0 || screen.m32 != 0 || screen.m33 != 1)
             {
