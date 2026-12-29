@@ -74,6 +74,9 @@ internal sealed class VirtualDecorationScheduler
         internal MaskingType? Mask;
         internal int? Front, Back;
 
+        internal bool Plain => !Smooth.HasValue && !MaskDepth.HasValue && !Size.HasValue && !Crop.HasValue && !Mask.HasValue &&
+            !Front.HasValue && !Back.HasValue;
+
         internal void Apply(scrDecoration d)
         {
             if (File != null)
@@ -208,6 +211,8 @@ internal sealed class VirtualDecorationScheduler
         var groups = new Dictionary<string, (int[] Ids, int First, int End)>(StringComparer.Ordinal);
         var ids = new Dictionary<scrDecoration, int>();
         var list = new List<scrDecoration>();
+        // Moves that only set the same image share one object.
+        var images = new Dictionary<string, ImageChange>(StringComparer.Ordinal);
         int Id(scrDecoration d)
         {
             if (ids.TryGetValue(d, out int n)) return n;
@@ -264,7 +269,8 @@ internal sealed class VirtualDecorationScheduler
             move.End = group.End;
             move.Targets = group.Ids;
             if (!ready) Copy(ref move);
-            if (move.Image?.File != null)
+            if (move.Image?.File != null && move.Image.Plain && !images.TryAdd(move.Image.File, move.Image)) move.Image = images[move.Image.File];
+            else if (move.Image?.File != null)
             {
                 move.Image.Generation = LevelLifecycle.DecorationGeneration;
                 decoder.decManager.imageHolder.customSprites.TryGetValue(move.Image.File, out move.Image.Sprite);
