@@ -51,7 +51,6 @@ internal static class FixedFrameOverhead
         shown.Clear();
         sampled = null;
         finished = null;
-        source = null;
     }
 
     private static IEnumerable<CodeInstruction> Shadows(IEnumerable<CodeInstruction> instructions) =>
