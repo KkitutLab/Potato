@@ -323,7 +323,6 @@ public sealed partial class DOTweenBatchAndHudHandlesModule
         playing.Clear();
         pooled.Clear();
         textFrame = -1;
-        textCursor = 0;
         frameText = null;
         framePool = null;
     }

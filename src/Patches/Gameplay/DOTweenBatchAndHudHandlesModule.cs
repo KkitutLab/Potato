@@ -75,7 +75,7 @@ public sealed partial class DOTweenBatchAndHudHandlesModule : IPotatoModule
     private static int cursor;
     private static int level;
     private static bool sized;
-    private static int textFrame = -1, tickFrame = -1, textCursor;
+    private static int textFrame = -1, tickFrame = -1;
     private static scrHitTextMesh frameText;
     private static scrHitErrorMeter frameMeter;
     private static bool fastMeterReset;
@@ -187,15 +187,10 @@ public sealed partial class DOTweenBatchAndHudHandlesModule : IPotatoModule
                 planet.transform.position + ADOBase.controller.camy.transform.up;
             return null;
         }
-        int len = meshes.Length;
-        int start = (uint)textCursor < (uint)len ? textCursor : 0;
-        for (int n = 0; n < len; n++)
+        // The first free label is one that was shown before. A new one has to build its text.
+        foreach (var mesh in meshes)
         {
-            int idx = start + n;
-            if (idx >= len) idx -= len;
-            var mesh = meshes[idx];
             if (!available(mesh)) continue;
-            textCursor = idx + 1;
             if (merge)
             {
                 framePool = meshes;
