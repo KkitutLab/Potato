@@ -19,29 +19,31 @@ public sealed class GcStutterManagerModule : IPotatoModule
     private static long baseline;
     private static double started;
     private static bool conflict = true;
-    internal static bool HasConflict => conflict;
+    // Another mod sets the collector itself. A hook in scnGame stops only the work of this module.
+    internal static bool HasConflict { get; private set; } = true;
 
     internal static void CheckOwners()
     {
-        conflict = true;
+        conflict = HasConflict = true;
         try { conflict = HasForeignGc(); }
         catch (Exception e) { Main.Warn($"Cannot verify GC ownership: {e.Message}"); }
-        if (conflict)
-        {
-            GcPace.End();
-            Restore();
-        }
+        if (HasConflict) GcPace.End();
+        if (conflict) Restore();
     }
 
     private static bool HasForeignGc()
     {
+        bool collector = false, scene = false;
         foreach (var method in Harmony.GetAllPatchedMethods())
         {
-            if ((method.DeclaringType == typeof(GarbageCollector) || method.DeclaringType == typeof(GC) ||
-                method.DeclaringType == typeof(scnGame) && method.Name is "LoadLevel" or "Update") &&
-                !RenderGuard.Exclusive(method)) return true;
+            bool direct = method.DeclaringType == typeof(GarbageCollector) || method.DeclaringType == typeof(GC);
+            if (!direct && !(method.DeclaringType == typeof(scnGame) && method.Name is "LoadLevel" or "Update") ||
+                RenderGuard.Exclusive(method)) continue;
+            if (direct) collector = true;
+            else scene = true;
         }
-        return false;
+        HasConflict = collector;
+        return collector || scene;
     }
 
     public void OnResetCaches()

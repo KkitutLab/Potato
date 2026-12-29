@@ -20,7 +20,7 @@ internal static class GcPace
     internal static void Tick(scrController controller)
     {
         bool now = Main.Settings.GcAndResourceSweepOpt && !Main.Settings.ExperimentalDeferGcInPlay &&
-            !GcStutterManagerModule.HasConflict && Application.isFocused &&
+            !GcStutterManagerModule.HasConflict &&
             controller && !controller.paused && controller.gameworld &&
             controller.stateMachine?.GetState() is States.Countdown or States.Checkpoint or States.PlayerControl;
         if (now != playing)
