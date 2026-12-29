@@ -21,6 +21,15 @@ internal sealed partial class VirtualFloorStore
         return StaticBody(id);
     }
 
+    // True when the floor's checkpoint is far behind the activated ranges. The next sample then replays its history.
+    internal bool Lags(int id)
+    {
+        const int slack = 48;
+        if (serial <= slack || capped || linked || channelPages[(id >> 5) & 255] is not { } page) return false;
+        ref var last = ref page[id & 31];
+        return last.Key != id + 1 || last.Epoch != Revision - serial || serial - last.Serial > slack;
+    }
+
     // The colour that Eval gives while the tile's checkpoint is current. False needs a full sample.
     internal bool TryTint(int id, double song, out Color color)
     {
@@ -129,8 +138,32 @@ internal sealed partial class VirtualFloorRenderer
         for (int i = 0; i < count; i++)
             if (Woven(leaves[i].First)) WeaveLeaf(leaves[i].First, leaves[i].End, song, clock);
         LeaveScreen(song);
+        Freshen(count, ADOBase.controller.currentSeqID, song);
         Remember(view, frame);
         return complete;
+    }
+
+    private int freshened;
+    private double freshSong;
+
+    // One event can dirty every floor of the track. Sample up to 250 lagging floors a second, so that such a frame doesn't
+    // replay them all. This moves checkpoints alone. Holds are out, because sampling one asks for its proxy.
+    private void Freshen(int count, int current, double song)
+    {
+        double passed = song - freshSong;
+        if (passed >= 0 && passed < .004) return;
+        freshSong = song;
+        int most = passed > 0 && passed < .016 ? (int)(passed * 250) : 4;
+        // Soon new to the screen.
+        int ahead = (current / BoundsHierarchy.LeafSize + 1) * BoundsHierarchy.LeafSize;
+        for (int looked = 0, done = 0; looked < 16 && done < most; looked++)
+        {
+            int at = freshened++ & int.MaxValue, leaf = at / BoundsHierarchy.LeafSize % (count + 1);
+            int id = (leaf == count ? ahead : leaves[leaf].First) + at % BoundsHierarchy.LeafSize;
+            if (id >= store.Count || !store.Lags(id) || store.Interleaves(id) || Fixed(id)) continue;
+            SampleTint(id, song);
+            done++;
+        }
     }
 
     private bool InstanceRange(int first, int end, double song, int depth)
