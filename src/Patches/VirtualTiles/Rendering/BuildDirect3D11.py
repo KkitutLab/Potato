@@ -47,6 +47,25 @@ rendering = root.parents[1] / "Rendering"
 images = rendering / "DecorationBatch"
 includes = [images / "DecoQuad.hlsl"]
 shaders = {"MotionBlur": (rendering / "FilterRenderOpt/MotionBlur.shader").read_text()}
+# One pass for each run of filters and each way to round. The shorter run of a longer one has to exist too.
+join = (rendering / "FilterRenderOpt/FilterJoin.shader").read_text()
+passes = []
+for rounding in range(3):
+    for run in "SG SN GN SGN PC HC BC BP BPC FS FG FN FSG FGN AC AP XG XN XGN".split():
+        colour = f"{run[0]}(uv)" if run[0] in "HBFAX" else f"{run[0]}(TEX(uv), _Steps[0], uv)"
+        for step, name in enumerate(run[1:], 0 if run[0] in "HBFAX" else 1):
+            colour = f"{name}(Store{rounding}({colour}), _Steps[{step}], uv)"
+        passes.append(f"""        Pass {{
+            Name "{run}{rounding}"
+            HLSLPROGRAM
+            #pragma vertex vert_img
+            #pragma fragment frag
+            #pragma target 4.0
+            float4 frag(v2f_img i) : SV_Target {{ float2 uv = i.uv; return {colour}; }}
+            ENDHLSL
+        }}""")
+shaders["FilterJoin"] = join.replace("PASSES\n", "\n".join(passes) + "\n")
+assert shaders["FilterJoin"] != join
 # DecoLegacy for draws with few images, without and with the lookup of empty parts.
 legacy = (images / "DecoLegacy.shader").read_text()
 for cells, name in enumerate(("DecoPlain", "DecoCells")):

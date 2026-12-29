@@ -11,14 +11,16 @@ namespace Potato;
 
 // Draws the main camera's filters with fewer passes. A filter that changes nothing rests: the picture stays in its image
 // until a filter needs it. Runs of adjacent pixel-local filters join in one pass. Only the first filter of a run may read
-// other pixels, because its source is a finished image. Each program is used only after its output matched the game's own
+// other pixels, because its source is a finished image. On Direct3D 11 every run has a program of its own. Each program is used only after its output matched the game's own
 // shaders in every channel on this GPU. FilterPlan decides, this class owns the images.
 internal static class FilterFusion
 {
     // Steps 1 to 5 match Step in FilterFuse.glsl. Aberration at offset 0 copies its source and needs no step.
-    private const int Sepia = 1, Gray = 2, Contrast = 3, Grain = 4, Gaussian = 5, Aberration = 6;
+    private const int Sepia = 1, Gray = 2, Contrast = 3, Grain = 4, Gaussian = 5, Aberration = 6, Posterize = 7;
     // First filters. The program index is the kind minus Tv plus 1.
-    private const int Tv = 11, Sharpen = 12, Bloom = 13;
+    private const int Tv = 11, Sharpen = 12, Bloom = 13, FishEye = 14, Compression = 15;
+    // The kinds as FilterJoin.shader names them.
+    private const string Letters = " SGCN AP    HBFX";
     // 0 is a filter without a program, Foreign an effect without our hook.
     private const int Foreign = -1;
     private const int Programs = 4;
@@ -30,12 +32,15 @@ internal static class FilterFusion
         [typeof(CameraFilterPackLegacy_Blur_GaussianBlur)] = Gaussian,
         [typeof(CameraFilterPackLegacy_Color_Chromatic_Aberration)] = Aberration,
         [typeof(CameraFilterPackLegacy_TV_80)] = Tv,
-        [typeof(CameraFilterPackLegacy_Sharpen_Sharpen)] = Sharpen, [typeof(VideoBloom)] = Bloom
+        [typeof(CameraFilterPackLegacy_Sharpen_Sharpen)] = Sharpen, [typeof(VideoBloom)] = Bloom,
+        [typeof(CameraFilterPackLegacy_TV_Posterize)] = Posterize,
+        [typeof(CameraFilterPackLegacy_Distortion_FishEye)] = FishEye,
+        [typeof(CameraFilterPackLegacy_TV_CompressionFX)] = Compression
     };
     private static readonly string[] shaderNames =
     {
         null, "Color_Sepia", "Color_GrayScale", "Color_Contrast", "Film_Grain", "Blur_GaussianBlur",
-        "Color_Chromatic_Aberration", null, null, null, null, "TV_80", "Sharpen_Sharpen"
+        "Color_Chromatic_Aberration", "TV_Posterize", null, null, null, "TV_80", "Sharpen_Sharpen", null, "Distortion_FishEye", "TV_CompressionFX"
     };
 
     private struct Slot
@@ -59,8 +64,11 @@ internal static class FilterFusion
     private static readonly Dictionary<Type, Meta> meta = new();
     private static readonly Dictionary<Type, Slot> types = new();
     private static readonly List<MonoBehaviour> scan = new(64);
-    private static readonly Shader[] originals = new Shader[Bloom + 1];
+    private static readonly Shader[] originals = new Shader[Compression + 1];
     private static readonly Material[] programs = new Material[Programs];
+    // Direct3D 11 only. The passes of this material by the kinds of their runs.
+    private static Material join;
+    private static Dictionary<int, int> joins;
     private static readonly RenderTexture[] images = new RenderTexture[2];
     private static readonly Vector4[] head = new Vector4[2], steps = new Vector4[FilterPlan.Limit];
     private static readonly int headId = Shader.PropertyToID("_Head"), stepsId = Shader.PropertyToID("_Steps"),
@@ -112,14 +120,19 @@ internal static class FilterFusion
 
     private static void Load()
     {
-        // FilterFusionTest checks these far more strictly than a small self-test would.
-        var shaders = GpuPrograms.Load(FilterFuseProgram.Bundle, _ => true,
-            "filterfuse0", "filterfuse1", "filterfuse2", "filterfuse3");
-        if (shaders == null) return;
         for (int i = 0; i < shaderNames.Length; i++)
             if (shaderNames[i] != null) originals[i] = Shader.Find("CameraFilterPackLegacy/" + shaderNames[i]);
         // No name finds this one. Without the component, the program fails its test and stays unused.
         originals[Bloom] = scrCamera.instance && scrCamera.instance.TryGetComponent(out VideoBloom bloom) && bloom.videoBloomShader ? bloom.videoBloomShader : null;
+        if (SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D11)
+        {
+            LoadJoins();
+            return;
+        }
+        // FilterFusionTest checks these far more strictly than a small self-test would.
+        var shaders = GpuPrograms.Load(FilterFuseProgram.Bundle, _ => true,
+            "filterfuse0", "filterfuse1", "filterfuse2", "filterfuse3");
+        if (shaders == null) return;
         for (int i = 0; i < Programs; i++)
             programs[i] = new Material(shaders[i]) { hideFlags = HideFlags.HideAndDontSave };
         var clock = System.Diagnostics.Stopwatch.StartNew();
@@ -136,6 +149,28 @@ internal static class FilterFusion
         if (!Ready) Main.Warn($"Filters stay separate: the self-test failed on {SystemInfo.graphicsDeviceType}.");
         Main.Log($"Filter fusion self-test: {FilterFusionTest.Differing} differing channels of {FilterFusionTest.Compared}, " +
             $"exact programs {Convert.ToString(exact, 2).PadLeft(Programs, '0')}, {clock.ElapsedMilliseconds} ms");
+    }
+
+    // The program that chooses its steps while it runs takes longer here than the separate passes.
+    private static void LoadJoins()
+    {
+        if (GpuPrograms.LoadDirect3D11(_ => true, "filterjoin") is not { } shaders) return;
+        join = new Material(shaders[0]) { hideFlags = HideFlags.HideAndDontSave };
+        join.SetVector("_Exact", new Vector4(1, 8388608, 8388608, -1f / 8192));
+        var runs = new Dictionary<int, int>();
+        for (int i = 0; i < join.passCount; i++)
+        {
+            int run = 0;
+            string name = join.GetPassName(i);
+            for (int k = 0; k < name.Length - 1; k++) run = run << 4 | Letters.IndexOf(name[k]);
+            // The last character is the way to round.
+            runs.Add(run << 4 | name[^1] - '0', i);
+        }
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        joins = FilterFusionTest.Joins(join, runs, originals);
+        Ready = joins.Count != 0;
+        if (!Ready) Main.Warn("Filters stay separate: the self-test failed.");
+        Main.Log($"Filter fusion self-test: {joins.Count} of {runs.Count / 3} runs exact, {clock.ElapsedMilliseconds} ms");
     }
 
     internal static void Forget()
@@ -159,6 +194,9 @@ internal static class FilterFusion
             if (programs[i]) UnityEngine.Object.DestroyImmediate(programs[i]);
             programs[i] = null;
         }
+        if (join) UnityEngine.Object.DestroyImmediate(join);
+        join = null;
+        joins = null;
     }
 
     private static void Release(ref RenderTexture image)
@@ -289,7 +327,8 @@ internal static class FilterFusion
 
     private static void Submit(int index, int end, RenderTexture source, RenderTexture output)
     {
-        int count = 0, program = 0;
+        int count = 0, run = 0;
+        var material = joins != null ? join : programs[0];
         RenderTexture blurred = null, other = null;
         for (int i = index; i < end; i++)
         {
@@ -297,15 +336,16 @@ internal static class FilterFusion
             ref var slot = ref slots[passes[i].Slot];
             // Each filter advances its own time when its turn comes.
             float time = slot.Time == null ? 0 : Next(slot.Time(slot.Effect));
-            if (slot.Kind >= Tv)
+            run = run << 4 | slot.Kind;
+            if (slot.Kind >= Tv || joins != null && slot.Kind == Aberration)
             {
-                program = slot.Kind - Tv + 1;
-                Head(slot.Effect, time, source);
+                if (joins == null) material = programs[slot.Kind - Tv + 1];
+                Head(slot.Effect, slot.Kind, time, source);
                 if (slot.Effect is VideoBloom bloom)
                 {
                     FilterChain.Glow(bloom, source, out blurred, out other);
-                    programs[program].SetTexture(medium, blurred);
-                    programs[program].SetTexture(large, other);
+                    material.SetTexture(medium, blurred);
+                    material.SetTexture(large, other);
                 }
                 continue;
             }
@@ -314,23 +354,23 @@ internal static class FilterFusion
             steps[count++] = step;
             if (slot.Kind == Gaussian) steps[count++] = step;
         }
-        Draw(programs[program], source, output, count, head, steps);
+        Draw(material, source, output, count, head, steps, joins != null ? joins[run] : -1);
         if (blurred) RenderTexture.ReleaseTemporary(blurred);
         if (other) RenderTexture.ReleaseTemporary(other);
     }
 
     internal static void Draw(Material material, Texture source, RenderTexture output, int count,
-        Vector4[] first, Vector4[] list)
+        Vector4[] first, Vector4[] list, int pass = -1)
     {
         material.SetVectorArray(headId, first);
         if (count != 0) material.SetVectorArray(stepsId, list);
-        material.SetFloat(countId, count);
-        Graphics.Blit(source, output, material);
+        if (pass < 0) material.SetFloat(countId, count);
+        Graphics.Blit(source, output, material, pass);
     }
 
-    private static void Head(MonoBehaviour effect, float time, RenderTexture source)
+    private static void Head(MonoBehaviour effect, int kind, float time, RenderTexture source)
     {
-        head[0] = new Vector4(time, 0);
+        head[0] = new Vector4(time, kind is Tv or Bloom ? 0 : Value(effect, kind));
         head[1] = new Vector4(source.width, source.height);
         if (effect is CameraFilterPackLegacy_Sharpen_Sharpen s) head[0] = new Vector4(time, s.Value, s.Value2);
         if (effect is not VideoBloom bloom) return;
@@ -346,6 +386,10 @@ internal static class FilterFusion
         Contrast => ((CameraFilterPackLegacy_Color_Contrast)effect).Contrast,
         Grain => ((CameraFilterPackLegacy_Film_Grain)effect).Value,
         Gaussian => ((CameraFilterPackLegacy_Blur_GaussianBlur)effect).Size,
+        Posterize => ((CameraFilterPackLegacy_TV_Posterize)effect).Posterize,
+        Sharpen => ((CameraFilterPackLegacy_Sharpen_Sharpen)effect).Value,
+        FishEye => ((CameraFilterPackLegacy_Distortion_FishEye)effect).Distortion,
+        Compression => ((CameraFilterPackLegacy_TV_CompressionFX)effect).Parasite,
         _ => ((CameraFilterPackLegacy_Color_Chromatic_Aberration)effect).Offset
     };
 
@@ -359,22 +403,38 @@ internal static class FilterFusion
         CameraFilterPackLegacy_Color_Chromatic_Aberration e => e.SCShader,
         CameraFilterPackLegacy_TV_80 e => e.SCShader,
         CameraFilterPackLegacy_Sharpen_Sharpen e => e.SCShader,
+        CameraFilterPackLegacy_TV_Posterize e => e.SCShader,
+        CameraFilterPackLegacy_Distortion_FishEye e => e.SCShader,
+        CameraFilterPackLegacy_TV_CompressionFX e => e.SCShader,
         VideoBloom e => e.videoBloomShader,
         _ => null
     };
 
     private static bool Local(in Slot slot)
     {
-        if (slot.Kind is < Sepia or > Aberration || !ReferenceEquals(ShaderOf(slot.Effect), originals[slot.Kind])) return false;
+        if (slot.Kind is < Sepia or > Posterize || !ReferenceEquals(ShaderOf(slot.Effect), originals[slot.Kind])) return false;
         float value = Value(slot.Effect, slot.Kind);
-        return slot.Kind >= Gaussian ? value == 0 : float.IsFinite(value);
+        return slot.Kind switch
+        {
+            // At rest they only copy. That gets no program of its own.
+            Gaussian or Aberration => joins == null && value == 0,
+            Posterize => joins != null && float.IsFinite(value) && value != 0,
+            _ => float.IsFinite(value)
+        };
     }
 
     private static bool Starts(in Slot slot, RenderTexture source)
     {
+        if (slot.Kind < Tv && (joins == null || slot.Kind != Aberration)) return false;
         // Other offsets sample between pixels, where a few of them round differently on NVIDIA.
-        if (slot.Kind < Tv || slot.Effect is CameraFilterPackLegacy_Sharpen_Sharpen { Value2: not (0f or 1f) }) return false;
-        return programs[slot.Kind - Tv + 1] is not null && ReferenceEquals(ShaderOf(slot.Effect), originals[slot.Kind]) &&
+        if (slot.Effect is CameraFilterPackLegacy_Sharpen_Sharpen { Value2: not (0f or 1f) }) return false;
+        if (joins != null)
+        {
+            // No run starts with the old television: a few of its pixels round differently on NVIDIA.
+            if (slot.Kind == Tv || slot.Kind != Bloom && !float.IsFinite(Value(slot.Effect, slot.Kind))) return false;
+        }
+        else if (slot.Kind > Bloom || programs[slot.Kind - Tv + 1] is null) return false;
+        return ReferenceEquals(ShaderOf(slot.Effect), originals[slot.Kind]) &&
             (slot.Effect is not VideoBloom bloom || FilterChain.Glows(bloom, source));
     }
 
@@ -507,14 +567,15 @@ internal static class FilterFusion
             ref var slot = ref slots[passes[i].Slot];
             passes[i].Kind = slot.Kind == Foreign ? FilterPlan.Kind.Foreign :
                 usable ? Classify(slot, careful, source) : FilterPlan.Kind.Plain;
-            passes[i].Steps = slot.Kind switch { Gaussian => 2, >= Sepia and <= Grain => 1, _ => 0 };
+            passes[i].Steps = slot.Kind switch { Gaussian => 2, >= Sepia and <= Grain or Posterize => 1, _ => 0 };
+            passes[i].Code = slot.Kind;
             careful |= slot.Careful;
         }
         plan = new FilterPlan
         {
             // Unity takes back the source of every effect but the first.
             Held = usable && index == 0 ? FilterPlan.Place.First : FilterPlan.Place.Unity,
-            Own = usable, Loop = source == target,
+            Own = usable, Loop = source == target, Runs = joins,
             Final = usable && Stores(target) && target.graphicsFormat == source.graphicsFormat && Fits(source, null)
         };
         return index;
