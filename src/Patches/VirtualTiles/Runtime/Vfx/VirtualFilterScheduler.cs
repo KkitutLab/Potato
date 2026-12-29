@@ -33,6 +33,14 @@ internal sealed class VirtualFilterScheduler
         internal int Slot = -1;
         internal bool Enable, Immediate;
 
+        // Each one is a new compiled method, and every start needs the same ones.
+        private static readonly Dictionary<FieldInfo, Delegate> accessors = new();
+        private static AccessTools.FieldRef<object, T> Access<T>(FieldInfo field)
+        {
+            if (!accessors.TryGetValue(field, out var access)) accessors.Add(field, access = AccessTools.FieldRefAccess<object, T>(field));
+            return (AccessTools.FieldRef<object, T>)access;
+        }
+
         internal void Bind(MonoBehaviour component, FieldInfo field)
         {
             Name = field.Name;
@@ -40,26 +48,26 @@ internal sealed class VirtualFilterScheduler
             Unit = RDEditorUtils.UnitMultiplier(RDEditorUtils.FilterFieldToUnit(RDEditorUtils.TypeToPropertyType(Type), Name));
             if (Type == typeof(float))
             {
-                var access = AccessTools.FieldRefAccess<object, float>(field);
+                var access = Access<float>(field);
                 Read = () => new Vector4(access(component), 0);
                 Write = v => access(component) = v.x;
             }
             else if (Type == typeof(int))
             {
-                var access = AccessTools.FieldRefAccess<object, int>(field);
+                var access = Access<int>(field);
                 Read = () => new Vector4(access(component), 0);
                 Write = v => access(component) = Mathf.RoundToInt(v.x);
             }
             else if (Type == typeof(Color))
             {
-                var access = AccessTools.FieldRefAccess<object, Color>(field);
+                var access = Access<Color>(field);
                 Default = Color.white;
                 Read = () => access(component);
                 Write = v => access(component) = v;
             }
             else
             {
-                var access = AccessTools.FieldRefAccess<object, Vector2>(field);
+                var access = Access<Vector2>(field);
                 Read = () => access(component);
                 Write = v => access(component) = v;
             }

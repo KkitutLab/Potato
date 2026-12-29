@@ -123,6 +123,8 @@ internal sealed partial class EditorSession
         private readonly List<VirtualFloorStore.SourceStamp> rows;
         private readonly HashSet<scrDecoration> dirty = new();
         private bool partial;
+        // Several steps of one start ask in the same frame. The files need one look then.
+        private int checkedFrame = -1;
 
         internal PlayAssets(EditorSession session)
         {
@@ -189,22 +191,26 @@ internal sealed partial class EditorSession
                     return false;
                 foreach (var e in document.Facade.levelEvents) if (!rows[i++].Matches(e)) return false;
                 foreach (var e in document.Facade.settings) if (!rows[i++].Matches(e)) return false;
+                bool look = checkedFrame != Time.frameCount;
                 string directory = Path.GetDirectoryName(path);
-                var times = new List<(string Path, DateTime Time)>(sprites.Count + textures.Count + files.Count);
+                var times = new List<(string Path, DateTime Time)>(look ? sprites.Count + textures.Count + files.Count : 0);
                 foreach (var pair in sprites)
                 {
                     if (!holder.customSprites.TryGetValue(pair.Key, out var sprite) || sprite != pair.Value ||
                         sprite == null || !sprite.sprite || !sprite.texture) return false;
-                    times.Add((Path.Combine(directory, pair.Key), sprite.fileLastModified));
+                    if (look) times.Add((Path.Combine(directory, pair.Key), sprite.fileLastModified));
                 }
                 foreach (var pair in textures)
                 {
                     if (!holder.customTextures.TryGetValue(pair.Key, out var texture) || texture != pair.Value ||
                         texture == null || !texture.texture) return false;
-                    times.Add((Path.Combine(directory, pair.Key), texture.fileLastModified));
+                    if (look) times.Add((Path.Combine(directory, pair.Key), texture.fileLastModified));
                 }
+                if (!look) return true;
                 foreach (var pair in files) times.Add((pair.Key, pair.Value));
-                return Unchanged(times);
+                if (!Unchanged(times)) return false;
+                checkedFrame = Time.frameCount;
+                return true;
             }
             catch (Exception) { return false; }
         }
