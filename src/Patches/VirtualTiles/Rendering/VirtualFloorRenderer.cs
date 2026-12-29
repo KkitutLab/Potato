@@ -352,11 +352,10 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
             size.Equals(dimensions) && lastFilter == filter && lastStyle == style && lastPortal == portal &&
             lastOffsets == offsets && lastComments == comments && ((mask ^ layers) & (1 << top.Layer)) == 0;
         if (!geometry) InvalidatePages();
-        // The records hold only floors and top lights, and geometry covers the layer of the lights.
-        bool paint = geometry && ((mask ^ layers) & (1 << floorLayer)) == 0 && pixelWidth == width && pixelHeight == height &&
+        bool paint = geometry && mask == layers && pixelWidth == width && pixelHeight == height &&
             animateSpeed == animation && lastCheckpoint == GCS.checkpointNum && lastNumbers == numbers && lastSwirl == GCS.FOOL_SWIRL &&
             lastGimmicks == hidden && lastVfx.Equals(vfx) && lastTrial == trial && lastPure == pure;
-        bool compatible = paint && mask == layers && lastRevision == store.Revision && lastPack == pack;
+        bool compatible = paint && lastRevision == store.Revision && lastPack == pack;
         if (!paint) paintEpoch++;
         bool sameTick = !editing && replayPass && frame == replayFrame && lastHit == hit &&
             replaySong == songTime && replayVersion == store.FrameVersion;

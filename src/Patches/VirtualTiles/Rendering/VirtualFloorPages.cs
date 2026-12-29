@@ -215,20 +215,15 @@ internal sealed partial class VirtualFloorRenderer
         bool all = !page.Ready || page.Epoch != paintEpoch;
         if (!all && !same)
         {
-            Span<uint> edge = stackalloc uint[1], tint = stackalloc uint[FloorPage.Words], unused = stackalloc uint[1],
-                paint = stackalloc uint[FloorPage.Words];
+            Span<uint> edge = stackalloc uint[1], tint = stackalloc uint[FloorPage.Words], unused = stackalloc uint[1];
             int bodyWords = (bodies + 31) / 32;
             if (bodyWords < FloorPage.Words) dirty.Slice(bodyWords).Clear();
-            all = !store.TryPoseChanges(page.Pose, song, page.First, page.End, dirty.Slice(0, bodyWords), tint, paint) ||
+            all = !store.TryPoseChanges(page.Pose, song, page.First, page.End, dirty.Slice(0, bodyWords), tint) ||
                 count > bodies && !store.TryPoseChanges(page.Pose, song, page.End, page.LightEnd, edge, unused);
             for (int i = bodies; !all && i < count; i++)
                 if ((edge[0] & (1u << (i - bodies))) != 0) dirty[i >> 5] |= 1u << i;
             if (!all)
-                for (int word = 0; word < bodyWords; word++)
-                {
-                    page.Deferred[word] |= tint[word];
-                    page.Stale[word] |= paint[word];
-                }
+                for (int word = 0; word < bodyWords; word++) page.Deferred[word] |= tint[word];
         }
         else if (!all) dirty.Clear();
         if (all)
@@ -270,7 +265,6 @@ internal sealed partial class VirtualFloorRenderer
                 FloorGpuStats.Sampled++;
                 if (Interferes(page, id, pose)) return Break(page, id, false, song);
             }
-        if (!all) Repaint(page, dirty);
         // A colour that changes off screen can wait. The tile's geometry is current, so any camera can test it.
         Span<uint> tinted = stackalloc uint[FloorPage.Words];
         tinted.Clear();
@@ -343,7 +337,6 @@ internal sealed partial class VirtualFloorRenderer
         FloorGpuStats.Leave(Stage.Sample);
         FloorGpuStats.Sampled++;
         FloorPage.Set(page.Deferred, i, false);
-        FloorPage.Set(page.Stale, i, false);
         page.Idle &= ~(1 << (i >> 5));
         bool drawable = Drawable(pose), visible = drawable && pose.Opacity > 0;
         if (visible && (floor.IsPortal || pose.Icon == FloorIcon.Portal)) return Break(page, id, true, song);
@@ -414,29 +407,6 @@ internal sealed partial class VirtualFloorRenderer
         if (light) lamp.Place(glow);
         Lamp(page, i, ref lamp);
         return true;
-    }
-
-    // A recoloured tile that is off screen can wait too, once its light has nothing left to do there.
-    // Its box is current except for the style, which changes the size of a body by a few percent.
-    private void Repaint(FloorPage page, Span<uint> dirty)
-    {
-        for (int word = 0; word < FloorPage.Words; word++)
-        {
-            uint bits = page.Stale[word] & ~dirty[word];
-            for (; bits != 0; bits &= bits - 1)
-            {
-                int i = word * 32 + FloorInstances.Low(bits);
-                ref var s = ref page.Slots[i];
-                bool now = s.Style == TrackStyle.Gems || s.Shown && !Beyond(s.BodyCenter, 2 * s.BodyExtent) ||
-                    s.LightOn && !Beyond(s.LightCenter, 2 * s.LightExtent);
-                if (!now && s.Tracked)
-                {
-                    CatchUp(page, ref s, page.First + i);
-                    now = s.LightFrame >= pageFrame - 1;
-                }
-                if (now) dirty[word] |= bits & (0 - bits);
-            }
-        }
     }
 
     // Everything but the body's colour is current.
@@ -571,10 +541,9 @@ internal sealed partial class VirtualFloorRenderer
 
     private void CatchUp(FloorPage page, ref FloorPage.Slot s, int id)
     {
-        if (!lights.TryGetValue(id, out var light)) return;
-        // Another page or the dynamic path can have shown the light while this page was not drawn.
+        if (page.LastFrame < pageFrame - 1 || !lights.TryGetValue(id, out var light)) return;
         int seen = light.Seen;
-        if (page.LastFrame >= pageFrame - 1) foreach (ref var pass in passes.AsSpan())
+        foreach (ref var pass in passes.AsSpan())
             if (pass.Frustum != null && pass.Frame > seen && pass.Frame >= pageFrame - 1 && pass.Frame <= page.LastFrame &&
                 Exposed(pass.Frustum, s)) seen = pass.Frame;
         s.LightFrame = seen;

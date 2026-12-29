@@ -109,7 +109,6 @@ internal sealed partial class VirtualFixture
         {
             if (advance) Frame++;
             Tree.Begin(view, song, 0);
-            AccessTools.Method(typeof(VirtualFloorRenderer), "Side").Invoke(Renderer, new object[] { view });
             Data.BeginPass();
             Set("pageFrame", Frame);
             Set("packedCount", 0);
@@ -720,19 +719,13 @@ internal sealed partial class VirtualFixture
             s.Add(Move45(at, first, last, new Vector2(random.Next(-3, 4), random.Next(-3, 4)), random.Next(0, 5) * .5f,
                 i % 2 == 0 ? Ease.InOutSine : Ease.OutBack), 10 + 2 * i);
             if (i % 5 == 4) s.Add(Pulse45(at, first, last), 11 + 2 * i);
-            else s.Add(Recolor45(at, first, last, i % 3 == 0 ? "ff0000" : "00ff7f80", i % 4 == 0 ? TrackStyle.Neon : i % 8 == 1 ? TrackStyle.Gems : TrackStyle.Standard,
+            else s.Add(Recolor45(at, first, last, i % 3 == 0 ? "ff0000" : "00ff7f80", i % 4 == 0 ? TrackStyle.Neon : TrackStyle.Standard,
                 random.Next(0, 3) * .5f), 11 + 2 * i);
-        }
-        // Recolours of tiles that are drawn just outside the camera, and of tiles that just left it.
-        for (int i = 0; i < 30; i++)
-        {
-            int at = 3 + i * 2, first = Math.Max(0, at + (i % 2 == 0 ? 7 : -9));
-            s.Add(Recolor45(at, first, first + 5, i % 3 == 0 ? "3060ff" : "ffcc00", (TrackStyle)(i % 5), i % 4 * .25f), 200 + i);
         }
         Build(s);
         Pages45 sparse = null, full = null;
         Dictionary<int, Light> reference = null;
-        long sparseSamples = 0, fullSamples = 0, compared = 0, lamps = 0, deferred = 0, stale = 0, staleShown = 0;
+        long sparseSamples = 0, fullSamples = 0, compared = 0, lamps = 0, deferred = 0;
         int splits = 0;
         void Restart(double song)
         {
@@ -764,7 +757,7 @@ internal sealed partial class VirtualFixture
             for (int k = 0; k < a.Count; k++)
             {
                 var (p, q) = (a[k], b[k]);
-                Check(p.Bounds.Equals(q.Bounds) || p.Empty && q.Empty || p.Stale.Any(bits => bits != 0), "page bounds at " + song);
+                Check(p.Bounds.Equals(q.Bounds) || p.Empty && q.Empty, "page bounds at " + song);
                 for (int id = p.First; id < p.LightEnd; id++)
                 {
                     int i = id - p.First;
@@ -774,21 +767,6 @@ internal sealed partial class VirtualFixture
                         var x = sparse.Body(p, id);
                         var y = full.Body(q, id);
                         bool shown = ((int)x.Paint.z & 1) != 0;
-                        // Outside this camera, a recoloured tile may wait with all but its place.
-                        if ((p.Stale[i >> 5] & (1u << i)) != 0)
-                        {
-                            ref var tile = ref p.Slots[i];
-                            ref var fresh = ref q.Slots[i];
-                            Check(tile.Shown == fresh.Shown && tile.LightOn == fresh.LightOn, $"recoloured tile {id} shown at {song}");
-                            Check(!(fresh.Shown && sparse.Tree.Frustum.Project(new Bounds(fresh.BodyCenter, 2 * fresh.BodyExtent), out _)) &&
-                                !(fresh.LightOn && sparse.Tree.Frustum.Project(new Bounds(fresh.LightCenter, 2 * fresh.LightExtent), out _)),
-                                $"old paint on screen {id} at {song}");
-                            if (!x.Equals(y)) stale++;
-                            if (shown) staleShown++;
-                            Check(!shown || x.Row0.Equals(y.Row0) && x.Row1.Equals(y.Row1) && x.Row2.Equals(y.Row2),
-                                $"recoloured tile {id} moved at {song}");
-                            goto Lights;
-                        }
                         // Only the colour of a tile outside this camera may be old.
                         if (shown && (p.Deferred[i >> 5] & (1u << i)) != 0)
                         {
@@ -806,7 +784,6 @@ internal sealed partial class VirtualFixture
                             compared++;
                         }
                     }
-                Lights:
                     if (!(pose.Opacity > 0) || !seen.Add(id)) continue;
                     // Reference: 4.4's test of every floor, every frame.
                     ref var slot = ref p.Slots[i];
@@ -859,8 +836,8 @@ internal sealed partial class VirtualFixture
         Check(backs > 300 && backSamples * frames < 2 * sparseSamples * backs,
             $"a step back samples {backSamples / backs} floors, an average frame {sparseSamples / frames}");
         long forward = compared;
-        Check(forward > 50000 && lamps > 10000 && deferred > 10000 && staleShown > 200, $"sparse coverage {forward} bodies, {lamps} lights, {deferred} deferred, {stale} stale, {staleShown} shown");
-        Console.WriteLine($"4.5 sparse records: {forward:N0} bodies and {lamps:N0} lights equal fresh samples, {deferred:N0} colours and {stale:N0} recolours waited off screen; " +
+        Check(forward > 50000 && lamps > 10000 && deferred > 10000, $"sparse coverage {forward} bodies, {lamps} lights, {deferred} deferred");
+        Console.WriteLine($"4.5 sparse records: {forward:N0} bodies and {lamps:N0} lights equal fresh samples, {deferred:N0} colours waited off screen; " +
             $"{sparseSamples:N0} of {fullSamples:N0} samples PASS");
         // Checkpoint: the song is held at the seek time while tweens and Unity time run on.
         Restart(20);

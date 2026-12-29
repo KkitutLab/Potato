@@ -896,9 +896,7 @@ internal sealed partial class VirtualFixture
     {
         mono_add_internal_call("UnityEngine.Random::Range(single,single)", Draw);
         var rng = new System.Random(4501);
-        // The stack only shrinks at the end of the method.
-        Span<uint> paint = stackalloc uint[8];
-        long checks = 0, accepted = 0, dirtied = 0, tinted = 0, painted = 0, changed = 0, tiles = 0, bytes = 0;
+        long checks = 0, accepted = 0, dirtied = 0, tinted = 0, changed = 0, tiles = 0, bytes = 0;
         for (int round = 0; round < 90; round++)
         {
             using var s = Moving(rng, round, out float pitch, out float cal);
@@ -928,11 +926,10 @@ internal sealed partial class VirtualFixture
                     {
                         int first = rng.Next(s.Count - 1), last = Math.Min(s.Count, first + rng.Next(1, 257));
                         Span<uint> dirty = stackalloc uint[8], tint = stackalloc uint[8];
-                        paint.Fill(uint.MaxValue);
                         dirty.Fill(uint.MaxValue);
                         tint.Fill(uint.MaxValue);
                         long start = GC.GetAllocatedBytesForCurrentThread();
-                        bool known = s.TryPoseChanges(in stamp, song, first, last, dirty, tint, paint);
+                        bool known = s.TryPoseChanges(in stamp, song, first, last, dirty, tint);
                         // The first call also pays for JIT.
                         if (checks != 0) bytes += GC.GetAllocatedBytesForCurrentThread() - start;
                         checks++;
@@ -944,17 +941,7 @@ internal sealed partial class VirtualFixture
                             bool bit = (dirty[(i - first) >> 5] >> ((i - first) & 31) & 1) != 0;
                             bool colored = !bit && (tint[(i - first) >> 5] >> ((i - first) & 31) & 1) != 0;
                             var old = before[i];
-                            if (!bit && (paint[(i - first) >> 5] >> ((i - first) & 31) & 1) != 0)
-                            {
-                                bit = true;
-                                painted++;
-                                Check(old.Position.Equals(now[i].Position) && old.Scale.Equals(now[i].Scale) && old.Euler.Equals(now[i].Euler) &&
-                                    old.Opacity.Equals(now[i].Opacity) && old.Order == now[i].Order && old.Layer == now[i].Layer &&
-                                    old.SortingLayerId == now[i].SortingLayerId && old.Icon == now[i].Icon && old.Body == now[i].Body &&
-                                    old.Top == now[i].Top && old.DisableGlow == now[i].DisableGlow,
-                                    $"a recolour moved a tile: round {round}, attempt {attempt}, frame {frame}, tile {i}");
-                            }
-                            else if (colored)
+                            if (colored)
                             {
                                 if (!old.Color.Equals(now[i].Color)) tinted++;
                                 (old.Color, old.TopGlow, old.BottomGlow) = (now[i].Color, now[i].TopGlow, now[i].BottomGlow);
@@ -973,9 +960,9 @@ internal sealed partial class VirtualFixture
                 }
             }
         }
-        Check(accepted > checks / 2 && dirtied < tiles / 2 && changed > 1000 && tinted > 1000 && painted > 1000 && bytes == 0,
+        Check(accepted > checks / 2 && dirtied < tiles / 2 && changed > 1000 && tinted > 1000 && bytes == 0,
             $"pose changes: {accepted}/{checks} accepted, {dirtied}/{tiles} dirty, {changed} changed, {bytes} B");
-        Console.WriteLine($"4.5 pose changes: {accepted}/{checks} calls, {tiles} tiles, {dirtied} dirty, {changed} changed, {tinted} by colour alone, {painted} recoloured, 0 missed, 0 B PASS");
+        Console.WriteLine($"4.5 pose changes: {accepted}/{checks} calls, {tiles} tiles, {dirtied} dirty, {changed} changed, {tinted} by colour alone, 0 missed, 0 B PASS");
     }
 
     private static void Bursts()
