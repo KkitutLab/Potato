@@ -76,49 +76,60 @@ internal sealed partial class DecoStore
             while (parent[id] != id) id = parent[id] = parent[parent[id]];
             return id;
         }
-        var depths = new Dictionary<int, HashSet<int>>();
         var firsts = new Dictionary<int, int>();
-        void Meet(int slot, int id)
+        var depths = new Dictionary<int, List<int>>();
+        void Meet(int key, int id)
         {
-            // Blended rows are drawn after all others of their depth.
-            slot = slot * 2 + (blends[id] ? 1 : 0);
-            if (firsts.TryGetValue(slot, out int first)) parent[Root(id)] = Root(first);
-            else firsts.Add(slot, id);
-            // Text and particles tie with no image.
-            if (states[id].Source?.eventType is not (LevelEventType.AddDecoration or LevelEventType.AddObject)) return;
-            if (!depths.TryGetValue(slot, out var rows)) depths.Add(slot, rows = new());
+            if (firsts.TryAdd(key, id)) return;
+            int first = firsts[key];
+            parent[Root(id)] = Root(first);
+            if (!depths.TryGetValue(key, out var rows)) depths.Add(key, rows = new() { first });
             rows.Add(id);
         }
-        for (int id = 0; id < Count; id++) if (states[id].Source is { } e) Meet(Slot(DepthField.Get<int>(e)), id);
-        if (Slots != null) foreach (var slot in Slots) foreach (int id in slot.Value) Meet(slot.Key, id);
-        var sets = new List<int[]>();
+        // Blended rows are drawn after all others of their depth.
+        int Key(int slot, int id) => slot * 2 + (blends[id] ? 1 : 0);
+        // Text and particles tie with no image.
+        bool Ties(int id) => states[id].Source?.eventType is LevelEventType.AddDecoration or LevelEventType.AddObject;
+        for (int id = 0; id < Count; id++)
+        {
+            if (!Ties(id)) continue;
+            var e = states[id].Source;
+            // Slots has the first depth of every row.
+            if (Slots == null) Meet(Key(Slot(DepthField.Get<int>(e)), id), id);
+            // Objects that take the order of their tile tie with the others there, whatever their own depths are.
+            if (e.eventType == LevelEventType.AddObject && SyncFloorDepthField.Get<bool>(e)) Meet(~e.floor, id);
+        }
+        if (Slots != null) foreach (var slot in Slots) foreach (int id in slot.Value) if (Ties(id)) Meet(Key(slot.Key, id), id);
+
+        var joined = new Dictionary<int, List<int[]>>();
         foreach (var rows in depths.Values)
         {
-            if (rows.Count < 2) continue;
-            var ids = new int[rows.Count];
-            rows.CopyTo(ids);
+            var ids = rows.ToArray();
             System.Array.Sort(ids);
-            sets.Add(ids);
-        }
-        var joined = new Dictionary<int, List<int[]>>();
-        foreach (var ids in sets)
-        {
             int root = Root(ids[0]);
             if (!joined.TryGetValue(root, out var list)) joined.Add(root, list = new());
             list.Add(ids);
         }
         var shifts = new Dictionary<int, int>();
-        foreach (var pair in joined) shifts.Add(pair.Key, Likely(keys, pair.Value));
+        var cost = new long[Half + 1];
+        foreach (var pair in joined) shifts.Add(pair.Key, Likely(keys, pair.Value, cost));
         for (int id = 0; id < Count; id++)
-            if (shifts.TryGetValue(Root(id), out int shift)) keys[id] = (keys[id] + shift) & 4095;
+        {
+            int member = id;
+            // The others follow the images of their first depth.
+            if (!Ties(id) && (states[id].Source is not { } e || !firsts.TryGetValue(Key(Slot(DepthField.Get<int>(e)), id), out member))) continue;
+            if (shifts.TryGetValue(Root(member), out int shift)) keys[id] = (keys[id] + shift) & 4095;
+        }
     }
+
+    private const int Half = 2048;
 
     // A pair of one depth is in the wrong order for the first IDs that put the wrap between its rows. Close rows seldom are, and
     // they tend to belong together, so a pair counts by how rarely stock parts it. Each row looks at the last rows of its depth.
-    private static int Likely(int[] keys, List<int[]> sets)
+    private static int Likely(int[] keys, List<int[]> sets, long[] cost)
     {
-        const int Reach = 64, Half = 2048;
-        var cost = new long[Half + 1];
+        const int Reach = 64;
+        System.Array.Clear(cost, 0, cost.Length);
         foreach (var ids in sets)
             for (int n = 1; n < ids.Length; n++)
             {

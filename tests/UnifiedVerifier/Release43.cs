@@ -95,6 +95,16 @@ internal sealed partial class VirtualFixture
             e["depth"] = i % 27 < 2 ? 5 + i / 27 : 100;
         }
         for (int i = 0; i + 1 < apart.Count; i += 27) Check(apart.Ties[i] > apart.Ties[i + 1], $"pair {i} keeps its usual order");
+        // Objects that take the order of one tile tie there, though their own depths differ.
+        var synced = new DecoStore(60);
+        for (int i = 0; i < synced.Count; i++)
+        {
+            var e = synced.At(i).Source = new LevelEvent(i % 6 < 2 ? 1 + i / 6 : 0, LevelEventType.AddObject);
+            e["objectType"] = ObjectDecorationType.Floor;
+            e["syncFloorDepth"] = i % 6 < 2;
+            e["depth"] = i;
+        }
+        for (int i = 0; i < synced.Count; i += 6) Check(synced.Ties[i] > synced.Ties[i + 1], $"objects {i} of one tile keep their usual order");
         Check(Step(1199) == 76 && Step(1200) == 80 && Step(1201) == 76 && Step(1300) == 76 && Step(1301) == 40, "tie steps");
         Check(store.Ties[5] == store.Ties[1029], "tie period");
         DecoBatch.owner = store;
