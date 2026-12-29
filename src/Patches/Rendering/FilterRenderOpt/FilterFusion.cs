@@ -437,11 +437,10 @@ internal static class FilterFusion
         if (!rig || !rig.camobj) return -1;
         var host = effect.gameObject;
         if (host != rig.camobj.gameObject) return -1;
-        if (!ReferenceEquals(host, owner))
+        if (!ReferenceEquals(host, owner) || host.GetComponentCount() != components)
         {
             if (!Prepare(host)) return -1;
         }
-        else if (host.GetComponentCount() != components && !Refresh(host)) return -1;
         int index = -1;
         for (int i = 0; i < slotCount; i++)
         {
