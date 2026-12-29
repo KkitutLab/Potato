@@ -269,7 +269,7 @@ public sealed class ClsAndScalingOptModule : IPotatoModule
         float ry = bilinear ? 1f / ((float)newHeight / (height - 1)) : (float)height / newHeight;
         int[] lefts = null;
         float[] us = null;
-        bool canPin = width > 0 && height > 0 && newWidth > 0 && newHeight > 0 &&
+        bool canPin = bilinear && width > 0 && height > 0 && newWidth > 0 && newHeight > 0 &&
             source.LongLength >= (long)width * height && output.LongLength >= (long)newWidth * newHeight;
         if (bilinear)
         {
@@ -289,17 +289,6 @@ public sealed class ClsAndScalingOptModule : IPotatoModule
                 if (height < 2 || (uint)maxTop >= (uint)(height - 1)) canPin = false;
             }
         }
-        else if (canPin)
-        {
-            lefts = new int[newWidth];
-            for (int x = 0; x < newWidth; ++x)
-            {
-                int col = (int)(rx * x);
-                lefts[x] = col;
-                if ((uint)col >= (uint)width) canPin = false;
-            }
-            if (canPin && (uint)(int)(ry * (newHeight - 1)) >= (uint)height) canPin = false;
-        }
         void Rows(int start, int end)
         {
             if (canPin)
@@ -308,17 +297,6 @@ public sealed class ClsAndScalingOptModule : IPotatoModule
                 fixed (int* lPtr = lefts)
                 fixed (float* uPtr = us)
                 {
-                    if (!bilinear)
-                    {
-                        for (int y = start; y < end; ++y)
-                        {
-                            Color* srcRow = src + (int)(ry * y) * width;
-                            Color* dstRow = dstBase + y * newWidth;
-                            for (int x = 0; x < newWidth; ++x)
-                                dstRow[x] = srcRow[lPtr[x]];
-                        }
-                        return;
-                    }
                     for (int y = start; y < end; ++y)
                     {
                         float fy = y * ry;
@@ -350,6 +328,7 @@ public sealed class ClsAndScalingOptModule : IPotatoModule
                 int dst = y * newWidth;
                 if (!bilinear)
                 {
+                    // Stock adds the row as a float. That rounding picks the pixel, so a column table would not match.
                     int row = (int)(ry * y) * width;
                     for (int x = 0; x < newWidth; ++x)
                         output[dst + x] = source[(int)(row + rx * x)];
