@@ -28,7 +28,7 @@ internal static class IdleUi
     private static UnityModManager.UI manager;
     private static scnEditor editor;
     private static AsyncInputManager input;
-    private static bool managerLayout, editorLayout, inputLayout, fixedGui;
+    private static bool managerLayout, editorLayout, inputLayout;
     private static readonly System.Reflection.FieldInfo Popups = AccessTools.Field(typeof(UnityModManager.UI), "mPopupList");
     private static readonly System.Reflection.FieldInfo Windows =
         AccessTools.Field(AccessTools.TypeByName("UnityModManagerNet.UnityModManager+UI+Window_GUI") ??
@@ -61,10 +61,6 @@ internal static class IdleUi
         popups = manager && Popups != null ? Popups.GetValue(Popups.IsStatic ? null : manager) as IList : null;
         windows = Windows is { IsStatic: true } ? Windows.GetValue(null) as IList : null;
         if (popups == null || windows == null || !RenderGuard.Exclusive(Method<UnityModManager.UI>("OnGUI"))) manager = null;
-        fixedGui = false;
-        if (manager)
-            foreach (var mod in UnityModManager.modEntries)
-                if (mod.OnFixedGUI != null) { fixedGui = true; break; }
     }
 
     private static void Collect<T>(string method, MonoBehaviour[] scripts) where T : Component
@@ -89,7 +85,11 @@ internal static class IdleUi
         if (editor && editor.useGUILayout && !editorLayout) { editorLayout = true; editor.useGUILayout = false; }
         if (input && input.useGUILayout && !inputLayout) { inputLayout = true; input.useGUILayout = false; }
         if (!manager) return;
-        bool needed = fixedGui || manager.Opened || popups.Count != 0 || windows.Count != 0;
+        bool needed = manager.Opened || popups.Count != 0 || windows.Count != 0;
+        // A mod can be switched on or add its window in the middle of an attempt.
+        if (!needed)
+            foreach (var mod in UnityModManager.modEntries)
+                if (mod.OnFixedGUI != null) { needed = true; break; }
         if (needed && managerLayout) { managerLayout = false; manager.useGUILayout = true; }
         else if (!needed && manager.useGUILayout) { managerLayout = true; manager.useGUILayout = false; }
     }
