@@ -772,6 +772,8 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
     private static int cursor = -1;
     private static bool positionSafe, offsetSafe;
     internal static bool OffsetSafe => offsetSafe;
+    private static readonly AccessTools.FieldRef<scrDecoration, bool> rendererEnabled =
+        AccessTools.FieldRefAccess<scrDecoration, bool>("rendererEnabled");
     private static int cameraVersion, movedAt, turnedAt, zoomedAt, viewedAt;
     private static Vector3 cameraPosition;
     private static Quaternion cameraTurn;
@@ -869,11 +871,12 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
     }
 
     // A move that LateUpdate applies once if the row shows. Particles and planets emit from their transform before that.
+    // A mask event without V15 features draws a hidden image again, and LateUpdate still skips it.
     internal static bool Defer(scrDecoration d, Vector2 position, Vector2 pivot, Vector2 scale, float angle,
         Vector2 offset, bool reposition, bool shift)
     {
         if (rowList == null || !RenderGuard.Playing || d.useHitbox || d.stickToFloor || !pivot.Equals(d.pivotOffsetVec) ||
-            shift && !offsetSafe ||
+            shift && !offsetSafe || !rendererEnabled(d) ||
             !(d.GetType() == typeof(scrVisualDecoration) ||
                 d is scrObjectDecoration { objectType: ObjectDecorationType.Floor } && d.GetType() == typeof(scrObjectDecoration)) ||
             !d.parallax || !rowOf.ContainsKey(d)) return false;
