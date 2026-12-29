@@ -138,18 +138,16 @@ internal static class FilterFusion
             if (shaderNames[i] != null) originals[i] = Named(i);
         // No name finds this one. Without the component, the program fails its test and stays unused.
         originals[Bloom] = scrCamera.instance && scrCamera.instance.TryGetComponent(out VideoBloom bloom) && bloom.videoBloomShader ? bloom.videoBloomShader : null;
+        // Only the OpenGL bundle has these.
+        if (SystemInfo.graphicsDeviceType == GraphicsDeviceType.OpenGLCore &&
+            GpuPrograms.Load(FilterFuseProgram.Bundle, _ => true, "movieblur0", "movieblur1") is { } blur) MovieBlur.Load(blur[0], blur[1], originals[Movie]);
         try { LoadJoins(); }
         catch (Exception ex) { Main.Warn($"Specialized filter passes unavailable: {ex.Message}"); }
         if (Ready || SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D11) return;
         joins = null;
         // FilterFusionTest checks these far more strictly than a small self-test would.
-        var names = new List<string> { "filterfuse0", "filterfuse1", "filterfuse2", "filterfuse3" };
-        // The portable bundles do not have these.
-        bool movie = SystemInfo.graphicsDeviceType == GraphicsDeviceType.OpenGLCore;
-        if (movie) names.AddRange(new[] { "movieblur0", "movieblur1" });
-        var shaders = GpuPrograms.Load(FilterFuseProgram.Bundle, _ => true, names.ToArray());
+        var shaders = GpuPrograms.Load(FilterFuseProgram.Bundle, _ => true, "filterfuse0", "filterfuse1", "filterfuse2", "filterfuse3");
         if (shaders == null) return;
-        if (movie) MovieBlur.Load(shaders[4], shaders[5], originals[Movie]);
         for (int i = 0; i < Programs; i++)
             programs[i] = new Material(shaders[i]) { hideFlags = HideFlags.HideAndDontSave };
         var clock = System.Diagnostics.Stopwatch.StartNew();
