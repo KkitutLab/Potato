@@ -17,9 +17,13 @@ filter combinations, 2,000 randomized chains with zero RGB mismatches and
 OpenGL Core skipped 3,480 of 11,678 filter passes and Vulkan skipped 3,459.
 These counts include idle filters and are not a speedup measurement.
 
-The zero-radius movie blur passed on OpenGL Core only. Vulkan used the
-optimized motion-blur neighbour pass with stock accumulation. OpenGL Core
-kept stock motion blur. Both rejected the full motion-blur replacement.
+Both Linux APIs enabled the full motion-blur replacement. The RGBA self-test
+checks two sizes, three camera motions and empty, populated and cleared depth
+buffers. The player probe now fails if the gather falls back to stock.
+GLCore needed point-clamp tile reads, explicit vertex selection and no
+top-origin velocity flip. Vulkan needed an unrolled depth gather. Both needed
+a loop for the empty-depth gather to avoid one-channel rounding errors in
+camera pans. The separate zero-radius movie blur passed on OpenGL Core only.
 
 Windows Direct3D 11, Windows Vulkan and macOS Metal were compiled only. Their
 driver self-tests and performance still need verification on those systems.
