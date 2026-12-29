@@ -63,7 +63,20 @@ static partial class Program
             Require((bool)skip.Invoke(null, args), "a hit with input events takes the stock way");
             args = new object[] { true, false };
             Require(!(bool)skip.Invoke(null, args) && (bool)args[1], "an automatic hit counts");
+            events.SetValue(null, false);
+            other.Patch(AccessTools.DeclaredMethod(typeof(scrPlayer), "HitInputEvent"), prefix: watch);
+            Held();
+            args = new object[] { false, false };
+            Require((bool)skip.Invoke(null, args), "a mod that watches hits sees them");
+            other.UnpatchAll(other.Id);
+            Held();
             events.SetValue(null, before);
+
+            other.Patch(AccessTools.DeclaredMethod(typeof(scnGame), "Update"), prefix: watch);
+            GcStutterManagerModule.CheckOwners();
+            Require(!GcStutterManagerModule.HasConflict, "a mod in scnGame does not own the garbage collector");
+            other.UnpatchAll(other.Id);
+            GcStutterManagerModule.CheckOwners();
 
             var special = new List<AsyncKeyCode> { default };
             AsyncInputManager.keyDownMask.Add(default);
@@ -124,7 +137,7 @@ static partial class Program
 
             // ClsAndScalingOptModule.ScalePixels parity (bilinear + nearest, small + parallel).
             foreach (bool bilinear in new[] { true, false })
-                foreach (var (sw, sh, dw, dh) in new[] { (7, 5, 11, 9), (33, 29, 48, 40) })
+                foreach (var (sw, sh, dw, dh) in new[] { (7, 5, 11, 9), (33, 29, 48, 40), (700, 400, 333, 211) })
                 {
                     var src = new Color[sw * sh];
                     for (int i = 0; i < src.Length; i++)
@@ -147,8 +160,7 @@ static partial class Program
                                 exp = L(L(src[p], src[p + 1], u), L(src[p + sw], src[p + sw + 1], u), v);
                             }
                             var g = got[y * dw + x];
-                            Require(Math.Abs(g.r - exp.r) <= 1e-6f && Math.Abs(g.g - exp.g) <= 1e-6f &&
-                                Math.Abs(g.b - exp.b) <= 1e-6f && Math.Abs(g.a - exp.a) <= 1e-6f,
+                            Require(g.Equals(exp),
                                 $"ScalePixels {(bilinear ? "bilinear" : "point")} {sw}x{sh}->{dw}x{dh} at ({x},{y})");
                         }
                 }
@@ -200,7 +212,7 @@ static partial class Program
             lvl.Run(impulse, 2);
             Require(Math.Abs(impulse[0] - 0.2f) < 1e-5f && Math.Abs(impulse[1] - (-0.2f)) < 1e-5f, "HitsoundLeveler unity fast path");
 
-            // DOTweenBatchAndHudHandlesModule.FirstText ring cursor.
+            // DOTweenBatchAndHudHandlesModule.FirstText takes the first free label, as stock does.
             var meshPool = new scrHitTextMesh[4];
             for (int i = 0; i < 4; i++)
             {
@@ -213,11 +225,11 @@ static partial class Program
             Require(ReferenceEquals(got1, meshPool[1]), "FirstText picks first available");
             got1.dead = false;
             var got2 = (scrHitTextMesh)firstText.Invoke(null, new object[] { meshPool, isDead, HitMargin.PerfectPlus, null, null });
-            Require(ReferenceEquals(got2, meshPool[2]), "FirstText advances ring cursor");
-            meshPool[0].dead = true; meshPool[2].dead = false; meshPool[3].dead = false;
+            Require(ReferenceEquals(got2, meshPool[2]), "FirstText skips a label in use");
+            meshPool[0].dead = true; meshPool[2].dead = false;
             var got3 = (scrHitTextMesh)firstText.Invoke(null, new object[] { meshPool, isDead, HitMargin.PerfectPlus, null, null });
-            Require(ReferenceEquals(got3, meshPool[0]), "FirstText wraps ring cursor");
-            meshPool[0].dead = false;
+            Require(ReferenceEquals(got3, meshPool[0]), "FirstText reuses the first free label");
+            meshPool[0].dead = meshPool[3].dead = false;
             var got4 = (scrHitTextMesh)firstText.Invoke(null, new object[] { meshPool, isDead, HitMargin.PerfectPlus, null, null });
             Require(got4 == null, "FirstText returns null when pool exhausted");
 

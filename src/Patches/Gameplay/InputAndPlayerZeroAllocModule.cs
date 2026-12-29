@@ -143,6 +143,7 @@ public sealed class InputAndPlayerZeroAllocModule : IPotatoModule
 
     private static void RefreshInputGuards()
     {
+        fastHit = RenderGuard.Exclusive(Method<scrPlayer>("HitInputEvent", typeof(bool), typeof(InputEventState), typeof(bool)));
         fastHeld = RenderGuard.Exclusive(UnityCheck.Method) &&
             RenderGuard.Exclusive(AccessTools.PropertyGetter(typeof(Input), nameof(Input.anyKey))) &&
             RenderGuard.Exclusive(AccessTools.Method(typeof(Input), nameof(Input.GetKey), new[] { typeof(KeyCode) }));
@@ -265,11 +266,13 @@ public sealed class InputAndPlayerZeroAllocModule : IPotatoModule
 
     // Null until the next hit scans the scene. Stays true from the first Set Input Event on.
     private static bool? inputEvents;
+    private static bool fastHit;
     private static void FoundInputEvent() => inputEvents = true;
 
     // Without such an event the original asks for some 40 keys and then returns true, as it does for auto.
     private static bool NoInputEvent(bool __0, ref bool __result)
     {
+        if (!__0 && !fastHit) return true;
         if (!__0 && (inputEvents ??= UnityEngine.Object.FindAnyObjectByType<ffxSetInputEventPlus>(FindObjectsInactive.Include))) return true;
         __result = true;
         return false;
