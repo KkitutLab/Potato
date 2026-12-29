@@ -35,13 +35,14 @@ internal sealed partial class DecoStore
     // Unity orders equal depths by the low 12 bits of the material instance ID, lowest first. IDs count
     // down as stock creates the rows: 76 per image row, 40 per text row, 36 per particle row, 652 per tile,
     // 644 per planet and 4 per new image file.
-    // Stock's first ID changes with each session and reload, so 4094 is a fixed choice, not a measured one.
+    // Stock's first ID changes with each session and reload, evenly over all values. Likely picks the order seen most often.
     // The prefab creates a blended row's material before its image loads, 2 below a normal row's place, and the row uses 74.
     internal int[] Ties => ties ??= RankTies();
 
     private int[] RankTies()
     {
         var keys = new int[Count];
+        var blends = new bool[Count];
         var files = new HashSet<string>(System.StringComparer.Ordinal);
         int offset = 0;
         for (int id = 0; id < Count; id++)
@@ -50,6 +51,7 @@ internal sealed partial class DecoStore
             var type = e?.eventType;
             bool image = type == LevelEventType.AddDecoration, particle = type == LevelEventType.AddParticle;
             bool blend = image && e.ContainsKey("blendMode") && BlendModeField.Get<DecorationBlendMode>(e) != DecorationBlendMode.None;
+            blends[id] = blend;
             if (blend && id == 0) offset = 2;
             if (blend) keys[id] = (4096 - offset) & 4095;
             if ((image || particle) && DecorationImageField.Get<string>(e) is { Length: > 0 } file && files.Add(file) && (blend || id != 0)) offset += 4;
@@ -57,7 +59,46 @@ internal sealed partial class DecoStore
             offset += blend ? 74 : image ? 76 : particle ? 36 : type == LevelEventType.AddText ? 40 :
                 type != LevelEventType.AddObject ? 0 : ObjectTypeField.Get<ObjectDecorationType>(e) == ObjectDecorationType.Planet ? 644 : 652;
         }
+        int shift = Likely(keys, blends);
+        if (shift != 0) for (int id = 0; id < Count; id++) keys[id] = (keys[id] + shift) & 4095;
         return keys;
+    }
+
+    // A pair of one depth is in the wrong order for the first IDs that put the wrap between its rows. Close rows seldom are, and
+    // they tend to belong together, so a pair counts by how rarely stock parts it. Each row looks at the last rows of its depth.
+    private int Likely(int[] keys, bool[] blends)
+    {
+        const int Reach = 64, Half = 2048;
+        var recent = new Dictionary<int, (int[] Keys, int Count)>();
+        var cost = new long[Half + 1];
+        for (int id = 0; id < Count; id++)
+        {
+            var e = states[id].Source;
+            if (e == null || e.eventType != LevelEventType.AddDecoration && e.eventType != LevelEventType.AddObject) continue;
+            int slot = Slot(DepthField.Get<int>(e)) * 2 + (blends[id] ? 1 : 0), key = keys[id];
+            if (!recent.TryGetValue(slot, out var last)) last = (new int[Reach], 0);
+            for (int i = System.Math.Min(last.Count, Reach) - 1; i >= 0; i--)
+            {
+                // IDs count down: the shifts from one key's wrap up to the other's part them.
+                int gap = (last.Keys[i] - key) & 4095, from = gap < Half ? last.Keys[i] : key;
+                if (gap > Half) gap = 4096 - gap;
+                if (gap == 0 || gap == Half) continue;
+                int begin = ((4096 - from) & 4095) >> 1, end = begin + (gap >> 1), weight = Half - gap;
+                cost[begin] += weight;
+                if (end <= Half) cost[end] -= weight;
+                else { cost[Half] -= weight; cost[0] += weight; cost[end - Half] -= weight; }
+            }
+            last.Keys[last.Count++ % Reach] = key;
+            recent[slot] = last;
+        }
+        long sum = 0, best = long.MaxValue;
+        int shift = 0;
+        for (int i = 0; i < Half; i++)
+        {
+            sum += cost[i];
+            if (sum < best) (best, shift) = (sum, i * 2);
+        }
+        return shift;
     }
 
     // The lowest key is on top. Unity draws the blended rows of a depth after all normal ones, whatever their IDs are.
