@@ -193,6 +193,8 @@ internal sealed class FloorObject
     // scrDecoration.Setup.
     internal void Reset(LevelEvent e)
     {
+        // The versions of another store start again.
+        placedVersion = -1;
         Stop();
         Look = new FloorLook
         {
