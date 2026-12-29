@@ -27,7 +27,18 @@ internal sealed partial class VirtualFixture
         Check(FixedFrameOverhead.NewBlock(title, 5) && !FixedFrameOverhead.NewBlock(title, 5) && FixedFrameOverhead.NewBlock(title, 5.02) &&
             FixedFrameOverhead.NewBlock(other, 5.02) && FixedFrameOverhead.NewBlock(title, 5.02) && FixedFrameOverhead.NewBlock(title, 0), "Audio blocks");
         FixedFrameOverhead.Forget();
-        Console.WriteLine("Hidden title, resting joystick and audio blocks PASS");
+        // Nothing scans again after a pause.
+        var hidden = (System.Collections.IDictionary)AccessTools.Field(typeof(IdleUi), "hidden").GetValue(null);
+        hidden.Add(FormatterServices.GetUninitializedObject(typeof(scrFloor)),
+            Array.CreateInstance(hidden.GetType().GetGenericArguments()[1].GetElementType(), 0));
+        IdleUi.Release();
+        Check(hidden.Count == 1, "A pause forgets the hidden panels");
+        hidden.Clear();
+
+        Check(GcPace.Slice(false, .002f, 3_000_000) == 1_000_000 && GcPace.Slice(false, .007f, 3_000_000) is > 1_700_000 and < 1_800_000 &&
+            GcPace.Slice(false, 1, 3_000_000) == 3_000_000 && GcPace.Slice(true, 1, 3_000_000) == 500_000 &&
+            GcPace.Slice(false, 1, 400_000) == 400_000 && GcPace.Slice(true, 1, 400_000) == 400_000, "Collector time per frame");
+        Console.WriteLine("Hidden title, resting joystick, pause, collector time and audio blocks PASS");
         ParallaxRows();
         Program.InputPaths();
     }

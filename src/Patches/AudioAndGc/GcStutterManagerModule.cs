@@ -128,6 +128,7 @@ public sealed class GcStutterManagerModule : IPotatoModule
 
     private static AsyncOperation LoadSweep()
     {
+        GcPace.Loaded();
         var operation = pending;
         pending = null;
         if (operation != null && scene == scnGame.instance && ADOBase.isScnGame && !ADOBase.isLevelEditor &&

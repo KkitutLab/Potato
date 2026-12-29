@@ -7,40 +7,56 @@ namespace Potato;
 // Left alone, a collection in the middle of a song holds about 40 frames in a row for 3 ms each, and its last step
 // stalls one more for 10 ms. What fills the heap is mostly the garbage of the load. This collects it in the first frames
 // of the countdown and then leaves the heap alone until play itself has made a fair amount.
+// A cycle that would first begin during the song waits for the next countdown.
 internal static class GcPace
 {
-    private const ulong Slice = 500_000;
+    private const ulong SongSlice = 500_000, CountdownSlice = 1_000_000;
     private const long Worth = 16L << 20, Budget = 64L << 20;
     private static bool playing, hooked;
     private static int cycles, seen = -1, checks;
-    private static ulong normal;
-    // Starts at 0 so the first attempt after a load always collects the loading garbage.
+    private static ulong normal, slice;
+    // 0 after a load, so the first attempt always collects the garbage of the load.
     private static long floor, limit;
+
+    internal static void Loaded() => floor = 0;
+
+    // In the countdown a quarter of the frame, so that a low frame rate also gets done before the song.
+    internal static ulong Slice(bool song, float frame, ulong normal) => Math.Min(normal,
+        song ? SongSlice : (ulong)Math.Clamp(frame * 2.5e8, CountdownSlice, Math.Max(normal, CountdownSlice)));
 
     internal static void Tick(scrController controller)
     {
+        var state = controller && controller.gameworld && controller.stateMachine?.GetState() is States s ? s : States.None;
         bool now = Main.Settings.GcAndResourceSweepOpt && !Main.Settings.ExperimentalDeferGcInPlay &&
             !GcStutterManagerModule.HasConflict &&
-            controller && !controller.paused && controller.gameworld &&
-            controller.stateMachine?.GetState() is States.Countdown or States.Checkpoint or States.PlayerControl;
+            controller && !controller.paused && state is States.Countdown or States.Checkpoint or States.PlayerControl;
         if (now != playing)
         {
             if (now) Begin();
             else End();
         }
         if (!playing) return;
+        bool song = state == States.PlayerControl;
+        if (song && cycles != 0 && seen < 0)
+        {
+            cycles = 0;
+            limit = GC.GetTotalMemory(false) + Budget;
+        }
+        if (cycles == 0 && (++checks & 63) != 0) return;
         // Something else took over the collector.
         if (GarbageCollector.GCMode != GarbageCollector.Mode.Manual) { cycles = 0; return; }
         if (cycles == 0)
         {
-            if ((++checks & 63) != 0 || GC.GetTotalMemory(false) < limit) return;
+            if (GC.GetTotalMemory(false) < limit) return;
             cycles = 1;
         }
+        ulong next = Slice(song, Time.unscaledDeltaTime, normal);
+        if (next != slice) GarbageCollector.incrementalTimeSliceNanoseconds = slice = next;
         // One call begins a cycle. Unity then goes on with it each frame, and further calls would run its last step twice.
         if (seen < 0)
         {
             seen = GC.CollectionCount(0);
-            if (!GarbageCollector.CollectIncremental(Slice) && GC.CollectionCount(0) == seen)
+            if (!GarbageCollector.CollectIncremental(slice) && GC.CollectionCount(0) == seen)
             {
                 seen = -1;
                 if (--cycles == 0) limit = (floor = GC.GetTotalMemory(false)) + Budget;
@@ -62,8 +78,7 @@ internal static class GcPace
         }
         playing = true;
         GarbageCollector.GCMode = GarbageCollector.Mode.Manual;
-        normal = GarbageCollector.incrementalTimeSliceNanoseconds;
-        if (normal > Slice) GarbageCollector.incrementalTimeSliceNanoseconds = Slice;
+        normal = slice = GarbageCollector.incrementalTimeSliceNanoseconds;
         long used = GC.GetTotalMemory(false);
         floor = Math.Min(floor, used);
         limit = used + Budget;
@@ -80,7 +95,7 @@ internal static class GcPace
         playing = false;
         cycles = 0;
         seen = -1;
-        if (GarbageCollector.incrementalTimeSliceNanoseconds == Slice) GarbageCollector.incrementalTimeSliceNanoseconds = normal;
+        if (GarbageCollector.incrementalTimeSliceNanoseconds == slice) GarbageCollector.incrementalTimeSliceNanoseconds = normal;
         if (GarbageCollector.GCMode == GarbageCollector.Mode.Manual) GarbageCollector.GCMode = GarbageCollector.Mode.Enabled;
     }
 }

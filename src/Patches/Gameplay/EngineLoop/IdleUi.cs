@@ -46,7 +46,6 @@ internal static class IdleUi
 
     internal static void Prepare(MonoBehaviour[] scripts)
     {
-        events = RenderGuard.Exclusive(Method<EventSystem>("Update"));
         busy = true;
         hidden.Clear();
         if (ADOBase.isLevelEditor)
@@ -100,9 +99,18 @@ internal static class IdleUi
         if (managerLayout && manager) manager.useGUILayout = true;
         if (inputLayout && input) input.useGUILayout = true;
         editorLayout = managerLayout = inputLayout = false;
-        hidden.Clear();
         skippedFrame = -1;
         busy = true;
+    }
+
+    internal static void Forget() => hidden.Clear();
+
+    // Another mod can patch these during a pause.
+    internal static void Check()
+    {
+        events = RenderGuard.Exclusive(Method<EventSystem>("Update"));
+        if (hidden.Count != 0 && !(RenderGuard.Exclusive(Method<RectMask2D>(nameof(RectMask2D.PerformClipping))) &&
+            RenderGuard.Exclusive(Method<ScrollRect>("LateUpdate")))) hidden.Clear();
     }
 
     // With a still pointer and nothing selected, Update only finds the same hover target again.

@@ -45,7 +45,7 @@ internal static class IdleScripts
             postfix: new HarmonyMethod(typeof(IdleScripts), nameof(Emitted)));
     }
 
-    // The scans of Pause are slow, so they run during the countdown. It checks again what they found.
+    // The scans of Pause are slow, so they run during the countdown. It checks again what they found, also after a pause.
     private static Component[][] foundPanel;
     private static PlanetSprite[] foundSprites;
     private static PlanetRenderer[] foundBodies;
@@ -131,7 +131,6 @@ internal static class IdleScripts
                 system.Pause(false);
                 particles.Add(system);
             }
-        Forget();
     }
 
     // Call at the time of the scripts' own Update.
