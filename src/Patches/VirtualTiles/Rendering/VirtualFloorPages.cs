@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using UnityEngine;
 using Stage = Potato.FloorGpuStats.Stage;
@@ -19,6 +20,14 @@ internal sealed partial class VirtualFloorStore
     {
         for (int i = Math.Max(0, id - 3); i < id; i++) if (Retracts(i)) return false;
         return StaticBody(id);
+    }
+
+    // The floors that each recolour can give another style.
+    internal IEnumerable<(int Lo, int Hi, TrackStyle Style)> Restyles()
+    {
+        foreach (var r in ranges.Values)
+            if ((r.Writes & 64 << PaintShift) != 0)
+                yield return (Math.Max(0, r.Lo), Math.Min(Count - 1, r.Hi), r.Paint.Style);
     }
 
     // True when the floor's checkpoint is far behind the activated ranges. The next sample then replays its history.

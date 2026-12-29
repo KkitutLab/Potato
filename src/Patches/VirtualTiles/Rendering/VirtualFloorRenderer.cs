@@ -213,7 +213,14 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
             int capacity = store.Count <= VirtualRenderLimits.Samples || store.AnimatedTrack ? count : VirtualRenderLimits.Bodies;
             bool pages = packLights && !staticTrack && (store.Count <= VirtualRenderLimits.Samples || store.AnimatedTrack) &&
                 CanInstance();
-            if (pages) instances ??= new FloorInstances(FloorInstances.Buffers);
+            if (pages)
+            {
+                instances ??= new FloorInstances(FloorInstances.Buffers);
+                // Create the objects of the first pages now instead of in a frame of play.
+                int leaves = (store.Count + BoundsHierarchy.LeafSize - 1) / BoundsHierarchy.LeafSize;
+                for (int i = 0; i < Math.Min(leaves, instances.Pages.Length); i++)
+                    buffers.Warm(instances.Pages[i]);
+            }
             if (packLights && !staticTrack && CanInstance()) buffers.PrepareStrips();
             buffers.Warm(capacity, 1 + (top.Mesh == null ? 0 : 1) + (bottom.Mesh == null ? 0 : 1),
                 packLights && !pages && (staticTrack || mixed && anyEligible));

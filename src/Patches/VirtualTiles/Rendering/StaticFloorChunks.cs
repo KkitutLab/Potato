@@ -74,6 +74,8 @@ internal sealed partial class VirtualDrawBuffers
 
     private const MeshUpdateFlags Quiet = MeshUpdateFlags.DontRecalculateBounds | MeshUpdateFlags.DontValidateIndices;
 
+    internal void Warm(FloorPage page) => (page.Batch ??= new Chunk()).PrepareBack();
+
     // Bring a page's mesh, submeshes and bounds up to date. Its records upload separately.
     internal void Prepare(FloorPage page, Template light, Texture lightTexture, Texture clear, int layer, int sorting)
     {
