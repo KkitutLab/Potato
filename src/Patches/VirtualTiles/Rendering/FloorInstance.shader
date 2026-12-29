@@ -128,21 +128,26 @@ Shader "Hidden/Potato/FloorInstance" {
                 float4 tile = border * (_TileTex.Sample(sampler_TileTex, uv) * i.tint);
                 float body = tile.w * on;
 
-                s = sin(i.icon.x);
-                c = cos(i.icon.x);
-                swing = s * i.local.yx;
-                turned = float2(i.local.x * c + (-swing.x), i.local.y * c + swing.y);
-                float2 span = turned / i.icon.y;
-                float2 at = span + 0.5;
-                at.x = float((i.flags >> 2) & 1) * ((-at.x) + ((-at.x) + 1.0)) + at.x;
-                span.x = at.x + -0.5;
-                float inside = 0.5 < abs(span.y) || 0.5 < abs(span.x) ? 0.0 : 1.0;
-                float4 art = _IconTex.Sample(sampler_IconTex, at) * float((i.flags >> 4) & 1) * i.iconColor;
-                float4 outline = _IconOutlineTex.Sample(sampler_IconOutlineTex, at) * float((i.flags >> 5) & 1);
-                float4 artIn = inside * art, outlineIn = inside * outline;
-                float cover = artIn.w * ((-outline.w) * inside + 1.0) + outlineIn.w;
-                float3 ink = ((-art.w) * inside + 1.0) * outlineIn.xyz;
-                ink = artIn.xyz * artIn.www + ink;
+                // Most tiles have neither image and would multiply both by 0.
+                float cover = 0.0;
+                float3 ink = 0.0;
+                [branch] if ((i.flags & 48) != 0) {
+                    s = sin(i.icon.x);
+                    c = cos(i.icon.x);
+                    swing = s * i.local.yx;
+                    turned = float2(i.local.x * c + (-swing.x), i.local.y * c + swing.y);
+                    float2 span = turned / i.icon.y;
+                    float2 at = span + 0.5;
+                    at.x = float((i.flags >> 2) & 1) * ((-at.x) + ((-at.x) + 1.0)) + at.x;
+                    span.x = at.x + -0.5;
+                    float inside = 0.5 < abs(span.y) || 0.5 < abs(span.x) ? 0.0 : 1.0;
+                    float4 art = _IconTex.Sample(sampler_IconTex, at) * float((i.flags >> 4) & 1) * i.iconColor;
+                    float4 outline = _IconOutlineTex.Sample(sampler_IconOutlineTex, at) * float((i.flags >> 5) & 1);
+                    float4 artIn = inside * art, outlineIn = inside * outline;
+                    cover = artIn.w * ((-outline.w) * inside + 1.0) + outlineIn.w;
+                    ink = ((-art.w) * inside + 1.0) * outlineIn.xyz;
+                    ink = artIn.xyz * artIn.www + ink;
+                }
                 float a = cover * ((-tile.w) * on + 1.0) + body;
                 float3 rgb = tile.xyz * ((-cover) + 1.0);
                 rgb = ink * cover + rgb;
