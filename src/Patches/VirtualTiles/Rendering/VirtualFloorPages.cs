@@ -255,12 +255,16 @@ internal sealed partial class VirtualFloorRenderer
         FloorGpuStats.Visited += bodies;
         Span<uint> dirty = stackalloc uint[FloorPage.Words];
         bool all = !page.Ready || page.Epoch != paintEpoch;
+        Span<uint> still = stackalloc uint[FloorPage.Words];
+        still.Clear();
+        float size = 0;
+        int styles = 0;
         if (!all && !same)
         {
             Span<uint> edge = stackalloc uint[1], tint = stackalloc uint[FloorPage.Words], unused = stackalloc uint[1];
             int bodyWords = (bodies + 31) / 32;
             if (bodyWords < FloorPage.Words) dirty.Slice(bodyWords).Clear();
-            all = !store.TryPoseChanges(page.Pose, song, page.First, page.End, dirty.Slice(0, bodyWords), tint) ||
+            all = !store.TryPoseChanges(page.Pose, song, page.First, page.End, dirty.Slice(0, bodyWords), tint, still.Slice(0, bodyWords), out size, out styles) ||
                 count > bodies && !store.TryPoseChanges(page.Pose, song, page.End, page.LightEnd, edge, unused);
             for (int i = bodies; !all && i < count; i++)
                 if ((edge[0] & (1u << (i - bodies))) != 0) dirty[i >> 5] |= 1u << i;
@@ -307,6 +311,7 @@ internal sealed partial class VirtualFloorRenderer
                 FloorGpuStats.Sampled++;
                 if (Interferes(page, id, pose)) return Break(page, id, false, song);
             }
+        bool late = Wait(page, dirty, still, size, styles);
         // A colour that changes off screen can wait. The tile's geometry is current, so any camera can test it.
         Span<uint> tinted = stackalloc uint[FloorPage.Words];
         tinted.Clear();
@@ -325,6 +330,12 @@ internal sealed partial class VirtualFloorRenderer
         for (int word = 0; word < FloorPage.Words; word++)
             for (uint bits = dirty[word]; bits != 0; bits &= bits - 1)
                 if (!Update(page, word * 32 + FloorInstances.Low(bits), song)) return false;
+        for (int word = 0; late && word < FloorPage.Words; word++)
+            for (uint bits; (bits = page.Late[word]) != 0 && (lateLeft > 0 || page.ShapeDirty); lateLeft--)
+            {
+                page.Late[word] = bits & (bits - 1);
+                if (!Update(page, word * 32 + FloorInstances.Low(bits), song)) return false;
+            }
         for (int word = 0; word < FloorPage.Words; word++)
             for (uint bits = tinted[word]; bits != 0; bits &= bits - 1) Tint(page, word * 32 + FloorInstances.Low(bits), song);
         if (page.ShapeDirty && !page.Arrange(top.Mesh))
@@ -347,6 +358,71 @@ internal sealed partial class VirtualFloorRenderer
         page.LastFrame = pageFrame;
         page.Ready = true;
         page.Broken = false;
+        return true;
+    }
+
+    private const int LatePerFrame = 64;
+    private int lateLeft, lateFrame;
+    private float lightReach;
+
+    // One event can recolour or hide the whole track. Tiles that stay off screen then follow in the next frames, a few in each.
+    // Adds the others to dirty. True when this frame may update some of the rest.
+    private bool Wait(FloorPage page, Span<uint> dirty, Span<uint> still, float size, int styles)
+    {
+        if (lateFrame != pageFrame)
+        {
+            lateFrame = pageFrame;
+            lateLeft = LatePerFrame;
+            lightReach = top.Mesh == null ? 0 : Reach(top.Mesh.Bounds, top.Local) * 1.001f + .01f;
+        }
+        uint some = 0;
+        for (int word = 0; word < FloorPage.Words; word++) some |= page.Late[word] | still[word];
+        if (some == 0) return false;
+        bool can = page.Ready && page.LastFrame >= pageFrame - 1, fresh = false, any = false;
+        for (int word = 0; word < FloorPage.Words; word++)
+        {
+            fresh |= still[word] != 0;
+            uint wait = (page.Late[word] | still[word]) & ~dirty[word];
+            for (uint bits = wait; bits != 0; bits &= bits - 1)
+            {
+                int i = word * 32 + FloorInstances.Low(bits);
+                ref var s = ref page.Slots[i];
+                if (can && (still[word] & bits & (0 - bits)) != 0)
+                {
+                    if (s.Scale < size) s.Scale = size;
+                    if ((styles & ~s.Styles) != 0) Cover(ref s, page.First + i, styles & ~s.Styles);
+                }
+                if (can && Away(s)) continue;
+                dirty[word] |= bits & (0 - bits);
+                wait &= ~(bits & (0 - bits));
+            }
+            page.Late[word] = wait;
+            any |= wait != 0;
+        }
+        return any && !fresh;
+    }
+
+    private void Cover(ref FloorPage.Slot s, int id, int styles)
+    {
+        for (int style = 0; styles >> style != 0; style++)
+        {
+            if ((styles >> style & 1) == 0) continue;
+            var mesh = WarmShape(templates, id, (TrackStyle)style, dimensions, out _, out _);
+            if (mesh != null) s.Reach = mesh.Valid ? Math.Max(s.Reach, Reach(mesh.Bounds)) : float.PositiveInfinity;
+        }
+        s.Styles |= styles;
+    }
+
+    private static float Reach(in Bounds bounds) => (bounds.center.magnitude + bounds.extents.magnitude) * 1.001f + .01f;
+
+    // The tile can show nothing in this view, in the earlier ones of this frame and in those of the last.
+    private bool Away(in FloorPage.Slot s)
+    {
+        float reach = s.Reach * s.Scale;
+        var extent = new Vector3(reach, reach, reach);
+        if (!Beyond(s.Position, extent)) return false;
+        foreach (ref var pass in passes.AsSpan())
+            if (pass.Frustum != null && pass.Frame >= pageFrame - 1 && pass.Frustum.Visible(in s.Position, in extent)) return false;
         return true;
     }
 
@@ -394,6 +470,8 @@ internal sealed partial class VirtualFloorRenderer
         s.Tracked = tracked;
         s.Opacity = pose.Opacity;
         s.Glow = pose.Glow;
+        s.Position = pose.Position;
+        s.Scale = Math.Max(Math.Max(Abs(pose.Scale.x), Abs(pose.Scale.y)), Abs(pose.Scale.z));
         if (s.Hole != hole) FloorPage.Set(page.Holes, i, s.Hole = hole);
         if (VirtualTileRuntime.Pool != null) FloorPage.Set(page.Lit, i, Lit(id));
         if (!s.Shaped || s.Style != pose.Style)
@@ -407,6 +485,10 @@ internal sealed partial class VirtualFloorRenderer
             }
             if (!edge) page.Reshape(i, mesh);
             s.Body = mesh;
+            s.Reach = mesh == null ? lightReach : Math.Max(Reach(mesh.Bounds), lightReach);
+            s.Styles = 1 << (int)pose.Style;
+            const int neon = 1 << (int)TrackStyle.Neon | 1 << (int)TrackStyle.NeonLight | 1 << (int)TrackStyle.Basic;
+            if ((s.Styles & neon) != 0) s.Styles = neon;
             s.Style = pose.Style;
             s.Shaped = true;
         }

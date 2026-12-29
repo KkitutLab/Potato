@@ -1,5 +1,6 @@
 using System;
 using System.Runtime.CompilerServices;
+using static Potato.Scalar;
 
 namespace Potato;
 
@@ -30,6 +31,10 @@ internal sealed partial class VirtualFloorStore
     {
         internal int Lo, Hi, Stride, Serial;
         internal double Song, End;
+        // Moves nothing, and scales to at most Size at once.
+        internal bool Still;
+        internal float Size;
+        internal int Styles;
     }
 
     private readonly RefList<Running> running = new();
@@ -93,8 +98,13 @@ internal sealed partial class VirtualFloorStore
             if (complete) return;
             end = clock + Math.Max(scrubSpan, longest);
         }
+        float size = 0;
+        if ((range.Writes & ScalesX) != 0 && !recolor) size = Abs(d.Scale.x);
+        if ((range.Writes & ScalesY) != 0 && !recolor) size = Math.Max(size, Abs(d.Scale.y));
         running.Add(new Running { Lo = d.Lo, Hi = d.Hi, Stride = recolor && scrub ? 1 : d.Stride, Serial = serial,
-            Song = song, End = Math.Max(end, Clock(frameSong)) });
+            Song = song, End = Math.Max(end, Clock(frameSong)), Size = size,
+            Styles = (range.Writes & 64 << PaintShift) != 0 ? 1 << (int)range.Paint.Style : 0,
+            Still = !scrub && (recolor || range.Duration == 0 && (range.Writes & (MovesX | MovesY)) == 0) });
         runningGen++;
     }
 
@@ -139,14 +149,20 @@ internal sealed partial class VirtualFloorStore
 
     // False means every ID in the range must be evaluated.
     internal bool TryPoseChanges(in PoseStamp since, double song, int first, int end, Span<uint> dirty) =>
-        TryPoseChanges(since, song, first, end, dirty, dirty, true);
+        TryPoseChanges(since, song, first, end, dirty, dirty, default, out _, out _);
 
     // A tile that is only in tint keeps its whole pose apart from Color, TopGlow and BottomGlow.
     internal bool TryPoseChanges(in PoseStamp since, double song, int first, int end, Span<uint> dirty, Span<uint> tint) =>
-        TryPoseChanges(since, song, first, end, dirty, tint, false);
+        TryPoseChanges(since, song, first, end, dirty, tint, default, out _, out _);
 
-    private bool TryPoseChanges(in PoseStamp since, double song, int first, int end, Span<uint> dirty, Span<uint> tint, bool alias)
+    // A tile that is in rest but not in dirty keeps its position, its scale stays below the larger of size and
+    // the old one, and its style is the old one or one of the bits in styles.
+    internal bool TryPoseChanges(in PoseStamp since, double song, int first, int end, Span<uint> dirty, Span<uint> tint,
+        Span<uint> rest, out float size, out int styles)
     {
+        size = 0;
+        styles = 0;
+        bool alias = dirty == tint;
         if (first < 0 || end <= first || end > Count || end - first > 256) throw new ArgumentOutOfRangeException(nameof(first));
         dirty = dirty.Slice(0, (end - first + 31) / 32);
         tint = tint.Slice(0, dirty.Length);
@@ -225,6 +241,7 @@ internal sealed partial class VirtualFloorStore
             else if (poseCacheLinkedFail) return false;
         }
         dirty.Clear();
+        rest.Clear();
         if (!alias) tint.Clear();
         if (rc != 0 && poseCacheActiveCount != 0 && first <= poseCacheActiveHi && end > poseCacheActiveLo)
         {
@@ -233,15 +250,22 @@ internal sealed partial class VirtualFloorStore
             {
                 ref var r = ref act[idx];
                 if (r.Hi < first || r.Lo >= end) continue;
+                var marks = dirty;
+                if (r.Still && rest.Length != 0)
+                {
+                    marks = rest;
+                    size = Math.Max(size, r.Size);
+                    styles |= r.Styles;
+                }
                 if (r.Stride == 1)
                 {
                     int loBit = (r.Lo > first ? r.Lo : first) - first;
                     int hiBit = (r.Hi < end - 1 ? r.Hi : end - 1) - first;
-                    if (loBit <= hiBit) MarkRange(dirty, loBit, hiBit);
+                    if (loBit <= hiBit) MarkRange(marks, loBit, hiBit);
                     continue;
                 }
                 int id = r.Lo >= first ? r.Lo : (int)(r.Lo + ((long)first - r.Lo + r.Stride - 1) / r.Stride * r.Stride);
-                for (long i = id, last = Math.Min(r.Hi, end - 1); i <= last; i += r.Stride) Mark(dirty, (int)i - first);
+                for (long i = id, last = Math.Min(r.Hi, end - 1); i <= last; i += r.Stride) Mark(marks, (int)i - first);
             }
         }
         int curLo = Math.Max(first, Math.Min(since.CurrentId, currentId) + 1);

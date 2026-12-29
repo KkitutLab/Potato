@@ -42,6 +42,7 @@ internal sealed partial class VirtualFixture
             Exceptions45();
             Seam45();
             Sparse45();
+            Late45();
             Strips45();
             Hits45();
             Styles45();
@@ -110,6 +111,7 @@ internal sealed partial class VirtualFixture
         {
             if (advance) Frame++;
             Tree.Begin(view, song, 0);
+            AccessTools.Method(typeof(VirtualFloorRenderer), "Side").Invoke(Renderer, new object[] { view });
             Data.BeginPass();
             Set("pageFrame", Frame);
             Set("packedCount", 0);
@@ -789,6 +791,83 @@ internal sealed partial class VirtualFixture
         }
         Check(late > 100, "seam coverage " + late);
         Console.WriteLine("4.5 page seam: shared lights advance once per camera PASS");
+    }
+
+    // Events on the whole track. Tiles off screen may follow later, but no camera sees an old one.
+    private static void Late45()
+    {
+        const int n = 1100;
+        var random = new System.Random(77);
+        using var s = Tiny(Enumerable.Range(0, n - 1).Select(i => i % 9 == 4 ? 45f : 0f).ToArray());
+        var styles = new[] { TrackStyle.Standard, TrackStyle.Neon, TrackStyle.Gems, TrackStyle.NeonLight, TrackStyle.Basic, TrackStyle.Minimal };
+        for (int i = 0; i < 120; i++)
+        {
+            int at = i * 4, first = random.Next(3) == 0 ? random.Next(n) : 0, last = Math.Min(n - 1, first + random.Next(200, n));
+            float scale = random.Next(5) == 0 ? 600 : random.Next(0, 3) * 100;
+            if (i % 5 == 3) s.Add(Move45(at, first, last, new Vector2(random.Next(-3, 4), random.Next(-3, 4)), random.Next(0, 3) * .5f), 10 + i);
+            else if (i % 2 == 0) s.Add(Recolor45(at, first, last, i % 3 == 0 ? "ff0000" : "00ff7f80", styles[random.Next(styles.Length)], random.Next(0, 2) * .5f), 10 + i);
+            else s.Add(Event(at, E.MoveTrack, new() { ["startTile"] = Tuple.Create(first, TileRelativeTo.Start),
+                ["endTile"] = Tuple.Create(last, TileRelativeTo.Start), ["rotationOffset"] = 90f * random.Next(4),
+                ["scale"] = new Vector2(scale, scale), ["opacity"] = 25f * random.Next(1, 5),
+                ["duration"] = random.Next(4) == 0 ? .5f : 0f, ["ease"] = Ease.Linear }), 10 + i);
+        }
+        Build(s);
+        s.Seek(0, 0, new VirtualFixture());
+        var sparse = new Pages45(s);
+        var full = new Pages45(s);
+        full.Set("gc", Pages45.Get<RDConstants>(sparse.Renderer, "gc"));
+        long waiting = 0, old = 0, bodies = 0, lamps = 0, most = 0, dropped = 0;
+        double time = 0;
+        float half = 6;
+        for (int frame = 0; frame < 4000; frame++)
+        {
+            time += random.Next(30) == 0 ? .2 : random.NextDouble() / 30;
+            int current = Math.Min(n - 1, (int)(time * 2));
+            Step45(s, time, current);
+            if (random.Next(50) == 0) half = random.Next(4) == 0 ? 60 : random.Next(3, 20);
+            double x = time * 2 + (random.Next(60) == 0 ? random.Next(-200, 200) : 0);
+            for (int pass = 0, passes = random.Next(6) == 0 ? 2 : 1; pass < passes; pass++)
+            {
+                var view = Pages45.View((float)x + pass * random.Next(-30, 30), half);
+                FloorGpuStats.Begin();
+                var a = sparse.Draw(time, view, pass == 0);
+                most = Math.Max(most, FloorGpuStats.Sampled);
+                full.Invalidate();
+                FloorGpuStats.Begin();
+                var b = full.Draw(time, view, pass == 0);
+                dropped += FloorGpuStats.Sampled;
+                Check(a.Select(p => (p.First, p.End)).SequenceEqual(b.Select(p => (p.First, p.End))), "late page set at " + time);
+                for (int k = 0; k < a.Count; k++)
+                    for (int id = a[k].First; id < a[k].LightEnd; id++)
+                    {
+                        int i = id - a[k].First;
+                        ref var p = ref a[k].Slots[i];
+                        ref var q = ref b[k].Slots[i];
+                        bool Seen(in Vector3 center, in Vector3 extent) => sparse.Tree.Frustum.Project(new Bounds(center, 2 * extent), out _);
+                        bool body = id < a[k].End && q.Shown && Seen(q.BodyCenter, q.BodyExtent), light = q.LightOn && Seen(q.LightCenter, q.LightExtent);
+                        if ((a[k].Late[i >> 5] & 1u << i) != 0)
+                        {
+                            waiting++;
+                            if (id < a[k].End && !sparse.Body(a[k], id).Equals(full.Body(b[k], id))) old++;
+                            Check(!body && !light && !(p.Shown && Seen(p.BodyCenter, p.BodyExtent)) && !(p.LightOn && Seen(p.LightCenter, p.LightExtent)),
+                                $"old tile {id} on screen at {time}");
+                        }
+                        if (body)
+                        {
+                            Check(sparse.Body(a[k], id).Equals(full.Body(b[k], id)) && ReferenceEquals(p.Main, q.Main) && ReferenceEquals(p.Tile, q.Tile) &&
+                                p.Body.Vertices.SequenceEqual(q.Body.Vertices) && a[k].Runs[p.Run].Covers(p), $"late record {id} at {time}");
+                            bodies++;
+                        }
+                        if (!light) continue;
+                        Check(sparse.Lamp(a[k], id).Equals(full.Lamp(b[k], id)), $"late light {id} at {time}");
+                        lamps++;
+                    }
+            }
+        }
+        for (int frame = 0; frame < 40; frame++) sparse.Draw(time, Pages45.View(0, 3));
+        Check(sparse.Data.Pages.All(p => !p.Ready || p.Late.All(bits => bits == 0)) && waiting > 100000 && old > 50000 && bodies > 10000 && lamps > 10000,
+            $"late tiles: {waiting} waiting, {old} old, {bodies} bodies, {lamps} lights");
+        Console.WriteLine($"Late tiles: {waiting} waited off screen, {old} with an old record, {bodies} bodies and {lamps} lights on screen equal PASS");
     }
 
     // Three renderers see the same frames: sparse, everything dirty, and a per-floor LightState reference.
