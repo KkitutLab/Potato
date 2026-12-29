@@ -206,6 +206,8 @@ internal sealed partial class DecoStore
     {
         var store = Current;
         if (!ReferenceEquals(store?.manager, __instance)) return;
+        // The images may be loaded again, and a group keeps its texture.
+        store.DestroyGroups();
         bool missingGroup = false;
         void Fallback(int id)
         {

@@ -32,12 +32,11 @@ internal sealed partial class DecoStore
             bool made = !Mask;
             if (made) Create(first, texture, parent);
             // Points near the origin keep their precision far away from the start of the chart.
-            if (made || !((eye - origin).sqrMagnitude < 1024))
-            {
-                origin = eye;
-                var t = Mask.transform;
-                t.position = new Vector3(eye.x, eye.y, t.position.z);
-            }
+            if (made || !((eye - origin).sqrMagnitude < 1024)) origin = eye;
+            // The manager may have moved too.
+            var t = Mask.transform;
+            var place = t.position;
+            if (place.x != origin.x || place.y != origin.y) t.position = new Vector3(origin.x, origin.y, place.z);
             int count = Rows.Count * 4;
             if (next.Length != count) next = new Vector3[count];
             for (int i = 0; i < Rows.Count; i++) Rows[i].Corners(origin, next, i * 4);
@@ -101,6 +100,8 @@ internal sealed partial class DecoStore
         {
             row.Group = null;
             if (!row.Shown || row.Rests || !row.Plain || row.Shape is not { } shape || !shape.Texture) continue;
+            // A point that is not finite could spoil the others.
+            if (!DecoBatch.Finite(row.Box.Min.x + row.Box.Min.y + row.Box.Max.x + row.Box.Max.y)) continue;
             var key = (row.Box.Back, row.Box.Front, shape.Texture);
             if (!groupsOfMasks.TryGetValue(key, out var group)) groupsOfMasks[key] = group = new();
             if (group.Rows.Count >= GroupLimit) continue;
@@ -120,5 +121,6 @@ internal sealed partial class DecoStore
     {
         foreach (var group in groupsOfMasks.Values) group.Destroy();
         groupsOfMasks.Clear();
+        foreach (var row in masks) row.Group = null;
     }
 }
