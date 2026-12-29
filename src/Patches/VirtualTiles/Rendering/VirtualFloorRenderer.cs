@@ -1014,8 +1014,9 @@ internal sealed partial class VirtualFloorRenderer : IDisposable
         if (!p.Outline) outline = null;
         s.Icon = icon ? icon.texture : gc.tex_clear;
         s.Outline = outline ? outline.texture : gc.tex_clear;
-        Sprite sized = outline ? outline : icon;
-        if (sized) s.IconScale *= (float)sized.texture.width / sized.pixelsPerUnit;
+        // Every read of a sprite's texture is a native call.
+        if (outline) s.IconScale *= (float)s.Outline.width / outline.pixelsPerUnit;
+        else if (icon) s.IconScale *= (float)s.Icon.width / icon.pixelsPerUnit;
         if (editor == null) s.IconColor.a *= p.Opacity;
     }
 
