@@ -811,7 +811,8 @@ internal static partial class DecoBatch
         internal void Enable(bool value)
         {
             On = value;
-            foreach (var chunk in chunks) if (chunk.Drawn) chunk.Renderer.enabled = value;
+            foreach (var chunk in chunks) if (chunk.Shown) chunk.Renderer.enabled = value;
+            if (merges != null) foreach (var merge in merges) if (merge.On) merge.Renderer.enabled = value;
             if (occluding) occluders.enabled = value;
         }
 
@@ -819,6 +820,7 @@ internal static partial class DecoBatch
         {
             foreach (var chunk in chunks) chunk.Dispose();
             DisposeOccluders();
+            DisposeMerges();
             foreach (var material in variants) if (material) Object.Destroy(material);
             foreach (var material in layered.Values) if (material) Object.Destroy(material);
             foreach (var item in ring) item?.Dispose();
@@ -833,8 +835,10 @@ internal static partial class DecoBatch
             protected const MeshUpdateFlags Flags = MeshUpdateFlags.DontRecalculateBounds | MeshUpdateFlags.DontValidateIndices;
             internal readonly Mesh mesh = new() { hideFlags = HideFlags.HideAndDontSave };
             internal readonly MeshRenderer Renderer;
-            internal bool Dirty, Visible, Occluded;
+            internal bool Dirty, Visible, Occluded, Merged;
             internal bool Drawn => Visible && !Occluded;
+            // A merged page is drawn as part of another picture.
+            internal bool Shown => Drawn && !Merged;
             protected readonly int[] members;
             protected readonly List<Material> materials = new();
 
@@ -842,7 +846,14 @@ internal static partial class DecoBatch
             {
                 if (Occluded == value) return;
                 Occluded = value;
-                if (Visible) Renderer.enabled = !value;
+                if (Visible) Renderer.enabled = Shown;
+            }
+
+            internal void SetMerged(bool value)
+            {
+                if (Merged == value) return;
+                Merged = value;
+                if (Visible) Renderer.enabled = Shown;
             }
 
             protected Page(int[] members)
@@ -912,7 +923,7 @@ internal static partial class DecoBatch
         }
 
         // Fixed slots. Hiding, showing, tinting or moving a member rewrites its record only.
-        private sealed class Slots : Page
+        private sealed partial class Slots : Page
         {
             private static readonly VertexAttributeDescriptor[] Layout = {
                 new(VertexAttribute.Position, VertexAttributeFormat.Float32, 4, 0),
@@ -1057,7 +1068,7 @@ internal static partial class DecoBatch
                 if (Visible != nextVisible)
                 {
                     Visible = nextVisible;
-                    Renderer.enabled = nextVisible && !Occluded;
+                    Renderer.enabled = Shown;
                 }
                 if (!Visible) { wantsGrab = false; grabShared = false; return; }
                 DecoGpuStats.Begin(DecoGpuStats.Stage.Submit);
@@ -1461,7 +1472,7 @@ internal static partial class DecoBatch
                 if (Visible != nextVisible)
                 {
                     Visible = nextVisible;
-                    Renderer.enabled = nextVisible && !Occluded;
+                    Renderer.enabled = Shown;
                 }
                 if (!Visible) return;
                 pos.Upload(mesh, positions, 0);
