@@ -1015,7 +1015,8 @@ public sealed class DecorationRuntimeFastPathModule : IPotatoModule
         return false;
     }
 
-    internal static bool Empty(float alpha, Vector2 scale) => alpha == 0 || scale.x == 0 || scale.y == 0;
+    // Unity rounds the colour of an image to 8 bits.
+    internal static bool Empty(float alpha, Vector2 scale) => alpha * 255f + .5f < 1f || scale.x == 0 || scale.y == 0;
 
     private static void RestoreLegacy()
     {

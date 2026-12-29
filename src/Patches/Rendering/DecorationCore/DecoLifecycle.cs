@@ -60,6 +60,7 @@ internal sealed partial class DecoStore
         h.Patch(AccessTools.DeclaredMethod(type, "LateUpdate"), postfix: Hook(nameof(LeaseStatic)));
         h.Patch(AccessTools.DeclaredMethod(typeof(scrVisualDecoration), "SetMaskingType"), postfix: Hook(nameof(Test)));
         h.Patch(AccessTools.DeclaredMethod(typeof(scrParticleDecoration), "SetMaskingType"), postfix: Hook(nameof(Test)));
+        h.Patch(AccessTools.DeclaredMethod(typeof(scrObjectDecoration), "SetVisible"), postfix: Hook(nameof(FollowGuest)));
         h.Patch(AccessTools.DeclaredMethod(type, "ShowHoverBorders"), prefix: Hook(nameof(Hover)));
         h.Patch(AccessTools.DeclaredMethod(type, "ClearDecorationBorders"), postfix: Hook(nameof(ClearBorders)));
         Main.RenderRestoreHook -= Release;

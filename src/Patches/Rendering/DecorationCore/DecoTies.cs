@@ -125,6 +125,9 @@ internal sealed partial class DecoStore
         (!scene || !GCS.speedTrialMode && GCS.currentSpeedTrial == 1 &&
             (!ADOBase.isLevelEditor || ADOBase.editor.playbackSpeed == 1));
 
+    private static bool Planet(LevelEvent e) =>
+        e.eventType == LevelEventType.AddObject && ObjectTypeField.Get<ObjectDecorationType>(e) == ObjectDecorationType.Planet;
+
     // Full-quality scheduled moves run in start-time order during playback and scrub.
     // Keep easing and interrupted lanes potentially drawable through the latest
     // possible completion. Equal-time boundaries overlap, independent of tie order.
@@ -139,6 +142,7 @@ internal sealed partial class DecoStore
         var start = new double[Count];
         var zero = new double[Count];
         var clear = new double[Count];
+        var gone = new double[Count];
         const double Never = double.PositiveInfinity;
         // A seek just before the unscaled end can restart the entire tween.
         // Use this tighter bound only at ordinary, fixed 1x pitch.
@@ -147,12 +151,15 @@ internal sealed partial class DecoStore
         for (int id = 0; id < Count; id++)
         {
             var e = states[id].Source;
-            unknown[id] = Reasons[id] != Reject.None;
+            // The game switches a hidden planet off as a whole, with its particles. Its size and opacity prove nothing.
+            bool planet = Reasons[id] == Reject.Object && Planet(e);
+            unknown[id] = Reasons[id] != Reject.None && !planet;
             slot[id] = Slot(DepthField.Get<int>(e));
             start[id] = double.NegativeInfinity;
             var size = ScaleField.Get<Vector2>(e);
-            zero[id] = size.x == 0 || size.y == 0 ? start[id] : Never;
-            clear[id] = OpacityField.Get<float>(e) == 0 ? start[id] : Never;
+            zero[id] = !planet && (size.x == 0 || size.y == 0) ? start[id] : Never;
+            clear[id] = !planet && OpacityField.Get<float>(e) == 0 ? start[id] : Never;
+            gone[id] = e.visible ? Never : start[id];
         }
         void Add(int id, int key, double from, double to)
         {
@@ -163,15 +170,15 @@ internal sealed partial class DecoStore
         }
         void End(int id, double time)
         {
-            double end = System.Math.Min(time, System.Math.Min(zero[id], clear[id]));
+            double end = System.Math.Min(System.Math.Min(time, gone[id]), System.Math.Min(zero[id], clear[id]));
             if (start[id] < end) Add(id, slot[id], start[id], end);
         }
         int budget = 1_000_000;
         foreach (var (time, floor, _, source, duration) in manifest.Timeline)
         {
             var (e, native, depth) = manifest.Entries[source];
-            bool scale = ScaleField.Used(e), opacity = OpacityField.Used(e);
-            if (!scale && !opacity && !depth.HasValue) continue;
+            bool scale = ScaleField.Used(e), opacity = OpacityField.Used(e), show = VisibleField.Used(e), mask = MaskingTypeField.Used(e);
+            if (!scale && !opacity && !show && !mask && !depth.HasValue) continue;
             double complete = duration == 0 ? time : normal && duration > 0 ? time + duration * 2.001 + .01 : Never;
             var size = ScaleField.Get<Vector2>(e);
             bool hidden = size.x == 0 || size.y == 0;
@@ -185,8 +192,12 @@ internal sealed partial class DecoStore
                 if (uncertain) { unknown[id] = true; continue; }
                 var next = depth.HasValue ? Slot(depth.Value) : slot[id];
                 End(id, time);
-                if (scale) zero[id] = hidden ? complete : Never;
-                if (opacity) clear[id] = transparent ? (clear[id] <= time ? time : complete) : Never;
+                bool planet = Reasons[id] != Reject.None;
+                if (scale && !planet) zero[id] = hidden ? complete : Never;
+                if (opacity && !planet) clear[id] = transparent ? (clear[id] <= time ? time : complete) : Never;
+                if (show) gone[id] = VisibleField.Get<bool>(e) ? Never : time;
+                // Stock's mask switch shows a hidden image.
+                if (mask) gone[id] = Never;
                 slot[id] = next;
                 start[id] = time;
             }
@@ -213,13 +224,70 @@ internal sealed partial class DecoStore
             foreach (int id in slot.Value)
             {
                 if (inert[id] || blended[id]) continue;
-                var e = states[id].Source;
-                if (e.eventType != LevelEventType.AddObject || ObjectTypeField.Get<ObjectDecorationType>(e) != ObjectDecorationType.Planet) continue;
+                if (!Planet(states[id].Source)) continue;
                 crowded.Add(slot.Key);
                 break;
             }
         }
         return crowded;
+    }
+
+    // A planet that shows only for a while, and the images of its depth that show with it. Those stay native, and all other rows of the
+    // depth may join the batch. While the planet shows, stock's queue orders them with it. Otherwise they lie in their layers.
+    private sealed class Guest
+    {
+        internal int Id;
+        internal HashSet<int> Hosts;
+    }
+
+    private Guest[] guests;
+
+    private Guest[] Guests(Dictionary<int, List<Interval>> windows, bool[] inert, bool[] blended)
+    {
+        const int Limit = 64;
+        if (layered == null) return null;
+        var visits = new Dictionary<int, List<(int Slot, Interval Shown)>>();
+        foreach (var pair in windows)
+            foreach (var shown in pair.Value)
+            {
+                if (Reasons[shown.Id] != Reject.Object || states[shown.Id].Source.visible || !Planet(states[shown.Id].Source)) continue;
+                if (!visits.TryGetValue(shown.Id, out var list)) visits.Add(shown.Id, list = new());
+                list.Add((pair.Key, shown));
+            }
+        if (visits.Count is 0 or > Limit) return null;
+        var found = new List<Guest>();
+        foreach (var visit in visits)
+        {
+            var hosts = new HashSet<int>();
+            bool fits = true;
+            foreach (var (slot, shown) in visit.Value)
+            {
+                fits &= !double.IsNegativeInfinity(shown.Start);
+                if (!fits) break;
+                foreach (var other in windows[slot])
+                {
+                    if (visits.ContainsKey(other.Id) || other.Start > shown.End || shown.Start > other.End) continue;
+                    fits &= layered[other.Id] && !blended[other.Id];
+                    hosts.Add(other.Id);
+                }
+            }
+            // At another depth the queue of the planet would lift an image over the batch.
+            if (fits)
+                foreach (var pair in windows)
+                    foreach (var other in pair.Value)
+                    {
+                        if (!hosts.Contains(other.Id)) continue;
+                        foreach (var (slot, shown) in visit.Value)
+                            fits &= slot == pair.Key || other.Start > shown.End || shown.Start > other.End;
+                    }
+            if (fits) found.Add(new Guest { Id = visit.Key, Hosts = hosts });
+        }
+        foreach (var guest in found)
+        {
+            inert[guest.Id] = true;
+            foreach (int id in guest.Hosts) RejectRow(id, Reject.MixedSlot, guest.Id);
+        }
+        return found.Count == 0 ? null : found.ToArray();
     }
 
     private void Connect(bool[] inert, bool[] blended, bool[] independentScale, HashSet<long> drawable, Manifest manifest)
@@ -233,10 +301,13 @@ internal sealed partial class DecoStore
         }
         var crowded = Crowded(inert, blended);
         var windows = Windows(manifest, inert, blended, crowded);
+        guests = windows == null ? null : Guests(windows, inert, blended);
         if (windows != null)
         {
             foreach (var list in windows.Values)
             {
+                if (guests != null) list.RemoveAll(w => inert[w.Id]);
+                if (list.Count == 0) continue;
                 list.Sort((a, b) => a.Start.CompareTo(b.Start));
                 var last = list[0];
                 for (int i = 1; i < list.Count; i++)

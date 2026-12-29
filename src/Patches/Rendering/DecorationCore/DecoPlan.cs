@@ -146,6 +146,7 @@ internal sealed partial class DecoStore
         private int[] cause, members, barriers;
         private bool[] eligible, idle, layered, blending;
         private int[] ranks;
+        private Guest[] guests;
         // Nothing writes to these after Classify, except that Resolve adds the expressions it meets.
         private Dictionary<long, int> memberRanks;
         private Dictionary<int, HashSet<int>> slots;
@@ -180,7 +181,7 @@ internal sealed partial class DecoStore
                 inputs = inputs, kit = kit, stamps = stamps, order = new LevelEvent[count], rows = new Row[count], members = new int[count],
                 reasons = (Reject[])store.Reasons.Clone(), cause = (int[])store.Cause.Clone(),
                 eligible = (bool[])eligible.Clone(), idle = store.idle, layered = store.layered, blending = store.blending,
-                ranks = store.Ranks, memberRanks = store.memberRanks, slots = store.Slots,
+                ranks = store.Ranks, guests = store.guests, memberRanks = store.memberRanks, slots = store.Slots,
                 resolved = store.resolved, tags = store.tags, sources = store.sources
             };
             var index = new Dictionary<Group, int>();
@@ -239,7 +240,7 @@ internal sealed partial class DecoStore
             store.Reasons = (Reject[])reasons.Clone();
             store.Cause = (int[])cause.Clone();
             (store.idle, store.layered, store.blending) = (idle, layered, blending);
-            (store.Ranks, store.memberRanks, store.Slots) = (ranks, memberRanks, slots);
+            (store.Ranks, store.guests, store.memberRanks, store.Slots) = (ranks, guests, memberRanks, slots);
             (store.resolved, store.tags, store.sources) = (resolved, tags, sources);
             var made = new Group[barriers.Length];
             for (int i = 0; i < made.Length; i++) made[i] = new Group { Barrier = barriers[i] };

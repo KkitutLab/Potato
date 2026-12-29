@@ -387,7 +387,7 @@ internal sealed partial class DecoStore
             if (!isAddDeco) maskType = MaskingTypeField.Get<MaskingType>(e);
             if (maskType == MaskingType.Mask) (maskSources ??= new()).Add(id);
             source[id] = IsObject(e) || isAddDeco && maskType == MaskingType.Mask;
-            inert[id] = source[id] || own == Reject.Particle || Unsorted(e) ||
+            inert[id] = source[id] || own == Reject.Particle || Unsorted(e) || edit && !e.visible && Planet(e) ||
                 interleave && own == Reject.Text && stockText && string.IsNullOrWhiteSpace(ComponentsField.Get<string>(e));
             if (layered != null && isAddDeco && blendMode == DecorationBlendMode.None)
             {
@@ -405,7 +405,7 @@ internal sealed partial class DecoStore
             }
             var size = own == Reject.None ? ScaleField.Get<Vector2>(e) : Vector2.one;
             Reserve(id, DepthField.Get<int>(e), Reasons[id] != Reject.None ||
-                (edit ? size.x != 0 && size.y != 0 && OpacityField.Get<float>(e) != 0 : !size.Equals(Vector2.zero)));
+                (edit ? e.visible && size.x != 0 && size.y != 0 && OpacityField.Get<float>(e) != 0 : !size.Equals(Vector2.zero)));
         }
         if (maskSources != null)
             for (int i = 0; i < maskSources.Count; i++)
@@ -500,6 +500,7 @@ internal sealed partial class DecoStore
                     foreach (var id in ids) RejectRow(id, Reject.IndexLimit);
         var loaded = refreshed;
         string directory = Path.GetDirectoryName(game.levelPath);
+        HashSet<int> missing = null;
         string lastName = null;
         TextureManager.CustomSprite lastImage = null;
         TextureManager.CustomSprite Load(string name)
@@ -534,8 +535,7 @@ internal sealed partial class DecoStore
             if (image == null || !image.sprite || !image.texture)
             {
                 RejectRow(id, Reject.Missing);
-                // A row that never shows blocks no image of its depth.
-                if (!edit && idle[id]) groups[id] = null;
+                (missing ??= new()).Add(id);
                 continue;
             }
             Setup(ref s, image, floors.Count);
@@ -553,6 +553,7 @@ internal sealed partial class DecoStore
             if (edit) continue;
             foreach (int id in Resolve(TagField.Get<string>(e)))
             {
+                if (image != null && image.sprite) missing?.Remove(id);
                 if (!eligible[id] || states[id].External) continue;
                 states[id].CanSwap = true;
                 var next = states[id];
@@ -560,6 +561,8 @@ internal sealed partial class DecoStore
                 if (!ImageFile(name) || !DecoBatch.Supports(in next)) RejectRow(id, Reject.Swap, i);
             }
         }
+        // A row without an image draws nothing, so it blocks no image of its depth.
+        if (missing != null) foreach (int id in missing) groups[id] = null;
         files = new string[loaded.Count];
         loaded.Keys.CopyTo(files, 0);
         return CloseSlots();
