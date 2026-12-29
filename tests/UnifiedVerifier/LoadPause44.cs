@@ -281,6 +281,18 @@ internal sealed partial class VirtualFixture
         Check(field.Get<int>(e) == 6 && !copy.ContainsKey("depth") && copy.GetData().Count == 3, "copy with a gap");
         e["depth"] = "text";
         Check(!field.TryGet(e, out int _), "other type");
+        // A table without spare entries still grows, and only its own copy does.
+        var row = System.Text.Encoding.UTF8.GetBytes("{\"floor\":5,\"eventType\":\"MoveDecorations\",\"opacity\":0.5,\"rotationOffset\":0.25,\"scale\":[0.5,2]}");
+        var rows = new EventRowReader();
+        var full = rows.Read(row, (int)LevelEventType.MoveDecorations);
+        var next = rows.Read(row, (int)LevelEventType.MoveDecorations);
+        int count = full.GetData().Count;
+        Check(EventData.Entries(full.GetData()).Length == count && EventData.Entries(full.disabled).Length == count, "spare entries");
+        full["new"] = 1;
+        full.disabled["new"] = true;
+        Check(full.GetData().Count == count + 1 && full.GetInt("new") == 1 && full.disabled["new"] && next.GetData().Count == count &&
+            next.GetData().All(p => Equals(full[p.Key], p.Value)) && next.disabled.All(p => full.disabled[p.Key] == p.Value), "full table grows");
+        Check(full.GetData().Remove("tag") && !full.ContainsKey("tag") && next.ContainsKey("tag"), "full table shrinks");
         Console.WriteLine("7.0 event tables PASS");
     }
 

@@ -81,10 +81,13 @@ internal sealed unsafe class EventRowReader
             data.Add(slot.Key, slot.Default);
             disabled.Add(slot.Key, true);
         }
+        var empty = new LevelEvent(-1, type, info, data, disabled, true, true, false);
+        EventData.Trim(EventData.Data(empty));
+        EventData.Trim(empty.disabled);
         return new Plan { Info = info, Name = Bytes(info.name), Slots = slots.ToArray(),
             Hitbox = type == LevelEventType.AddDecoration ? slots.Find(slot => slot.Key == "hitbox") : null,
             Tag = slots.Find(slot => slot.Key == "tag" && slot.Type == PropertyType.String), Image = slots.Find(slot => slot.Key == "decorationImage"),
-            Empty = new LevelEvent(-1, type, info, data, disabled, true, true, false) };
+            Empty = empty };
     }
 
     // The game's settings decide which fields a type has. Ask now for rows that are read later.
