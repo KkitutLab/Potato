@@ -32,6 +32,7 @@ internal sealed partial class VirtualFixture
             FocusSize();
             Hooks45();
             MaskBoxes();
+            BlockParts();
             FastPaths45();
         }
         finally
