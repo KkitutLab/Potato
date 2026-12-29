@@ -149,11 +149,13 @@ internal static class FloorCompiler
             store.SetDefaults(level);
             level.decorations.Capacity = draft.Decorations.Count;
             int rows = 0;
+            var ready = EditorDocument.DecodeRows(draft);
             foreach (var row in draft.Actions)
             {
                 // The image workers run out of memory to fill while this thread is busy.
-                if ((rows++ & 255) == 0) TexturePrefetch.PumpFrame(false);
-                var e = decoder.Decode(draft, row, consumePosition: true);
+                if ((rows & 255) == 0) TexturePrefetch.PumpFrame(false);
+                var e = ready?.Actions[rows] ?? decoder.Decode(draft, row, consumePosition: true);
+                rows++;
                 if (e.info == null) throw new FormatException("Unregistered chart action");
                 if (!e.info.taroDLCCheck) { status = LoadResult.TaroDLCRequired; return null; }
                 if (!e.info.isActive || (uint)e.floor >= store.Count) continue;
@@ -164,10 +166,12 @@ internal static class FloorCompiler
                     e.ContainsKey("bgImage")) level.levelEvents.Add(e);
             }
             foreach (var pause in decoder.Timing) store.Add(pause, int.MaxValue);
+            rows = 0;
             foreach (var row in draft.Decorations)
             {
-                if ((rows++ & 255) == 0) TexturePrefetch.PumpFrame(false);
-                var e = decoder.Decode(draft, row);
+                if ((rows & 255) == 0) TexturePrefetch.PumpFrame(false);
+                var e = ready?.Decorations[rows] ?? decoder.Decode(draft, row);
+                rows++;
                 if (e.info == null) throw new FormatException("Unregistered decoration");
                 if (e.info.isActive) level.decorations.Add(e);
             }

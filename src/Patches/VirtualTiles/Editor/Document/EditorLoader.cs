@@ -276,8 +276,19 @@ internal sealed partial class EditorDocument
         RenderGuard.Exclusive(AccessTools.DeclaredMethod(typeof(LevelEvent), "Copy")) &&
         RenderGuard.Exclusive(AccessTools.DeclaredMethod(typeof(LevelEvent), "FixDefaultValues"));
 
+    // The actions and decorations of a chart that opens for the game itself. Null leaves all rows to the caller.
+    internal static (LevelEvent[] Actions, LevelEvent[] Decorations)? DecodeRows(ChartDraft draft)
+    {
+        if (!Parallel(draft.Actions.Count + draft.Decorations.Count) || !RowsAreStock()) return null;
+        var decoded = new[] { new Decoded(draft.Actions), new Decoded(draft.Decorations) };
+        var work = Task.Run(() => DecodeRows(draft, decoded, default, false));
+        // The image workers run out of memory to fill while this thread waits.
+        while (!work.Wait(1)) TexturePrefetch.PumpFrame(false);
+        return (decoded[0].Values, decoded[1].Values);
+    }
+
     // Leaves a row null when it needs the main thread or fails there, so the order of effects and errors stays the same.
-    private static void DecodeRows(ChartDraft draft, Decoded[] decoded, CancellationToken token)
+    private static void DecodeRows(ChartDraft draft, Decoded[] decoded, CancellationToken token, bool edit = true)
     {
         using var readers = new ThreadLocal<EventRowReader>(() => new());
         var copier = EventData.Copier();
@@ -290,15 +301,19 @@ internal sealed partial class EditorDocument
                 {
                     var row = rows[i];
                     if (row.Length == 0) continue;
-                    sources[i] = draft.Source(row);
                     // Pauses pair with the migrated timing. Repeated positions copy the previous one.
-                    if ((E)row.TypeId is E.Pause or E.FreeRoam or E.PositionTrack) continue;
+                    bool main = (E)row.TypeId is E.Pause or E.FreeRoam or E.PositionTrack;
+                    if (main && !edit) continue;
+                    var source = draft.Source(row);
+                    if (edit) sources[i] = source;
+                    if (main) continue;
                     // MigrateRow rewrites the rows of version 7 and leaves the moves of every other version alone.
-                    if (row.TypeId == (int)E.MoveDecorations && draft.Version != 7 &&
-                        (values[i] = readers.Value.Outline(sources[i], row.TypeId, out tags[i])) != null) continue;
+                    if (edit && row.TypeId == (int)E.MoveDecorations && draft.Version != 7 &&
+                        (values[i] = readers.Value.Outline(source, row.TypeId, out tags[i])) != null) continue;
                     // Version 7 has another name for the switch of a row, which only the decoder below translates.
-                    if (draft.Version != 7 && (values[i] = readers.Value.Read(sources[i], row.TypeId)) != null)
+                    if (draft.Version != 7 && (values[i] = readers.Value.Read(source, row.TypeId)) != null)
                     {
+                        if (!edit) continue;
                         // The game gets the decoded decoration itself, and the document decodes its own when it needs one.
                         if (rows == draft.Decorations && values[i].IsDecoration) copies[i] = Private(values[i]);
                         else if (InFacade(values[i])) copies[i] = Twin(values[i], copier);
