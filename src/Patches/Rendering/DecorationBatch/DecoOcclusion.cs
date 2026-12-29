@@ -134,11 +134,15 @@ internal static partial class DecoBatch
             {
                 for (int x = 0; x < OpaqueCells; x++) height[x] = free[y * OpaqueCells + x] ? height[x] + 1 : 0;
                 for (int x = 0; x < OpaqueCells; x++)
+                {
+                    // A start further left was wider with the same height, or nothing here can beat the best.
+                    if (x != 0 && height[x - 1] >= height[x] || height[x] * (OpaqueCells - x) <= best.width * best.height) continue;
                     for (int end = x, low = int.MaxValue; end < OpaqueCells && height[end] != 0; end++)
                     {
                         low = Math.Min(low, height[end]);
                         if (low * (end - x + 1) > best.width * best.height) best = new RectInt(x, y - low + 1, end - x + 1, low);
                     }
+                }
             }
             return best;
         }
