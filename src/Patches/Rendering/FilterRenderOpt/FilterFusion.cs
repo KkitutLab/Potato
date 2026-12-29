@@ -145,8 +145,9 @@ internal static class FilterFusion
         }
         // FilterFusionTest checks these far more strictly than a small self-test would.
         var shaders = GpuPrograms.Load(FilterFuseProgram.Bundle, _ => true,
-            "filterfuse0", "filterfuse1", "filterfuse2", "filterfuse3");
+            "filterfuse0", "filterfuse1", "filterfuse2", "filterfuse3", "movieblur0", "movieblur1");
         if (shaders == null) return;
+        if (SystemInfo.graphicsDeviceType == GraphicsDeviceType.OpenGLCore) MovieBlur.Load(shaders[4], shaders[5], originals[Movie]);
         for (int i = 0; i < Programs; i++)
             programs[i] = new Material(shaders[i]) { hideFlags = HideFlags.HideAndDontSave };
         var clock = System.Diagnostics.Stopwatch.StartNew();
@@ -202,6 +203,7 @@ internal static class FilterFusion
         Array.Clear(slots, 0, slots.Length);
         for (int i = 0; i < images.Length; i++) Release(ref images[i]);
         MotionPasses.Release();
+        MovieBlur.Release();
     }
 
     internal static void Shutdown()
@@ -209,6 +211,7 @@ internal static class FilterFusion
         Ready = tested = false;
         Forget();
         MotionPasses.Shutdown();
+        MovieBlur.Shutdown();
         for (int i = 0; i < Programs; i++)
         {
             if (programs[i]) UnityEngine.Object.DestroyImmediate(programs[i]);
@@ -417,6 +420,8 @@ internal static class FilterFusion
     private static bool Gather(CameraFilterPack_Blur_Movie effect, RenderTexture source, RenderTexture output)
     {
         int by = effect.FastFilter;
+        if (by == 1 && ReferenceEquals(effect.SCShader, originals[Movie]) && Stores(source) && Fits(source, output) &&
+            MovieBlur.Draw(effect.Radius, effect.Factor, source, output)) return true;
         if (still < 0 || by < 2 || effect.Radius != 0f || !float.IsFinite(effect.Factor) ||
             !ReferenceEquals(effect.SCShader, originals[Movie])) return false;
         var small = RenderTexture.GetTemporary(source.width / by, source.height / by, 0);
