@@ -130,8 +130,14 @@ internal static partial class DecoBatch
                 }
                 int size = starts[members.Length] * 4;
                 if (v.spanVertices + size > MostSpanVertices) return;
-                v.spanVertices += size;
                 (blocks, firstBlock, sources) = (found, starts, parts);
+            }
+
+            // Only a page that was created counts.
+            internal void KeepSpans(View v)
+            {
+                if (blocks == null) return;
+                v.spanVertices += firstBlock[members.Length] * 4;
                 v.spanPages.Add(this);
             }
 
@@ -165,7 +171,7 @@ internal static partial class DecoBatch
                 mesh.SetVertexBufferData(data, 0, (members.Length + firstBlock[offset]) * 4, count, 1, Flags);
             }
 
-                        // The indices of a draw.
+            // The indices of a draw.
             private void Range(int i, in Run run, Bounds bounds)
             {
                 if (!spans || run.Blend != DecorationBlendMode.None) { Submesh(i, run, bounds); return; }
@@ -220,6 +226,7 @@ internal static partial class DecoBatch
                     blocks = null;
                     v.lostSpans = true;
                 }
+                if (next == spans) return;
                 spans = next;
                 int count = Math.Min(page.RunCount, submitted);
                 for (int i = 0; i < count; i++) if (page.Runs[i].Blend == DecorationBlendMode.None) Clear(i);

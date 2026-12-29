@@ -451,6 +451,7 @@ internal static partial class DecoBatch
                     try
                     {
                         page.Create(this);
+                        page.KeepSpans(this);
                         chunks[i] = direct[i] = page;
                         if (page.HasBlended) blendedList.Add(page);
                     }
