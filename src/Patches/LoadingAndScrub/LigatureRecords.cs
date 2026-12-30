@@ -14,7 +14,7 @@ internal static class LigatureRecords
     private static Action<TMP_FontAsset, uint> search;
     private static bool needed;
 
-    internal static void Patch(Harmony harmony)
+    internal static void Patch(HarmonyLib.Harmony harmony)
     {
         var update = AccessTools.DeclaredMethod(typeof(TMP_FontAsset), "UpdateGSUBFontFeaturesForNewGlyphIndex");
         if (update == null) return;
