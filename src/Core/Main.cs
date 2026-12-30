@@ -62,12 +62,16 @@ public static class Main
         {
             NativeCodec.Folder = modDir;
             PotatoSettings.Directory = dataDir;
-            Context = new PotatoContext(new object(), PotatoSettings.Load());
+            var settings = PotatoSettings.Load();
+            Context = new PotatoContext(new object(), settings);
             PrepareContext();
+            MelonPrefs.Bind(settings);
             OnToggleML(true);
         }
         catch (Exception ex) { Error($"Load failed: {ex}"); }
     }
+
+    internal static void SettingsChanged() => pendingChanges = true;
 
     internal static void OnUpdateML()
     {
